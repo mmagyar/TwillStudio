@@ -1,0 +1,91 @@
+# Twill Studio PS Vita port plan
+
+Build an installable `TwillStudio.vpk` for a homebrew-enabled PlayStation Vita.
+Reuse Twill Studio's C++17 core and SDL2 platform so projects, instruments, and editing behavior stay compatible with other builds.
+
+## Progress and evidence
+
+All implementation steps are pending.
+The repository and upstream source checks below establish the starting point.
+No Vita build, install, or hardware run has been verified.
+
+Check off an item only when its result has been observed.
+Record the step ID, commit, command or device procedure, result, and log or artifact reference in the verification log below.
+For device checks, include the Vita model, firmware, SDK and SDL2 versions, and VPK build ID.
+Record blocked checks with the missing prerequisite.
+A clean compile proves the target links.
+A successful install proves the package installs.
+Playback, storage recovery, controls, and suspend/resume each need their own hardware check.
+
+## Verified starting point
+
+- [`CMakeLists.txt`](../CMakeLists.txt) separates the portable `twill_core` from the SDL2 executable. It requires C++17 and `Threads::Threads`. The non-Apple, non-web branch selects Linux MIDI and output-compressor sources. The existing no-MIDI and no-compressor sources provide an alternative for Vita.
+- [`CMakePresets.json`](../CMakePresets.json) and the [KNULLI toolchain](../cmake/toolchains/knulli-aarch64.cmake) show the existing KNULLI Linux cross-build. The [VitaSDK toolchain](https://raw.githubusercontent.com/vitasdk/vita-toolchain/master/cmake_toolchain/vita.toolchain.cmake) targets ARMv7 and sets CMake's system name to `Generic`.
+- The [VitaSDK SDL2 package recipe](https://github.com/vitasdk/packages/blob/master/sdl2/VITABUILD) uses SDL2 2.32.8 at the time of this plan. That release's [Vita renderer](https://github.com/libsdl-org/SDL/blob/release-2.32.8/src/render/vitagxm/SDL_render_vita_gxm.c#L105-L118) advertises Twill's `ARGB8888` pixel format. Its [audio backend](https://github.com/libsdl-org/SDL/blob/release-2.32.8/src/audio/vita/SDL_vitaaudio.c#L67-L101) selects signed 16-bit output. These are source checks. They do not prove Twill runs on the Vita.
+- [`Sdl2Platform.cpp`](../src/platform/sdl2/Sdl2Platform.cpp) uses `/proc/meminfo` and falls back to a 256 MiB handheld sample budget. Its file writes rename a temporary file over the destination. [VitaSDK's C runtime removes the destination first](https://github.com/vitasdk/newlib/blob/vita/newlib/libc/sys/vita/syscalls.c#L419-L429), so a direct reuse can lose the old file if the overwrite stops between those operations.
+
+## 1. Prove the toolchain
+
+- [ ] **SDK-01** Pin the VitaSDK release and its SDL2 package version. Record the install method and verify `arm-vita-eabi-g++` and `vita-pack-vpk` resolve inside that SDK.
+- [ ] **SDK-02** Build the [VitaSDK Hello World sample](https://github.com/vitasdk/samples/tree/master/hello_world) and inspect its `.vpk` for `eboot.bin` and `sce_sys/param.sfo`.
+- [ ] **SDK-03** Install the sample with VitaShell on a homebrew-enabled Vita. Verify its bubble appears and the sample launches. Keep the hardware check pending if a device is unavailable.
+- [ ] **SDK-04** Compile and link a C++17 probe with the pinned SDK. Exercise thread creation and join, mutex and condition-variable use, and both `std::atomic<uint64_t>` and `std::atomic<double>`. Record which libraries resolve the symbols and whether the atomics are lock-free. If a render-path atomic can lock, resolve that before qualifying playback.
+- [ ] **SDK-05** Build and run the existing host suite as a baseline. Use the applicable build in [`BUILDING.md`](../BUILDING.md) and run `ctest --test-dir <host-build-dir> --output-on-failure`. Keep the audio golden files unchanged.
+
+## 2. Cross-compile Twill and package a test build
+
+- [ ] **BLD-01** Add `vita` configure and build presets using `$VITASDK/share/vita.toolchain.cmake` and a dedicated `build/vita` directory. From a clean directory, verify the cache selects the Vita compiler and no host SDL headers or libraries.
+- [ ] **BLD-02** Build `twill_core`, its generated factory data, and its vendored libraries for Vita. Resolve any thread or atomic link failures with the pinned target toolchain. Verify the app link succeeds with no unresolved symbols.
+- [ ] **BLD-03** Link the SDK's static SDL2 target and select `SystemMidiNone.cpp` and `OutputCompressorNone.cpp` for Vita. Verify the target link excludes Linux MIDI, the Linux compressor, and dynamic ALSA dependencies. Keep desktop utilities and the host test executable out of the default Vita build.
+- [ ] **BLD-04** Use `vita_create_self` and `vita_create_vpk` to build `build/vita/TwillStudio.vpk`. Choose a stable nine-character title ID. Verify the package contains the Vita executable, `param.sfo`, and the intended title metadata.
+- [ ] **BLD-05** Install and launch the Twill test package. Record where startup reaches and confirm there is a readable startup log on the device. Retain the matching executable for crash diagnosis.
+
+## 3. Display and controls
+
+- [ ] **UI-01** Present the existing canvas at the Vita's 960 × 544 resolution. Verify the splash and demo screen appear upright with correct colors. Check that dirty-region uploads update the affected pixels during editing.
+- [ ] **UI-02** Check Arrangement, Piano Roll, Instrument, and Mixer at the chosen UI scale. Verify each view's controls, values, and hints fit and can be read on the physical screen.
+- [ ] **UI-03** Map the D-pad, face buttons, L/R, Start, and Select. Use Cross for confirm and Circle for cancel. Verify navigation, confirmation, cancellation, playback, and editing with the physical controls.
+- [ ] **UI-04** Verify Select + Left/Right reaches all four views without L2/R2 and Select + Square opens screen settings. Confirm other Select shortcuts work and the PS button still belongs to the system.
+- [ ] **UI-05** Verify an in-app quit action reaches clean shutdown. Pressing Start to play must leave the app open.
+
+## 4. Storage and recovery
+
+- [ ] **FS-01** Put writable data under `ux0:/data/TwillStudio/`. Verify first launch creates the directory, populates `samples/Factory/` from the embedded kit, and plays the demo with available factory sounds.
+- [ ] **FS-02** Recognize Vita mount-qualified paths as absolute in the platform and sample browser. Check parent navigation at a mount root and ensure it never constructs a path with a duplicate prefix.
+- [ ] **FS-03** Keep references to samples under the data directory relative. Move a test project and its sample folder between Vita and desktop. Verify the project opens and plays the same sample on both.
+- [ ] **FS-04** Implement a recoverable save replacement that preserves the last complete file until the new copy is ready. Test an overwrite and force failures before and during replacement. On relaunch, verify Twill finds a complete old or new copy at each recovery point.
+- [ ] **FS-05** Verify an edit autosaves, a named project can be overwritten and reopened, and a changed setting survives a full quit and relaunch.
+- [ ] **FS-06** Import, preview, and play a user sample from storage. Load a multisample preset with relative sample paths and verify the referenced samples play. Confirm a missing sample produces an error without corrupting the project.
+- [ ] **FS-07** Set a sample budget using measured Vita heap headroom. Allow for the encoded file, decode buffers, and loaded samples. Verify an oversized import fails with a readable message and the open project remains usable.
+- [ ] **FS-08** Export a demo mix to WAV. Copy it to the host and verify it opens, has the expected duration and channel count for the selected export, and contains the audible demo.
+
+## 5. Audio and lifecycle
+
+- [ ] **AUD-01** Keep the engine at 48 kHz. Verify the SDL callback still receives interleaved stereo float while SDL converts to the device format. Play a known tone and check pitch and channel order on hardware.
+- [ ] **AUD-02** Verify repeated Start/Stop and any exposed buffer settings. Record the granted sample rate and block size for each setting. If the device supports only one stable setting, expose that constraint in the UI.
+- [ ] **AUD-03** Start with zero engine helper threads. Measure demo playback and a repeatable stress project with synths, layered samples, and effects while scrolling and editing. Record the fixture, run length, peak load, late-block count, and any audible dropouts. Tune voice limits and buffering until the chosen supported workload plays through with zero late blocks or audible dropouts.
+- [ ] **AUD-04** Verify a preset load during playback completes without freezing the app. Stop, save, and reopen to confirm the edits persist. Check the stack sizes for both the main thread and preset loader; the current SDL file reader puts a 64 KiB buffer on the stack.
+- [ ] **AUD-05** Press the PS button and return during playback. Suspend and resume during playback and while stopped. Verify controls recover, audio follows the chosen resume behavior, and the last complete project remains readable after relaunch.
+- [ ] **AUD-06** Check the first build with MIDI, microphone capture, and touch unavailable. Base playback, editing, import, and export must remain usable. Track any of these capabilities added later with separate on-device checks.
+
+## 6. Verify the release artifact
+
+- [ ] **REL-01** Run the full host suite after port changes, including the existing audio golden tests. Record results separately from the Vita build.
+- [ ] **REL-02** Build the VPK again from a clean checkout using only the pinned prerequisites. Check the app icon, LiveArea assets, metadata, notices, and cheat sheet in the distribution.
+- [ ] **REL-03** Install the exact release candidate on hardware. Check both a clean install and an update over a prior build with saves and samples. Verify data survives the update and the candidate passes playback, editing, saving, export, and suspend/resume.
+- [ ] **REL-04** Add the build, installation, controls, data location, and capability limits to [`BUILDING.md`](../BUILDING.md). Run every documented command from a clean checkout before calling it supported.
+- [ ] **REL-05** Add a build-only CI job using the pinned SDK. Verify it publishes the VPK as a build artifact and fails if compilation or packaging fails. Keep hardware verification as a separate release gate.
+
+The planned build commands require the Vita preset and package target from BLD-01 through BLD-04:
+
+```sh
+vdpm install sdl2
+cmake --preset vita
+cmake --build --preset vita
+```
+
+## Verification log
+
+| Step ID | Commit or artifact | Command or device procedure | Result and evidence |
+| ------- | ------------------ | --------------------------- | ------------------- |
+| Baseline sources | `7a22c71` | Inspected the CMake files, SDL2 adapter, and upstream sources linked above. | The reuse path and platform differences are documented. Compile and device checks remain pending. |
