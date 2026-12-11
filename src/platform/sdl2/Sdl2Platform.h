@@ -64,7 +64,7 @@ class Sdl2Platform : public Platform {
   int audio_helper_threads() const override;
   HelperPriority audio_helper_priority() const override;
 
-  bool read_file(const char* path, std::vector<uint8_t>& out) override;
+  FileRead read_file_result(const char* path, std::vector<uint8_t>& out) override;
   bool write_file(const char* path, const std::vector<uint8_t>& data) override;
   bool list_dir(const char* path, std::vector<DirEntry>& out) override;
   bool make_dir(const char* path) override;

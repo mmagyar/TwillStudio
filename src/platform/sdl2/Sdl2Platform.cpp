@@ -1117,7 +1117,7 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #endif
 }
 
-bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
+Platform::FileRead Sdl2Platform::read_file_result(const char* name, std::vector<uint8_t>& out) {
 #ifdef __vita__
   FILE* f = vita::open_saved_file(resolve(name));
   uint8_t buf[4096];
@@ -1125,7 +1125,7 @@ bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
   FILE* f = std::fopen(resolve(name).c_str(), "rb");
   uint8_t buf[65536];
 #endif
-  if (!f) return false;
+  if (!f) return FileRead::Unavailable;
   out.clear();
   size_t n;
   while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) {
@@ -1135,14 +1135,14 @@ bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
       std::fclose(f);
       out.clear();
       log("file exceeds the read limit: %s", name);
-      return false;
+      return FileRead::TooLarge;
     }
 #endif
     out.insert(out.end(), buf, buf + n);
   }
   bool ok = !std::ferror(f);
   std::fclose(f);
-  return ok;
+  return ok ? FileRead::Ok : FileRead::Unavailable;
 }
 
 bool Sdl2Platform::write_file(const char* name, const std::vector<uint8_t>& data) {

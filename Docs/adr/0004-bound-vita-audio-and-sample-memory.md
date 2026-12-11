@@ -15,7 +15,8 @@ Limit the Vita adapter to 16 MiB per file read and budget 24 MiB for loaded samp
 Limit each sample decode to a conservative 32 MiB for the encoded file and working allocations.
 Charge the encoded buffer's actual capacity and decoder allocations against the working budget. Check the decoded size before allocating the large PCM and resampling buffers.
 Reserve the budget for a background preset until its result is taken. Decline uncached foreground previews while that job owns the budget.
-Reject the entire preset on a capacity failure. The user can retry a capacity rejection after freeing sample memory.
+Reject the entire preset on a decode-capacity or file-size failure. Report the file limit separately from an unreadable file.
+Retry snapshot sample resolution when the previous project's samples are reclaimed. The user can also retry a rejected import after freeing memory or replacing an oversized file.
 The remaining heap leaves headroom for the app, renderer, loader, and allocations outside the estimates.
 
 Keep the 48 kHz engine and SDL's output conversion.

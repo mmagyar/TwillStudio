@@ -239,7 +239,12 @@ std::shared_ptr<const SampleData> App::load_sample(const std::string& path, std:
   std::string err;
   auto failure = SampleDecodeFailure::Format;
   std::shared_ptr<const SampleData> s;
-  if (!p_.read_file(path.c_str(), bytes)) {
+  const auto read = p_.read_file_result(path.c_str(), bytes);
+  if (read == Platform::FileRead::TooLarge) {
+    if (error) *error = "File exceeds the read limit: " + path;
+    return nullptr;
+  }
+  if (read != Platform::FileRead::Ok) {
     err = "Can't read " + path;
   } else {
     limits.encoded_capacity = bytes.capacity();
@@ -269,7 +274,7 @@ const Multisample* App::load_multisample(const std::string& path, std::string* e
   if (it != multisamples_.end()) return it->second.get();
   auto failed = multisample_errors_.find(path);
   if (failed != multisample_errors_.end()) {
-    if (error) *error = failed->second;
+    if (error) *error = failed->second.message;
     return nullptr;
   }
   if (error) error->clear();
@@ -280,7 +285,7 @@ const Multisample* App::load_multisample(const std::string& path, std::string* e
     it = multisamples_.find(path);
     if (it != multisamples_.end()) return it->second.get();
     failed = multisample_errors_.find(path);
-    if (failed != multisample_errors_.end() && error) *error = failed->second;
+    if (failed != multisample_errors_.end() && error) *error = failed->second.message;
   }
   return nullptr;
 }
@@ -312,7 +317,7 @@ void App::pump_loads() {
         if (r.missing) p_.log("multisample %s: %d of %lu samples missing", r.path.c_str(), r.missing,
                               static_cast<unsigned long>(r.preset->zones.size()));
       } else {
-        multisample_errors_[r.path] = r.error;
+        multisample_errors_[r.path] = {r.error, r.capacity_error};
         p_.log("multisample %s: %s", r.path.c_str(), r.error.c_str());
       }
       ++loads_done_;
@@ -453,6 +458,7 @@ void App::free_unused_samples() {
     }
   }
   const uint64_t callbacks = engine_->callbacks();
+  bool reclaimed = false;
   for (auto it = samples_.begin(); it != samples_.end();) {
     if (used(it->first)) {
       unused_samples_.erase(it->first);
@@ -469,9 +475,17 @@ void App::free_unused_samples() {
     } else if (engine_->playing_revision() >= u->second.snapshot && callbacks >= u->second.callbacks + 2) {
       unused_samples_.erase(u);
       it = samples_.erase(it);
+      reclaimed = true;
     } else {
       ++it;
     }
+  }
+  if (reclaimed && p_.sample_budget()) {
+    for (auto it = multisample_errors_.begin(); it != multisample_errors_.end();) {
+      if (it->second.retry_on_reclaim) it = multisample_errors_.erase(it);
+      else ++it;
+    }
+    ++loads_done_;
   }
 }
 

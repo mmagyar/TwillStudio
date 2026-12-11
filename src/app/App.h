@@ -423,7 +423,11 @@ class App {
   void forget_plugin_screen(const PluginInstance* inst);  // closed first if `inst` is its plugin
 #endif
   std::map<std::string, std::shared_ptr<Multisample>> multisamples_;
-  std::map<std::string, std::string> multisample_errors_;
+  struct PresetError {
+    std::string message;
+    bool retry_on_reclaim = false;
+  };
+  std::map<std::string, PresetError> multisample_errors_;
   std::map<std::string, int> multisample_missing_;
   std::unique_ptr<PresetLoader> loader_;
   std::deque<std::string> load_queue_;

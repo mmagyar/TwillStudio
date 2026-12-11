@@ -5165,7 +5165,12 @@ void test_sample_decode_limits() {
 
 void test_bounded_sample_loads() {
   struct LimitedPlatform : twill::NullPlatform {
+    std::string too_large;
     size_t sample_decode_budget() const override { return 200000; }
+    FileRead read_file_result(const char* path, std::vector<uint8_t>& out) override {
+      if (too_large == path) return FileRead::TooLarge;
+      return NullPlatform::read_file_result(path, out);
+    }
   };
   LimitedPlatform p;
   p.budget = 5000;
@@ -5198,6 +5203,67 @@ void test_bounded_sample_loads() {
   app.finish_loading();
   const auto* preset = app.load_multisample("two.sfz");
   CHECK(preset && preset->zones.size() == 2 && app.multisample_missing("two.sfz") == 0);
+
+  p.budget = 20000;
+  CHECK(p.write_file("oversized.wav", wav));
+  const std::string oversized = one + "<region> sample=oversized.wav\n";
+  CHECK(p.write_file("oversized.sfz", {oversized.begin(), oversized.end()}));
+  p.too_large = "oversized.wav";
+  app.load_multisample("oversized.sfz");
+  app.finish_loading();
+  CHECK(!app.load_multisample("oversized.sfz", &error));
+  CHECK(error.find("read limit") != std::string::npos);
+  CHECK(!app.load_sample("oversized.wav", &error));
+  CHECK(error.find("read limit") != std::string::npos);
+  p.too_large.clear();
+  CHECK(app.load_sample("oversized.wav", &error) != nullptr);
+}
+
+void test_sample_budget_project_switch() {
+  struct LimitedPlatform : twill::NullPlatform {
+    size_t sample_decode_budget() const override { return 200000; }
+  } p;
+  p.budget = 5000;
+  const auto project = [](const char* path) {
+    auto song = make_project(1, 4 * Q, 4 * Q);
+    auto& track = song.tracks.front();
+    track.instrument = twill::InstrumentType::Sampler;
+    track.sampler.sample = path;
+    std::vector<twill::Note>& notes = song.clips.front().notes;
+    for (int i = 0; i < 8; ++i) {
+      auto note = note_at(i * Q / 2);
+      note.id = song.clips.front().next_note_id++;
+      notes.push_back(note);
+    }
+    return song;
+  };
+  const std::vector<float> signal(1000 * 2, 0.5f);
+  const auto wav = twill::encode_wav16(signal.data(), 1000);
+  CHECK(p.write_file("old.wav", wav));
+  CHECK(p.write_file("new.wav", wav));
+  CHECK(p.write_file(twill::App::kAutosaveName, twill::save_project(project("old.wav"))));
+  CHECK(p.write_file("projects/next.twill", twill::save_project(project("new.wav"))));
+  twill::App app(p);
+  CHECK(app.start());
+  CHECK(app.loaded_sample_bytes() == 4000);
+  CHECK(app.load_project_file("next"));
+  twill::Canvas canvas;
+  canvas.resize(1024, 768);
+  twill::InputState start;
+  start.held = twill::kStart;
+  app.frame(start, canvas);
+  bool sounded = false;
+  float out[2 * 768];
+  for (int frame = 0; frame < 135; ++frame) {
+    app.engine().render(out, 768);
+    if (frame == 0) CHECK(app.engine().playing());
+    if (frame > 60) sounded |= std::any_of(out, out + 2 * 768, [](float v) { return std::fabs(v) > 0.0001f; });
+    p.advance_ms(16);
+    app.frame({}, canvas);
+  }
+  CHECK(sounded);
+  CHECK(app.loaded_sample_bytes() == 4000);
+  app.stop();
 }
 
 void test_resampler() {
@@ -6379,6 +6445,7 @@ int main(int argc, char** argv) {
       {"sample_decode_limits", test_sample_decode_limits},
 #ifndef __EMSCRIPTEN__
       {"bounded_sample_loads", test_bounded_sample_loads},
+      {"sample_budget_project_switch", test_sample_budget_project_switch},
 #endif
       {"resampler", test_resampler},
       {"output_at_44k", test_output_at_44k},

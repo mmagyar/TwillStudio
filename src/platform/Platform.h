@@ -133,7 +133,11 @@ class Platform {
 
   // Files. A path is relative to the app's data folder unless it starts with '/'. write_file
   // replaces the file whole or not at all.
-  virtual bool read_file(const char* path, std::vector<uint8_t>& out) = 0;
+  enum class FileRead { Ok, Unavailable, TooLarge };
+  virtual FileRead read_file_result(const char* path, std::vector<uint8_t>& out) = 0;
+  bool read_file(const char* path, std::vector<uint8_t>& out) {
+    return read_file_result(path, out) == FileRead::Ok;
+  }
   virtual bool write_file(const char* path, const std::vector<uint8_t>& data) = 0;
   struct DirEntry {
     std::string name;

@@ -109,12 +109,12 @@ class NullPlatform : public Platform {
   }
   // Locked: a preset loads on a thread of its own.
   mutable std::mutex files_lock;
-  bool read_file(const char* name, std::vector<uint8_t>& out) override {
+  FileRead read_file_result(const char* name, std::vector<uint8_t>& out) override {
     std::lock_guard<std::mutex> hold(files_lock);
     auto it = files.find(rel(name));
-    if (it == files.end()) return false;
+    if (it == files.end()) return FileRead::Unavailable;
     out = it->second;
-    return true;
+    return FileRead::Ok;
   }
   bool remove_file(const char* name) override {
     std::lock_guard<std::mutex> hold(files_lock);

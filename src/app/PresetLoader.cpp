@@ -47,8 +47,14 @@ void PresetLoader::run() {
     }
     finished_ = true;
   };
+  const auto capacity_error = [&](const std::string& reason) {
+    r.capacity_error = true;
+    finish(reason);
+  };
   std::vector<uint8_t> bytes;
-  if (!p_.read_file(job_.path.c_str(), bytes)) return finish("Can't read " + job_.path);
+  const auto preset_read = p_.read_file_result(job_.path.c_str(), bytes);
+  if (preset_read == Platform::FileRead::TooLarge) return finish("File exceeds the read limit: " + job_.path);
+  if (preset_read != Platform::FileRead::Ok) return finish("Can't read " + job_.path);
   auto m = std::make_shared<Multisample>();
   std::string err;
   Platform& p = p_;
@@ -75,7 +81,9 @@ void PresetLoader::run() {
       std::string why;
       std::shared_ptr<const SampleData> s;
       auto failure = SampleDecodeFailure::Format;
-      if (!p_.read_file(f.c_str(), bytes)) why = "Can't read " + f;
+      const auto read = p_.read_file_result(f.c_str(), bytes);
+      if (read == Platform::FileRead::TooLarge) return finish("File exceeds the read limit: " + f);
+      if (read != Platform::FileRead::Ok) why = "Can't read " + f;
       else {
         SampleDecodeLimits limits;
         limits.working_bytes = p.sample_decode_budget();
@@ -84,7 +92,7 @@ void PresetLoader::run() {
           limits.retained_bytes = job_.budget > added ? job_.budget - added : 1;
         s = decode_sample(bytes.data(), bytes.size(), f.substr(f.find_last_of('/') + 1), why, limits, &failure);
       }
-      if (failure == SampleDecodeFailure::Capacity) return finish(why);
+      if (failure == SampleDecodeFailure::Capacity) return capacity_error(why);
       if (s) {
         added += s->bytes();
         r.samples[f] = s;
@@ -95,7 +103,7 @@ void PresetLoader::run() {
         char b[160];
         std::snprintf(b, sizeof b, "Too big for this device: its samples need more than the %lu MB left for samples",
                       static_cast<unsigned long>(job_.budget >> 20));
-        return finish(b);
+        return capacity_error(b);
       }
     }
     ++done_;
