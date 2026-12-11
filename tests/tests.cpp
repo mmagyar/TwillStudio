@@ -5251,7 +5251,7 @@ void test_bounded_sample_loads() {
   p.too_large.clear();
   const std::string text = one + "// " + std::string(4096, 'z') + "\n";
   CHECK(p.write_file("text-workspace.sfz", {text.begin(), text.end()}));
-  p.heap_available = 6000;
+  p.heap_available = 3000;
   const auto rejected = load("text-workspace.sfz");
   CHECK(!rejected.preset && rejected.capacity_error);
   CHECK(rejected.error.find("read limit: text-workspace.sfz") != std::string::npos);

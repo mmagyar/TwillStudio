@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 
 #define DR_WAV_IMPLEMENTATION
 #define DR_WAV_NO_STDIO  // we read files through the platform layer
@@ -54,7 +55,11 @@ inline float hermite(float xm1, float x0, float x1, float x2, float t) {
 
 std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t size, const std::string& name,
                                                 std::string& error, SampleDecodeLimits limits,
-                                                SampleDecodeFailure* failure) {
+                                                SampleDecodeFailure* failure)
+#ifdef __cpp_exceptions
+try
+#endif
+{
   if (failure) *failure = SampleDecodeFailure::Format;
   const auto capacity_error = [&](const char* reason) {
     error = reason;
@@ -105,7 +110,8 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
     return true;
   };
   if (size >= 4 && std::memcmp(bytes, "fLaC", 4) == 0) {
-    drflac* flac = drflac_open_memory(bytes, size, limits.working_bytes ? &flac_memory : nullptr);
+    const std::unique_ptr<drflac, decltype(&drflac_close)> flac(
+        drflac_open_memory(bytes, size, limits.working_bytes ? &flac_memory : nullptr), drflac_close);
     if (!flac) {
       if (decoder.denied) return capacity_error("not enough decode memory");
       error = "a FLAC file this app can't read";
@@ -114,13 +120,9 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
     channels = int(flac->channels);
     rate = int(flac->sampleRate);
     frames = flac->totalPCMFrameCount;
-    if (!fits()) {
-      drflac_close(flac);
-      return nullptr;
-    }
+    if (!fits()) return nullptr;
     raw.resize(size_t(frames) * size_t(channels));
-    read = drflac_read_pcm_frames_f32(flac, frames, raw.data());
-    drflac_close(flac);
+    read = drflac_read_pcm_frames_f32(flac.get(), frames, raw.data());
   } else {
     drwav wav;
     if (!drwav_init_memory_with_metadata(&wav, bytes, size, 0, limits.working_bytes ? &wav_memory : nullptr)) {
@@ -128,13 +130,11 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
       error = "not a WAV, AIFF or FLAC file this app can read";
       return nullptr;
     }
+    const std::unique_ptr<drwav, decltype(&drwav_uninit)> close(&wav, drwav_uninit);
     channels = int(wav.channels);
     rate = int(wav.sampleRate);
     frames = wav.totalPCMFrameCount;
-    if (!fits()) {
-      drwav_uninit(&wav);
-      return nullptr;
-    }
+    if (!fits()) return nullptr;
     raw.resize(size_t(frames) * size_t(channels));
     read = drwav_read_pcm_frames_f32(&wav, frames, raw.data());
     // Loop markers (a sampler chunk's first loop), for multisample zones that don't set their own.
@@ -144,7 +144,6 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
         if (l.lastSampleOffset > l.firstSampleOffset) marker_a = l.firstSampleOffset, marker_b = int64_t(l.lastSampleOffset) + 1;
         break;
       }
-    drwav_uninit(&wav);
   }
   if (decoder.denied) return capacity_error("not enough decode memory");
   if (read == 0) {
@@ -188,6 +187,13 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
   s->onsets = find_onsets(*s);
   return s;
 }
+#ifdef __cpp_exceptions
+catch (const std::bad_alloc&) {
+  error = "Out of memory";
+  if (failure) *failure = SampleDecodeFailure::Capacity;
+  return nullptr;
+}
+#endif
 
 void SampleData::set_from_float(const std::vector<float>& in, int ch) {
   channels = ch < 2 ? 1 : 2;

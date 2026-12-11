@@ -46,10 +46,13 @@ bool App::start() {
   scale_ = p_.ui_scale();
   load_settings();
   if (int n = make_factory_sounds(p_)) p_.log("made %d factory sounds", n);
-  std::vector<uint8_t> bytes;
   std::string error;
-  bool loaded = p_.read_file(kAutosaveName, bytes) &&
-                load_project(bytes.data(), bytes.size(), project_, error) && !project_.tracks.empty();
+  bool loaded;
+  {
+    std::vector<uint8_t> bytes;
+    loaded = p_.read_file(kAutosaveName, bytes) &&
+             load_project(bytes.data(), bytes.size(), project_, error) && !project_.tracks.empty();
+  }
   if (!loaded) {
     if (!error.empty()) p_.log("autosave not loaded: %s", error.c_str());
     project_ = make_demo_song();
@@ -863,13 +866,15 @@ void App::replace_project(Project p) {
 }
 
 bool App::load_project_file(const std::string& name) {
-  std::vector<uint8_t> bytes;
-  const std::string path = std::string(kProjectsFolder) + "/" + name + ".twill";
   Project p;
-  std::string error;
-  if (!p_.read_file(path.c_str(), bytes) || !load_project(bytes.data(), bytes.size(), p, error) || p.tracks.empty()) {
-    message(error.empty() ? "Couldn't read " + path : "Couldn't load: " + error);
-    return false;
+  {
+    std::vector<uint8_t> bytes;
+    const std::string path = std::string(kProjectsFolder) + "/" + name + ".twill";
+    std::string error;
+    if (!p_.read_file(path.c_str(), bytes) || !load_project(bytes.data(), bytes.size(), p, error) || p.tracks.empty()) {
+      message(error.empty() ? "Couldn't read " + path : "Couldn't load: " + error);
+      return false;
+    }
   }
   replace_project(std::move(p));
   return true;

@@ -11,8 +11,8 @@ The pinned SDK has a finite heap. Encoded samples can expand substantially durin
 
 Use the existing SDL2 64-voice pool on Vita. Remove the synth sublimit, the special hard-cut voice allocator, and the 30 fps cap. Use SDL2's shared handheld audio buffer policy.
 
-Check file allocations and sample decoder working memory against the free heap reported by the pinned SDK at the time of the operation. Account for an input buffer already on the heap only once. Use the Vita's 64-bit file size before reserving a buffer. Estimate the full-sized text copies needed for preset parsing before making them.
-Keep typed capacity errors, retry after reclaim, and whole-preset rejection so a memory shortage leaves the current preset intact.
+Check file allocations and sample decoder working memory against the free heap reported by the pinned SDK at the time of the operation. Account for an input buffer already on the heap only once. Use the Vita's 64-bit file size before reserving a buffer. Release an oversized buffer before reading a smaller file and release serialized project data before starting sample resolution.
+Enable C++ exception handling on Vita so file reads, sample decoding, and preset parsing can turn allocation failures into typed capacity errors. Keep retry after reclaim and whole-preset rejection so a memory shortage leaves the current preset intact.
 
 ## Consequences
 

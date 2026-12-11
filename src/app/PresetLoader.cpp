@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <new>
 
 namespace twill {
 
@@ -37,7 +38,11 @@ void PresetLoader::wait() {
   if (thread_.joinable()) thread_.join();
 }
 
-void PresetLoader::run() {
+void PresetLoader::run()
+#ifdef __cpp_exceptions
+try
+#endif
+{
   Result& r = result_;
   auto finish = [&](const std::string& error) {
     if (!error.empty()) {
@@ -57,8 +62,7 @@ void PresetLoader::run() {
     const auto read = p.read_file_result(path.c_str(), bytes);
     if (read != Platform::FileRead::Ok) return read;
     const size_t available = p.sample_decode_budget();
-    const size_t text_copies = 4;
-    if (available && bytes.size() >= available / text_copies) return Platform::FileRead::TooLarge;
+    if (available && bytes.size() >= available) return Platform::FileRead::TooLarge;
     text.assign(bytes.begin(), bytes.end());
     return Platform::FileRead::Ok;
   };
@@ -130,5 +134,15 @@ void PresetLoader::run() {
   }
   finish("");
 }
+#ifdef __cpp_exceptions
+catch (const std::bad_alloc&) {
+  result_.preset.reset();
+  result_.samples.clear();
+  result_.sample_errors.clear();
+  result_.capacity_error = true;
+  result_.error = "Out of memory";
+  finished_ = true;
+}
+#endif
 
 }  // namespace twill

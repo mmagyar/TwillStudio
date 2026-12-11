@@ -126,7 +126,11 @@ if(VITA)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(twill_core PUBLIC eurorack pugixml Threads::Threads)
-target_compile_options(twill_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+set(TWILL_EXCEPTION_FLAG -fno-exceptions)
+if(VITA)
+  set(TWILL_EXCEPTION_FLAG -fexceptions)
+endif()
+target_compile_options(twill_core PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
 
 # SDL2 platform. On macOS, prefer a package manager's SDL2 (Homebrew) over any SDL2.framework
 # installed in /Library/Frameworks. The web build uses Emscripten's own SDL2 port instead.
@@ -210,7 +214,7 @@ if(TWILL_SNDSTATION)
   target_compile_definitions(twill_core PUBLIC TWILL_PLUGINS=1)
   set_target_properties(twill PROPERTIES CXX_STANDARD 20)
 endif()
-target_compile_options(twill PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+target_compile_options(twill PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
 if(NOT EMSCRIPTEN AND NOT VITA)
   # Drawing benchmark, no display needed (runs over SSH on a device).
   add_executable(twill_bench src/tools/bench.cpp)

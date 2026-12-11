@@ -11,11 +11,13 @@
 extern "C" unsigned int _get_vita_heap_size();
 #endif
 
+#include <cerrno>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -1124,28 +1126,28 @@ size_t Sdl2Platform::sample_decode_budget() const {
 
 Platform::FileRead Sdl2Platform::read_file_result(const char* name, std::vector<uint8_t>& out) {
 #ifdef __vita__
-  std::string opened_path;
-  FILE* f = vita::open_saved_file(resolve(name), &opened_path);
-  if (!f) return FileRead::Unavailable;
-  SceIoStat info{};
-  if (sceIoGetstat(opened_path.c_str(), &info) < 0 || info.st_size < 0) {
-    std::fclose(f);
-    return FileRead::Unavailable;
-  }
-  const uint64_t length = static_cast<uint64_t>(info.st_size);
-  if (length > out.capacity()) {
-    std::vector<uint8_t>().swap(out);
-    if (length > sample_decode_budget()) {
-      std::fclose(f);
-      log("not enough heap to read: %s", name);
-      return FileRead::TooLarge;
+  try {
+    std::string opened_path;
+    const std::unique_ptr<FILE, decltype(&std::fclose)> f(vita::open_saved_file(resolve(name), &opened_path), std::fclose);
+    if (!f) return errno == ENOMEM ? FileRead::TooLarge : FileRead::Unavailable;
+    SceIoStat info{};
+    if (sceIoGetstat(opened_path.c_str(), &info) < 0 || info.st_size < 0) return FileRead::Unavailable;
+    const uint64_t length = static_cast<uint64_t>(info.st_size);
+    if (length != out.capacity()) {
+      std::vector<uint8_t>().swap(out);
+      if (length > sample_decode_budget()) {
+        log("not enough heap to read: %s", name);
+        return FileRead::TooLarge;
+      }
+      std::vector<uint8_t>(static_cast<size_t>(length)).swap(out);
+    } else {
+      out.resize(static_cast<size_t>(length));
     }
-    std::vector<uint8_t>(static_cast<size_t>(length)).swap(out);
-  } else {
-    out.resize(static_cast<size_t>(length));
+    const size_t size = out.size();
+    return size == 0 || std::fread(out.data(), 1, size, f.get()) == size ? FileRead::Ok : FileRead::Unavailable;
+  } catch (const std::bad_alloc&) {
+    return FileRead::TooLarge;
   }
-  const size_t size = out.size();
-  const bool ok = size == 0 || std::fread(out.data(), 1, size, f) == size;
 #else
   FILE* f = std::fopen(resolve(name).c_str(), "rb");
   if (!f) return FileRead::Unavailable;
@@ -1154,9 +1156,9 @@ Platform::FileRead Sdl2Platform::read_file_result(const char* name, std::vector<
   size_t n;
   while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
   const bool ok = !std::ferror(f);
-#endif
   std::fclose(f);
   return ok ? FileRead::Ok : FileRead::Unavailable;
+#endif
 }
 
 bool Sdl2Platform::write_file(const char* name, const std::vector<uint8_t>& data) {

@@ -120,3 +120,4 @@ Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to ru
 - Vita3K opened the shared Low and Safe audio options at 512 and 1024 frames. The earlier audio benchmark used different settings.
 - Vita3K loaded a preset with four 17,280,092-byte WAVs. The Sound view reported 34 MiB of sample data loaded. A preset with a 3 GiB sparse zone was rejected before reading the zone and left the loaded preset intact.
 - The full host suite still passed 157 app/core tests and the storage integration test. The preset regressions distinguish retryable capacity failures, including text-parsing workspace, from missing samples.
+- A 750,000-region SFZ exhausted the Vita3K guest heap and stopped the build without allocation recovery. With recovery enabled, the same preset reported `Out of memory`, the original preset stayed selected, and Twill quit cleanly. The VitaSDK allocation probe also caught a failed 512 MiB allocation.
