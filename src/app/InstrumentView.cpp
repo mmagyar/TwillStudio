@@ -1,4 +1,5 @@
 #include "app/InstrumentView.h"
+#include "platform/FilePath.h"
 #include "app/Paper.h"
 
 #include <algorithm>
@@ -326,7 +327,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
           std::string err;
           if (const Multisample* m = app.load_multisample(path, &err)) {
             char b[96];
-            std::snprintf(b, sizeof b, "%zu, %s to %s", m->zones.size(), note_name(m->lowest_key()).c_str(),
+            std::snprintf(b, sizeof b, "%lu, %s to %s", static_cast<unsigned long>(m->zones.size()), note_name(m->lowest_key()).c_str(),
                           note_name(m->highest_key()).c_str());
             std::string text = b;
             if (const int missing = app.multisample_missing(path)) text += ", " + std::to_string(missing) + " missing";
@@ -614,7 +615,7 @@ void InstrumentView::open_browser(std::function<void(const std::string&)> on_pic
   // Start in the current sample's folder, else the app's samples folder.
   std::string dir = p.data_dir() + "samples/";
   if (!start.empty()) {
-    std::string full = start[0] == '/' ? start : p.data_dir() + start;
+    std::string full = path_root_length(start) ? start : p.data_dir() + start;
     dir = full.substr(0, full.find_last_of('/') + 1);
   }
   std::string select = start.empty() ? std::string() : file_name(start);
@@ -669,7 +670,7 @@ bool InstrumentView::list_browser_dir(const std::string& dir, const std::string&
   std::stable_sort(kept.begin(), kept.end(), [](const Platform::DirEntry& a, const Platform::DirEntry& b) {
     return a.is_dir != b.is_dir ? a.is_dir : a.name < b.name;
   });
-  if (dir != "/") kept.insert(kept.begin(), Platform::DirEntry{"..", true});
+  if (dir.size() != path_root_length(dir)) kept.insert(kept.begin(), Platform::DirEntry{"..", true});
   dir_ = dir;
   entries_ = std::move(kept);
   bsel_ = btop_ = 0;
@@ -742,7 +743,7 @@ void InstrumentView::browser_input() {
   if (n > 0 && in.pressed(kLeft)) bsel_ = 0;
   if (n > 0 && in.pressed(kRight)) bsel_ = n - 1;
   if (in.pressed(kB)) {
-    if (dir_ == "/") return close_browser();
+    if (dir_.size() == path_root_length(dir_)) return close_browser();
     browser_up();
   } else if (n > 0 && (in.pressed(kA) || in.pressed(kY))) {
     const bool was_open = browser_open_;
@@ -1070,7 +1071,8 @@ void InstrumentView::draw_zones(Canvas& c, const Rect& r, const Track& t) {
   }
   // What it is: zones, keys and memory.
   char info[96];
-  std::snprintf(info, sizeof info, "%zu zones   %s", m->zones.size(), megabytes(app_.multisample_bytes(t.sampler.preset)).c_str());
+  std::snprintf(info, sizeof info, "%lu zones   %s", static_cast<unsigned long>(m->zones.size()),
+                megabytes(app_.multisample_bytes(t.sampler.preset)).c_str());
   c.text(f, x, r.y + int(app_.u(40)), info, th.text_secondary);
 
   // The map: keys across, velocity up. Zones on top of each other (layers, round robins) show

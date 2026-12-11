@@ -294,7 +294,8 @@ void App::pump_loads() {
       if (r.preset) {
         multisamples_[r.path] = r.preset;
         multisample_missing_[r.path] = r.missing;
-        if (r.missing) p_.log("multisample %s: %d of %zu samples missing", r.path.c_str(), r.missing, r.preset->zones.size());
+        if (r.missing) p_.log("multisample %s: %d of %lu samples missing", r.path.c_str(), r.missing,
+                              static_cast<unsigned long>(r.preset->zones.size()));
       } else {
         multisample_errors_[r.path] = r.error;
         p_.log("multisample %s: %s", r.path.c_str(), r.error.c_str());
@@ -594,9 +595,10 @@ void App::open_about() {
   fields.push_back({"Samples", [this] {
                       char b[64];
                       if (p_.sample_budget())
-                        std::snprintf(b, sizeof b, "%zu of %zu MB", loaded_sample_bytes() >> 20, p_.sample_budget() >> 20);
+                        std::snprintf(b, sizeof b, "%lu of %lu MB", static_cast<unsigned long>(loaded_sample_bytes() >> 20),
+                                      static_cast<unsigned long>(p_.sample_budget() >> 20));
                       else
-                        std::snprintf(b, sizeof b, "%zu MB", loaded_sample_bytes() >> 20);
+                        std::snprintf(b, sizeof b, "%lu MB", static_cast<unsigned long>(loaded_sample_bytes() >> 20));
                       return std::string(b);
                     },
                     nullptr});

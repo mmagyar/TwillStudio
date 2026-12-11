@@ -9,6 +9,7 @@
 #include <atomic>
 #include <memory>
 
+#include "platform/FilePath.h"
 #include "platform/Platform.h"
 #include "platform/sdl2/OutputCompressor.h"
 
@@ -61,7 +62,7 @@ class Sdl2Platform : public Platform {
   bool write_file(const char* path, const std::vector<uint8_t>& data) override;
   bool list_dir(const char* path, std::vector<DirEntry>& out) override;
   bool make_dir(const char* path) override;
-  bool remove_file(const char* path) override { return std::remove(resolve(path).c_str()) == 0; }
+  bool remove_file(const char* path) override;
   std::string data_dir() const override { return data_dir_; }
   MidiPort* midi() override { return midi_.get(); }
   void keep_awake(bool on) override;
@@ -121,7 +122,10 @@ class Sdl2Platform : public Platform {
   uint32_t read_pad() const;
   // A mouse or a finger's event into pointer_, in display pixels (not on handhelds).
   void take_pointer(const SDL_Event& e);
-  std::string resolve(const char* path) const { return path[0] == '/' ? path : data_dir_ + path; }
+  std::string resolve(const char* path) const { return path_root_length(path) ? path : data_dir_ + path; }
+#ifdef __vita__
+  FILE* log_file_ = nullptr;
+#endif
 
   bool awake_held_ = false;  // keep_awake's files are in place
 #ifdef __linux__

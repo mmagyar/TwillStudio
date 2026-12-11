@@ -443,7 +443,7 @@ void PianoRollView::open_settings() {
                         app.message("Locks cleared");
                       }});
     char title[32];
-    std::snprintf(title, sizeof title, ids.size() == 1 ? "1 note" : "%zu notes", ids.size());
+    std::snprintf(title, sizeof title, ids.size() == 1 ? "1 note" : "%lu notes", static_cast<unsigned long>(ids.size()));
     app.open_inspector(title, std::move(fields));
     return;
   }

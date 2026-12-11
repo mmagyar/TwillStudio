@@ -3,6 +3,9 @@
 #include "platform/sdl2/AlsaCapture.h"
 #include "platform/sdl2/PowerSupply.h"
 #include "platform/sdl2/SystemMidi.h"
+#ifdef __vita__
+#include "platform/vita/Storage.h"
+#endif
 
 #include <cmath>
 #include <cstdarg>
@@ -123,6 +126,7 @@ bool env_flag(const char* name) {
   return v && *v && std::strcmp(v, "0") != 0;
 }
 
+#ifndef __vita__
 // Bytes of memory free for new work, as the kernel reckons it (MemAvailable); 0 if unknown.
 size_t available_memory() {
   FILE* f = std::fopen("/proc/meminfo", "r");
@@ -134,6 +138,7 @@ size_t available_memory() {
   std::fclose(f);
   return kb * 1024;
 }
+#endif
 
 }  // namespace
 
@@ -148,12 +153,16 @@ Sdl2Platform::Sdl2Platform() {
   handheld_ = true;
 #endif
   if (env_flag("TWILL_FULLSCREEN")) handheld_ = true;
+#ifdef __vita__
+  sample_budget_ = size_t(24) << 20;
+#else
   // Handhelds share 1 GB or so with the system: samples get a share of what's free at the start.
   // Without a reading, a cautious 256 MB.
   if (handheld_) {
     const size_t free = available_memory();
     sample_budget_ = free ? budget_for(free) : size_t(256) << 20;
   }
+#endif
 }
 
 Sdl2Platform::~Sdl2Platform() {
@@ -166,9 +175,17 @@ Sdl2Platform::~Sdl2Platform() {
   if (renderer_) SDL_DestroyRenderer(renderer_);
   if (window_) SDL_DestroyWindow(window_);
   SDL_Quit();
+#ifdef __vita__
+  if (log_file_) std::fclose(log_file_);
+#endif
 }
 
 bool Sdl2Platform::init() {
+#ifdef __vita__
+  data_dir_ = "ux0:/data/TwillStudio/";
+  if (!make_dir(data_dir_.c_str())) return false;
+  log_file_ = std::fopen((data_dir_ + "log.txt").c_str(), "w");
+#endif
 #ifndef TWILL_HANDHELD
   // Fingers come as fingers, not as a mouse as well (take_pointer).
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
@@ -186,7 +203,7 @@ bool Sdl2Platform::init() {
   // web build, the folder web/pre.js keeps in the browser's storage.
 #ifdef __EMSCRIPTEN__
   data_dir_ = "/twill/";
-#else
+#elif !defined(__vita__)
   // TWILL_DATA_DIR: another folder (for trying things without touching the usual one).
   const char* own = std::getenv("TWILL_DATA_DIR");
   char* pref = handheld_ || (own && *own) ? nullptr : SDL_GetPrefPath("Twill Studio", "Twill Studio");
@@ -210,15 +227,26 @@ bool Sdl2Platform::init() {
     std::snprintf(built, sizeof built, " (built with %d.%d.%d)", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_PATCHLEVEL);
   log("SDL %d.%d.%d%s, video driver %s, audio driver %s", run.major, run.minor, run.patch, built,
       SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
+#ifdef __vita__
+  log("files: %s; sample budget: %lu MiB", data_dir_.c_str(), static_cast<unsigned long>(sample_budget_ >> 20));
+#else
   if (sample_budget_) log("samples may take %zu MB (%zu MB free at the start)", sample_budget_ >> 20, available_memory() >> 20);
+#endif
 
   if (handheld_) {
     // Use the panel's own mode: the highest resolution the device offers.
-    SDL_DisplayMode mode;
-    SDL_GetDesktopDisplayMode(0, &mode);
+    SDL_DisplayMode mode{};
+    if (SDL_GetDesktopDisplayMode(0, &mode) != 0) {
+      log("SDL_GetDesktopDisplayMode failed: %s", SDL_GetError());
+      return false;
+    }
     window_ = SDL_CreateWindow("Twill Studio", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                mode.w, mode.h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
+#ifdef __vita__
+    name_ = "PS Vita";
+#else
     name_ = "SDL2 handheld";
+#endif
   } else {
     window_ = SDL_CreateWindow("Twill Studio", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280,
                                800, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN);
@@ -1081,10 +1109,15 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 }
 
 bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
+#ifdef __vita__
+  FILE* f = vita::open_saved_file(resolve(name));
+  uint8_t buf[4096];
+#else
   FILE* f = std::fopen(resolve(name).c_str(), "rb");
+  uint8_t buf[65536];
+#endif
   if (!f) return false;
   out.clear();
-  uint8_t buf[65536];
   size_t n;
   while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
   bool ok = !std::ferror(f);
@@ -1093,6 +1126,9 @@ bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
 }
 
 bool Sdl2Platform::write_file(const char* name, const std::vector<uint8_t>& data) {
+#ifdef __vita__
+  return vita::write_saved_file(resolve(name), data);
+#else
   // Write a temporary file, then rename it over the old one, so a crash or power loss mid-write
   // never leaves a half-written file.
   const std::string path = resolve(name), tmp = path + ".tmp";
@@ -1121,18 +1157,31 @@ bool Sdl2Platform::write_file(const char* name, const std::vector<uint8_t>& data
 #endif
   if (ok) persist();
   return ok;
+#endif
+}
+
+bool Sdl2Platform::remove_file(const char* path) {
+#ifdef __vita__
+  return vita::remove_saved_file(resolve(path));
+#else
+  return std::remove(resolve(path).c_str()) == 0;
+#endif
 }
 
 bool Sdl2Platform::list_dir(const char* path, std::vector<DirEntry>& out) {
   out.clear();
-  DIR* d = opendir(resolve(path).c_str());
+  std::string base = resolve(path);
+  DIR* d = opendir(base.c_str());
   if (!d) return false;
-  const std::string base = resolve(path);
+  if (base.empty() || base.back() != '/') base += '/';
   while (dirent* e = readdir(d)) {
     std::string name = e->d_name;
-    if (name == "." || name == ".." || name[0] == '.') continue;  // also skips macOS "._" files
+#ifdef __vita__
+    if (name[0] == '.') name = vita::recovered_name(base, name);
+#endif
+    if (name.empty() || name[0] == '.') continue;
     struct stat st;
-    bool is_dir = stat((base + "/" + name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    bool is_dir = stat((base + name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
     out.push_back(DirEntry{name, is_dir});
   }
   closedir(d);
@@ -1145,11 +1194,14 @@ bool Sdl2Platform::list_dir(const char* path, std::vector<DirEntry>& out) {
 
 bool Sdl2Platform::make_dir(const char* path) {
   const std::string full = resolve(path);
-  for (size_t i = 1; i <= full.size(); ++i)
+  const size_t first = std::max<size_t>(1, path_root_length(full) + 1);
+  for (size_t i = first; i <= full.size(); ++i)
     if (i == full.size() || full[i] == '/') {
       const std::string part = full.substr(0, i);
       struct stat st;
-      if (stat(part.c_str(), &st) != 0 && mkdir(part.c_str(), 0755) != 0) return false;
+      if (stat(part.c_str(), &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) return false;
+      } else if (mkdir(part.c_str(), 0755) != 0) return false;
     }
   persist();
   return true;
@@ -1162,6 +1214,16 @@ uint64_t Sdl2Platform::micros() const {
 void Sdl2Platform::log(const char* fmt, ...) {
   va_list args;
   va_start(args, fmt);
+#ifdef __vita__
+  if (log_file_) {
+    va_list copy;
+    va_copy(copy, args);
+    std::vfprintf(log_file_, fmt, copy);
+    va_end(copy);
+    std::fputc('\n', log_file_);
+    std::fflush(log_file_);
+  }
+#endif
   std::vfprintf(stderr, fmt, args);
   va_end(args);
   std::fputc('\n', stderr);
@@ -1254,7 +1316,13 @@ bool Sdl2Platform::can_quit() const {
 }
 
 // TWILL_SELECT_START_QUITS is set by a launcher that has no helper watching for the chord.
-bool Sdl2Platform::select_start_quits() const { return env_flag("TWILL_SELECT_START_QUITS"); }
+bool Sdl2Platform::select_start_quits() const {
+#ifdef __vita__
+  return true;
+#else
+  return env_flag("TWILL_SELECT_START_QUITS");
+#endif
+}
 
 // PipeWire's socket, where its clients find it: in $XDG_RUNTIME_DIR, or the system-wide places
 // handheld systems run it from.

@@ -9,6 +9,7 @@
 #include <set>
 
 #include "model/Multisample.h"
+#include "platform/FilePath.h"
 #include "pugixml.hpp"
 
 namespace twill {
@@ -76,7 +77,7 @@ SeqMode seq_mode(const pugi::xml_attribute& a) {
 
 std::string join(const std::string& folder, std::string path) {
   std::replace(path.begin(), path.end(), '\\', '/');
-  if (!path.empty() && path[0] == '/') return path;
+  if (path_root_length(path)) return path;
   while (path.rfind("./", 0) == 0) path.erase(0, 2);
   return folder + path;
 }
