@@ -167,8 +167,7 @@ if(VITA)
   target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp
                                src/platform/vita/Storage.cpp)
   include("${VITASDK}/share/vita.cmake" REQUIRED)
-  vita_create_self(twill.self twill)
-  vita_create_vpk(TwillStudio.vpk TWIL00001 twill.self NAME "Twill Studio")
+  include(cmake/vita-package.cmake)
 elseif(EMSCRIPTEN)
   # The web build (web/): a page with the app in a canvas, its files kept in the browser's
   # IndexedDB, no MIDI yet. See BUILDING.md.

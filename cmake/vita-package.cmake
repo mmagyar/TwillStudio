@@ -1,0 +1,40 @@
+set(vita_packaging "${CMAKE_CURRENT_SOURCE_DIR}/packaging/vita")
+set(vita_licenses "${CMAKE_CURRENT_BINARY_DIR}/vita-licenses")
+set(vita_files
+  "${vita_packaging}/sce_sys/icon0.png" sce_sys/icon0.png
+  "${vita_packaging}/sce_sys/livearea/contents/bg.png" sce_sys/livearea/contents/bg.png
+  "${vita_packaging}/sce_sys/livearea/contents/startup.png" sce_sys/livearea/contents/startup.png
+  "${vita_packaging}/sce_sys/livearea/contents/template.xml" sce_sys/livearea/contents/template.xml
+  "${vita_packaging}/SDL2-LICENSE.txt" licenses/LICENSE.sdl2.txt)
+
+set(vita_license_outputs)
+foreach(component IN ITEMS twillstudio factory-kit eurorack stmlib pugixml inter-font barlow-condensed-font dr_wav dr_flac)
+  set(notice "LICENSE.${component}.txt")
+  list(APPEND vita_license_outputs "${vita_licenses}/${notice}")
+  list(APPEND vita_files "${vita_licenses}/${notice}" "licenses/${notice}")
+endforeach()
+add_custom_command(
+  OUTPUT ${vita_license_outputs}
+  COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/copy-licenses.sh" "${vita_licenses}"
+  DEPENDS tools/copy-licenses.sh LICENSE assets/factory/LICENSE third_party/eurorack/LICENSE
+          third_party/eurorack/stmlib/LICENSE third_party/pugixml/LICENSE.md third_party/fonts/inter/LICENSE.txt
+          third_party/fonts/barlow-condensed/OFL.txt third_party/dr_libs/dr_wav.h third_party/dr_libs/dr_flac.h
+  VERBATIM)
+
+set(vita_cheatsheet "${CMAKE_CURRENT_SOURCE_DIR}/build/cheatsheet/Twill-Studio-Cheat-Sheet.pdf")
+if(EXISTS "${vita_cheatsheet}")
+  list(APPEND vita_files "${vita_cheatsheet}" Twill-Studio-Cheat-Sheet.pdf)
+endif()
+
+set(vita_version_parts)
+foreach(part IN ITEMS MAJOR MINOR)
+  set(number "${PROJECT_VERSION_${part}}")
+  if(number LESS 10)
+    string(PREPEND number "0")
+  endif()
+  list(APPEND vita_version_parts "${number}")
+endforeach()
+list(JOIN vita_version_parts "." vita_version)
+
+vita_create_self(twill.self twill)
+vita_create_vpk(TwillStudio.vpk TWIL00001 twill.self NAME "Twill Studio" VERSION "${vita_version}" FILE ${vita_files})

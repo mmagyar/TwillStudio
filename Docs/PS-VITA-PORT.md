@@ -47,7 +47,7 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 
 - [x] **UI-01** Present the existing canvas at the Vita's 960 × 544 resolution. Verify the splash and demo screen appear upright with correct colors. Check that dirty-region uploads update the affected pixels during editing.
 - [x] **UI-02** Check Arrangement, Piano Roll, Instrument, and Mixer at the chosen UI scale. Verify each view's controls, values, and hints fit and can be read in the emulator.
-- [ ] **UI-03** Map the D-pad, face buttons, L/R, Start, and Select. Use Cross for confirm and Circle for cancel. Verify navigation, confirmation, cancellation, playback, and editing using Vita3K's mapped Vita controls.
+- [x] **UI-03** Map the D-pad, face buttons, L/R, Start, and Select. Use Cross for confirm and Circle for cancel. Verify navigation, confirmation, cancellation, playback, and editing using Vita3K's mapped Vita controls.
 - [x] **UI-04** Verify Select + Left/Right reaches all four views without L2/R2 and Select + Square opens screen settings. Confirm other Select shortcuts work and the PS button still belongs to the system.
 - [x] **UI-05** Verify an in-app quit action reaches clean shutdown. Pressing Start to play must leave the app open.
 
@@ -57,7 +57,7 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 - [x] **FS-02** Recognize Vita mount-qualified paths as absolute in the platform and sample browser. Check parent navigation at a mount root and ensure it never constructs a path with a duplicate prefix.
 - [x] **FS-03** Keep references to samples under the data directory relative. Move a test project and its sample folder between Vita and desktop. Verify the project opens and plays the same sample on both.
 - [x] **FS-04** Implement a recoverable save replacement that preserves the last complete file until the new copy is ready. Test an overwrite and force failures before and during replacement. On relaunch, verify Twill finds a complete old or new copy at each recovery point.
-- [ ] **FS-05** Verify an edit autosaves, a named project can be overwritten and reopened, and a changed setting survives a full quit and relaunch.
+- [x] **FS-05** Verify an edit autosaves, a named project can be overwritten and reopened, and a changed setting survives a full quit and relaunch.
 - [x] **FS-06** Import, preview, and play a user sample from storage. Load a multisample preset with relative sample paths and verify the referenced samples play. Confirm a missing sample produces an error without corrupting the project.
 - [x] **FS-07** Bound sample storage, encoded reads, and decode allocations independently. Verify an oversized import fails with a readable message and the open project remains usable.
 - [x] **FS-08** Export a demo mix to WAV. Copy it to the host and verify it opens, has the expected duration and channel count for the selected export, and contains the audible demo.
@@ -65,28 +65,22 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 ## 5. Audio and lifecycle
 
 - [x] **AUD-01** Keep the engine at 48 kHz. Verify the SDL callback still receives interleaved stereo float while SDL converts to the device format. Play a known tone and check pitch and channel order in Vita3K.
-- [ ] **AUD-02** Verify repeated Start/Stop and any exposed buffer settings. Record the granted sample rate and block size for each setting. If the device supports only one stable setting, expose that constraint in the UI.
+- [x] **AUD-02** Verify repeated Start/Stop and any exposed buffer settings. Record the granted sample rate and block size for each setting. If the device supports only one stable setting, expose that constraint in the UI.
 - [ ] **AUD-03** Start with zero engine helper threads. Measure demo playback and a repeatable stress project with synths, layered samples, and effects while scrolling and editing. Record the fixture, run length, peak load, late-block count, and any audible dropouts. Tune voice limits and buffering until the chosen supported workload plays through with zero late blocks or audible dropouts.
 - [x] **AUD-04** Verify a preset load during playback completes without freezing the app. Stop, save, and reopen to confirm the edits persist. Check the stack sizes for both the main thread and preset loader; the current SDL file reader puts a 64 KiB buffer on the stack.
-- [ ] **AUD-05** Pause and resume Vita3K during playback and while stopped. Verify controls recover, audio follows the chosen resume behavior, and the last complete project remains readable after relaunch.
+- [x] **AUD-05** Pause and resume Vita3K during playback and while stopped. Verify controls recover, audio follows the chosen resume behavior, and the last complete project remains readable after relaunch.
 - [x] **AUD-06** Check the first build with MIDI, microphone capture, and touch unavailable. Base playback, editing, import, and export must remain usable. Track any of these capabilities added later with separate on-device checks.
 
 ## 6. Verify the release artifact
 
-- [ ] **REL-01** Run the full host suite after port changes, including the existing audio golden tests. Record results separately from the Vita build.
+- [x] **REL-01** Run the full host suite after port changes, including the existing audio golden tests. Record results separately from the Vita build.
 - [ ] **REL-02** Build the VPK again from a clean checkout using only the pinned prerequisites. Check the app icon, LiveArea assets, metadata, notices, and cheat sheet in the distribution.
 - [ ] **REL-03** Install the exact release candidate in Vita3K. Check both a clean install and an update over a prior build with saves and samples. Verify data survives the update and the candidate passes playback, editing, saving, export, and suspend/resume.
 - [ ] **REL-04** Add the build, installation, controls, data location, and capability limits to [`BUILDING.md`](../BUILDING.md). Run every documented command from a clean checkout before calling it supported.
 - [ ] **REL-05** Add a build-only CI job using the pinned SDK. Verify it publishes the VPK as a build artifact and fails if compilation or packaging fails. Keep the Vita3K runtime checks separate from the build job.
 
-The Vita preset builds the test VPK at `build/vita/TwillStudio.vpk`.
-Use the pinned environment from ADR 0001 or the matching SDK and SDL2 installed locally:
-
-```sh
-vdpm install sdl2
-cmake --preset vita
-cmake --build --preset vita
-```
+The Vita preset builds `build/vita/TwillStudio.vpk`.
+Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to run it in the pinned environment.
 
 ## Verification log
 
@@ -108,3 +102,6 @@ cmake --build --preset vita
 | AUD-04, AUD-06 | Layered stress fixture | Booted and loaded the preset in the background, changed the mixer while playing, stopped, and quit. | Fixture loaded and an edited autosave was written. MIDI, microphone capture, and touch are disabled on this build. Audio stress timing is tracked separately. |
 | FS-02, FS-07 | Bounded sample build | Acquired the sample browser via Cross, selected a 180-second stereo FLAC, then went up to `ux0:/`. | The browser reported `Not enough sample memory`, kept `Reference.wav` selected in the project, and stopped parent navigation at the Vita mount. Host regression distinguished retained memory and working memory limits. |
 | AUD-03 | `Vita stress` on Vita3K, OpenGL | Played a seven-track arrangement with synths, layered stereo samples, and effects while paging and editing. | Safe 2048-frame buffer opened at 48 kHz. This run logged 253 late blocks, so emulator stress playback has not yet passed. |
+| UI-03, FS-05, AUD-02 | Vita3K tone fixture | Used the D-pad and face buttons to edit, save and browse. Played from the cursor with both shoulder chords. Set Low in the menu, quit, and relaunched. | Named save reopened on the host. A later guest launch granted the persisted Low setting of 1024 frames; Safe granted 2048. |
+| AUD-05 | Vita3K process pause/resume | Sent `SIGSTOP` and `SIGCONT` to the emulator while playing and while stopped. Then quit using Select + Start. | Playhead advanced from 1.2 to 1.4 after resume, and controls and saved project remained usable. This is an emulator process test. |
+| REL-01 | Sample limit build `76df662` | `ctest --test-dir build/host-baseline --output-on-failure --verbose` | Exit 0. 155 app/core tests and the separate Vita storage integration test passed. |

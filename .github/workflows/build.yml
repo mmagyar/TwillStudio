@@ -47,6 +47,31 @@ jobs:
           name: twill-cheatsheet
           path: build/cheatsheet
 
+  vita:
+    needs: cheatsheet
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: twill-cheatsheet
+          path: build/cheatsheet
+
+      - name: Build and verify the Vita package
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
+            vitasdk/vitasdk@sha256:670d6569aac2e316195372568adde3a9ce2d84aae600167321dbfab4fa7993de \
+            sh -ec 'cmake --preset vita && cmake --build --preset vita'
+          unzip -t build/vita/TwillStudio.vpk
+          unzip -p build/vita/TwillStudio.vpk Twill-Studio-Cheat-Sheet.pdf > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwillStudio-vita
+          path: build/vita/TwillStudio.vpk
+          if-no-files-found: error
+
   build:
     needs: cheatsheet
     runs-on: ubuntu-24.04-arm

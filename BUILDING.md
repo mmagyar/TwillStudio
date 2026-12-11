@@ -68,6 +68,40 @@ Browsers load WebAssembly only from a server, not from a file. The page around t
 complains about its Python, set `EMSDK_PYTHON` to Python 3.10 or later; if it can't write its
 cache, set `EM_CACHE` to a folder you own.
 
+**PlayStation Vita** ([VitaSDK](https://vitasdk.org/), pinned to 2026.08 with SDL2 2.32.8):
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
+  vitasdk/vitasdk@sha256:670d6569aac2e316195372568adde3a9ce2d84aae600167321dbfab4fa7993de \
+  sh -ec 'cmake --preset vita && cmake --build --preset vita'
+unzip -t build/vita/TwillStudio.vpk
+```
+
+The container includes `sdl2_vitagl` 2.32.8. The plain `sdl2` package conflicts with it, so use the bundled package.
+For a native SDK install, set `VITASDK` to its root, verify `arm-vita-eabi-pkg-config --modversion sdl2`, then run the same CMake commands.
+For the release build, generate the cheat sheet with the host tools below before configuring the Vita preset.
+The VPK includes the PDF when `build/cheatsheet/Twill-Studio-Cheat-Sheet.pdf` exists at configure time.
+The [port checklist](Docs/PS-VITA-PORT.md) records the pinned container digest and runtime verification.
+
+In Vita3K, install and launch `build/vita/TwillStudio.vpk` with the OpenGL backend:
+
+```sh
+Vita3K --frontend sdl -B OpenGL build/vita/TwillStudio.vpk
+```
+
+The title ID is `TWIL00001`.
+The package metadata shows the major and minor version. Twill's About panel shows the full version.
+On a homebrew-enabled Vita, install the package with VitaShell.
+
+Cross confirms, Circle cancels, Square opens, and Triangle duplicates or previews where the hints say so.
+Use Select + Left/Right to switch views, Select + Square for screen settings, and Select + Start to quit.
+Start plays or stops the song.
+
+Projects, autosave, samples, WAV renders, and `log.txt` live in `ux0:/data/TwillStudio/`.
+Keep relative sample paths under `samples/` when moving projects between platforms.
+The port supports audio output. MIDI, microphone capture, and touch are disabled.
+The default Safe audio setting uses a 2048-frame buffer; Low uses 1024 frames.
+
 ## Test hooks
 
 - `TWILL_SCREENSHOT=frame.ppm` saves a frame after about a second and quits.

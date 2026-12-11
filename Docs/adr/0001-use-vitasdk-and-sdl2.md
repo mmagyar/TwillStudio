@@ -11,7 +11,8 @@ VitaSDK supplies an ARMv7 compiler, a Vita build of SDL2, and tools for packagin
 ## Decision
 
 Use the `vitasdk/vitasdk:2026.08` image at digest `sha256:670d6569aac2e316195372568adde3a9ce2d84aae600167321dbfab4fa7993de` as the reproducible build environment.
-The image reports GCC 15.2.0 and SDL2 2.32.8.
+The image reports GCC 15.2.0 and supplies SDL2 2.32.8 through `sdl2_vitagl`.
+The plain `sdl2` package conflicts with this bundled package. Keep the image's package installed.
 Use the SDK's static SDL2 target and VPK packaging macros.
 Keep the existing audio engine at 48 kHz and use the standard C++ thread interface with the SDK's pthread implementation.
 Keep native Vita code at the platform boundary when SDL2 does not cover a capability.
