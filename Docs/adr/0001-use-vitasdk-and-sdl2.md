@@ -22,8 +22,8 @@ Keep native Vita code at the platform boundary when SDL2 does not cover a capabi
 The pinned image built the [VitaSDK Hello World sample](https://github.com/vitasdk/samples/tree/fe8fbef570f3280586c0c20157146e3faefb2181/hello_world) and produced a VPK containing `eboot.bin` and `sce_sys/param.sfo`.
 A C++17 probe using threads, a mutex, and a condition variable failed to link without `-pthread`, then linked as a static ARM ELF with that flag.
 The probe's compile-time lock-free assertions for `std::atomic<uint64_t>` and `std::atomic<double>` passed.
-Runtime behavior still needs hardware evidence.
+The Vita3K probe also joined the worker and passed both atomic checks. Physical-device operation remains unverified.
 
 A separate native renderer and audio adapter would duplicate working SDL code before a Vita measurement justifies it.
-Revisit that choice only if SDL fails a display or audio check on hardware.
+Revisit that choice if SDL fails a display or audio check.
 Track those checks in the [port checklist](../PS-VITA-PORT.md).

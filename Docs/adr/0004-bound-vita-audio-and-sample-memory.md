@@ -13,12 +13,15 @@ Vita3K also reported late audio blocks with the 512-frame buffer used by the Lin
 
 Limit the Vita adapter to 16 MiB per file read and budget 24 MiB for loaded sample PCM.
 Limit each sample decode to a conservative 32 MiB for the encoded file and working allocations.
-Check the decoded size from the file's metadata before allocating large buffers.
-The difference between these budgets and the runtime heap leaves headroom for the app, renderer, loader, and allocations outside the estimates.
+Charge the encoded buffer's actual capacity and decoder allocations against the working budget. Check the decoded size before allocating the large PCM and resampling buffers.
+Reserve the budget for a background preset until its result is taken. Decline uncached foreground previews while that job owns the budget.
+Reject the entire preset on a capacity failure. The user can retry a capacity rejection after freeing sample memory.
+The remaining heap leaves headroom for the app, renderer, loader, and allocations outside the estimates.
 
 Keep the 48 kHz engine and SDL's output conversion.
 Start with the 2048-frame Safe buffer, offer 1024 frames as Low, and leave the engine helper threads off.
-Cap Vita at 24 simultaneous voices, including at most eight synth voices, and pace the UI at about 30 frames per second to leave more CPU time for audio.
+Use live voice limits of 24 voices total and eight synth voices, including voices still fading. At the limit an older voice may be cut immediately to make room.
+Pace the UI at about 30 frames per second to leave more CPU time for audio.
 
 ## Evidence and consequences
 

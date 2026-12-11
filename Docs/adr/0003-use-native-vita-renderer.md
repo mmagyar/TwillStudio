@@ -1,6 +1,6 @@
 # ADR 0003: Select SDL2's native Vita renderer
 
-Status: Accepted for the Vita build. Physical-device verification is pending.
+Status: Accepted for the Vita build. Physical-device operation remains unverified.
 
 ## Context
 
@@ -18,4 +18,4 @@ Keep the existing SDL2 canvas, texture format, and renderer selection on other t
 After rebuilding with the hint, the same Vita3K version and OpenGL backend displayed Twill's 960 × 544 arrangement.
 Sending Enter, Vita3K's mapping for Start, moved Twill's transport from 1.1 to 2.2 while the demo was playing.
 The successful run used no installed firmware in the emulator profile.
-The [port checklist](../PS-VITA-PORT.md) tracks hardware graphics and audio checks separately.
+The [port checklist](../PS-VITA-PORT.md) records the Vita3K graphics and audio results.

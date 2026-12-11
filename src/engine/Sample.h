@@ -41,12 +41,16 @@ struct SampleData {
 struct SampleDecodeLimits {
   size_t retained_bytes = 0;
   size_t working_bytes = 0;
+  size_t encoded_capacity = 0;
 };
+
+enum class SampleDecodeFailure { Format, Capacity };
 
 // Decodes WAV, AIFF or FLAC (8/16/24/32-bit, float, mono or stereo). Returns null and sets `error` on
 // failure.
 std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t size, const std::string& name,
-                                                std::string& error, SampleDecodeLimits limits = {});
+                                                std::string& error, SampleDecodeLimits limits = {},
+                                                SampleDecodeFailure* failure = nullptr);
 
 // Finds the sample's onsets (drum hits, plucked notes): where the level, and above all the treble,
 // jumps well above the music round it; at least 30 ms apart, each just before its attack at a zero

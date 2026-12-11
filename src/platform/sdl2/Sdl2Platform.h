@@ -56,6 +56,7 @@ class Sdl2Platform : public Platform {
 #ifdef __vita__
   int max_voices() const override { return 24; }
   int max_synth_voices() const override { return 8; }
+  bool strict_voice_limits() const override { return true; }
 #else
   int max_voices() const override { return handheld_ ? 32 : 64; }
   int max_synth_voices() const override { return handheld_ ? 16 : 0; }

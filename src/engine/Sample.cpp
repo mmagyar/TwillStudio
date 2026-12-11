@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #define DR_WAV_IMPLEMENTATION
@@ -19,6 +20,25 @@ namespace {
 constexpr int kEngineRate = 48000;
 constexpr uint64_t kMaxSampleFrames = uint64_t(kEngineRate) * 60 * 30;
 
+struct DecoderBudget {
+  size_t remaining;
+  bool denied = false;
+
+  static void* resize(void* pointer, size_t bytes, void* context) {
+    auto& budget = *static_cast<DecoderBudget*>(context);
+    if (bytes > budget.remaining) {
+      budget.denied = true;
+      return nullptr;
+    }
+    void* memory = std::realloc(pointer, bytes);
+    if (memory) budget.remaining -= bytes;
+    else if (bytes) budget.denied = true;
+    return memory;
+  }
+  static void* allocate(size_t bytes, void* context) { return resize(nullptr, bytes, context); }
+  static void release(void* pointer, void*) { std::free(pointer); }
+};
+
 // 4-point Hermite interpolation.
 inline float hermite(float xm1, float x0, float x1, float x2, float t) {
   const float c = (x1 - xm1) * 0.5f;
@@ -32,7 +52,19 @@ inline float hermite(float xm1, float x0, float x1, float x2, float t) {
 }  // namespace
 
 std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t size, const std::string& name,
-                                                std::string& error, SampleDecodeLimits limits) {
+                                                std::string& error, SampleDecodeLimits limits,
+                                                SampleDecodeFailure* failure) {
+  if (failure) *failure = SampleDecodeFailure::Format;
+  const auto capacity_error = [&](const char* reason) {
+    error = reason;
+    if (failure) *failure = SampleDecodeFailure::Capacity;
+    return nullptr;
+  };
+  const size_t encoded = std::max(size, limits.encoded_capacity);
+  if (limits.working_bytes && encoded >= limits.working_bytes) return capacity_error("not enough decode memory");
+  DecoderBudget decoder{limits.working_bytes ? limits.working_bytes - encoded : 0};
+  const drwav_allocation_callbacks wav_memory{&decoder, DecoderBudget::allocate, DecoderBudget::resize, DecoderBudget::release};
+  const drflac_allocation_callbacks flac_memory{&decoder, DecoderBudget::allocate, DecoderBudget::resize, DecoderBudget::release};
   // The file's audio as interleaved float, whichever reader it takes.
   int channels = 0, rate = 0;
   uint64_t frames = 0, read = 0;
@@ -55,22 +87,26 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
     const uint64_t kept = std::min(channels, 2);
     const uint64_t retained = output_frames * kept * sizeof(int16_t);
     if (limits.retained_bytes && retained > limits.retained_bytes) {
-      error = "not enough sample memory";
+      capacity_error("not enough sample memory");
       return false;
     }
     const uint64_t input = frames * (channels + kept) * sizeof(float);
     const uint64_t resampled = rate == kEngineRate ? 0 : output_frames * kept * sizeof(float);
     const uint64_t onsets = (output_frames / 240 + 1) * (3 * sizeof(float) + sizeof(Onset));
     const uint64_t scratch = input + resampled + retained + onsets;
-    if (limits.working_bytes && (scratch > limits.working_bytes || size > limits.working_bytes - scratch)) {
-      error = "not enough decode memory";
-      return false;
+    if (limits.working_bytes) {
+      if (scratch > decoder.remaining) {
+        capacity_error("not enough decode memory");
+        return false;
+      }
+      decoder.remaining -= static_cast<size_t>(scratch);
     }
     return true;
   };
   if (size >= 4 && std::memcmp(bytes, "fLaC", 4) == 0) {
-    drflac* flac = drflac_open_memory(bytes, size, nullptr);
+    drflac* flac = drflac_open_memory(bytes, size, limits.working_bytes ? &flac_memory : nullptr);
     if (!flac) {
+      if (decoder.denied) return capacity_error("not enough decode memory");
       error = "a FLAC file this app can't read";
       return nullptr;
     }
@@ -86,7 +122,8 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
     drflac_close(flac);
   } else {
     drwav wav;
-    if (!drwav_init_memory_with_metadata(&wav, bytes, size, 0, nullptr)) {
+    if (!drwav_init_memory_with_metadata(&wav, bytes, size, 0, limits.working_bytes ? &wav_memory : nullptr)) {
+      if (decoder.denied) return capacity_error("not enough decode memory");
       error = "not a WAV, AIFF or FLAC file this app can read";
       return nullptr;
     }
@@ -108,6 +145,7 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
       }
     drwav_uninit(&wav);
   }
+  if (decoder.denied) return capacity_error("not enough decode memory");
   if (read == 0) {
     error = "the audio couldn't be decoded";
     return nullptr;
@@ -128,7 +166,7 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
   } else {
     // Resample to 48 kHz.
     const double ratio = double(rate) / kEngineRate;
-    const int out_frames = int(double(read) / ratio);
+    const int out_frames = int(read * kEngineRate / rate);
     std::vector<float> out(size_t(out_frames) * size_t(keep));
     const int last = int(read) - 1;
     auto at = [&](int i, int ch) { return in[size_t(std::max(0, std::min(last, i))) * size_t(keep) + size_t(ch)]; };

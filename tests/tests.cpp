@@ -833,7 +833,7 @@ void test_legato_keeps_modulators() {
 // Out of voices: a chord bigger than the engine's voice pool cuts held notes off, and says so. So
 // does a synth chord bigger than the synth voices (a pool of 8 with 2 for the macro oscillator).
 void test_voices_stolen_counted() {
-  for (int pool : {8, 2, -2}) {
+  for (int pool : {8, 2, -2, -3}) {
     twill::Project p;
     twill::Track t;
     t.voices = 4;
@@ -849,10 +849,15 @@ void test_voices_stolen_counted() {
       c.notes.push_back(n);
     }
     p.tracks[0].arrangement.push_back(twill::Placement{0, c.id, 0, 4 * Q});
-    twill::Engine e(pool < 0 ? 8 : pool, pool < 0 ? -pool : 0);
+    const bool strict = pool == -3;
+    twill::Engine e(pool < 0 ? 8 : pool, pool < 0 ? 2 : 0, strict);
     e.submit(twill::build_snapshot(p, 8, 1));
     e.play();
     std::vector<float> buf(512);
+    if (strict) {
+      e.render(buf.data(), 48);
+      CHECK(e.active_voices() == 2);
+    }
     for (int b = 0; b < 20; ++b) e.render(buf.data(), 256);
     CHECK(pool == 8 ? e.voices_stolen() == 0 : e.voices_stolen() == 2);
     CHECK_MSG(e.active_voices() == (pool == 8 ? 4 : 2), "pool %d: %d voices", pool, e.active_voices());
@@ -5152,8 +5157,47 @@ void test_sample_decode_limits() {
   CHECK(error.find("sample memory") != std::string::npos);
   CHECK(!decode({0, 25000}));
   CHECK(error.find("decode memory") != std::string::npos);
+  CHECK(!decode({0, 250000, 250001}));
+  CHECK(error.find("decode memory") != std::string::npos);
   const auto sample = decode({50000, 250000});
   CHECK(sample && sample->frames == 4800 && sample->channels == 2);
+}
+
+void test_bounded_sample_loads() {
+  struct LimitedPlatform : twill::NullPlatform {
+    size_t sample_decode_budget() const override { return 200000; }
+  };
+  LimitedPlatform p;
+  p.budget = 5000;
+  const std::vector<float> signal(1000 * 2, 0.125f);
+  const auto wav = twill::encode_wav16(signal.data(), 1000);
+  for (const char* path : {"first.wav", "second.wav", "preview.wav"}) CHECK(p.write_file(path, wav));
+  const std::string one = "<region> sample=first.wav\n";
+  const std::string two = one + "<region> sample=second.wav\n";
+  CHECK(p.write_file("one.sfz", {one.begin(), one.end()}));
+  CHECK(p.write_file("two.sfz", {two.begin(), two.end()}));
+  twill::App app(p);
+  app.load_multisample("one.sfz");
+  std::string error;
+  CHECK(!app.load_sample("preview.wav", &error));
+  CHECK(error.find("preset") != std::string::npos);
+  app.finish_loading();
+  CHECK(app.loaded_sample_bytes() == 4000);
+  CHECK(!app.load_sample("preview.wav", &error));
+  CHECK(error.find("sample memory") != std::string::npos);
+  p.budget = 8500;
+  CHECK(app.load_sample("preview.wav", &error) != nullptr);
+  app.load_multisample("two.sfz");
+  app.finish_loading();
+  CHECK(!app.load_multisample("two.sfz", &error));
+  CHECK(error.find("sample memory") != std::string::npos);
+  CHECK(app.loaded_sample_bytes() == 8000);
+  p.budget = 13000;
+  app.retry_multisample("two.sfz");
+  app.load_multisample("two.sfz");
+  app.finish_loading();
+  const auto* preset = app.load_multisample("two.sfz");
+  CHECK(preset && preset->zones.size() == 2 && app.multisample_missing("two.sfz") == 0);
 }
 
 void test_resampler() {
@@ -6333,6 +6377,9 @@ int main(int argc, char** argv) {
       {"ui_pointer_sound", test_ui_pointer_sound},
       {"recorder", test_recorder},
       {"sample_decode_limits", test_sample_decode_limits},
+#ifndef __EMSCRIPTEN__
+      {"bounded_sample_loads", test_bounded_sample_loads},
+#endif
       {"resampler", test_resampler},
       {"output_at_44k", test_output_at_44k},
       {"recorder_stereo", test_recorder_stereo},

@@ -74,14 +74,17 @@ void PresetLoader::run() {
     } else {
       std::string why;
       std::shared_ptr<const SampleData> s;
+      auto failure = SampleDecodeFailure::Format;
       if (!p_.read_file(f.c_str(), bytes)) why = "Can't read " + f;
       else {
         SampleDecodeLimits limits;
         limits.working_bytes = p.sample_decode_budget();
+        limits.encoded_capacity = bytes.capacity();
         if (limits.working_bytes && job_.budget)
           limits.retained_bytes = job_.budget > added ? job_.budget - added : 1;
-        s = decode_sample(bytes.data(), bytes.size(), f.substr(f.find_last_of('/') + 1), why, limits);
+        s = decode_sample(bytes.data(), bytes.size(), f.substr(f.find_last_of('/') + 1), why, limits, &failure);
       }
+      if (failure == SampleDecodeFailure::Capacity) return finish(why);
       if (s) {
         added += s->bytes();
         r.samples[f] = s;

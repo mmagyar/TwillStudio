@@ -79,15 +79,8 @@ unzip -t build/vita/TwillStudio.vpk
 
 The container includes `sdl2_vitagl` 2.32.8. The plain `sdl2` package conflicts with it, so use the bundled package.
 For a native SDK install, set `VITASDK` to its root, verify `arm-vita-eabi-pkg-config --modversion sdl2`, then run the same CMake commands.
-For a release build, generate the cheat sheet before configuring Vita. On a host with SDL2 and zlib development files and Chrome or Chromium, run:
-
-```sh
-cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/host --target twill_screens
-tools/make-cheatsheet.sh build/host
-```
-
-A local VPK omits the PDF if `build/cheatsheet/Twill-Studio-Cheat-Sheet.pdf` is absent at configure time. The CI package check requires it.
+For a release VPK, generate [the cheat sheet](#the-cheat-sheet) before configuring Vita.
+Local builds omit the PDF when it is absent at configure time. The CI package check requires it.
 The [port checklist](Docs/PS-VITA-PORT.md) records the pinned container digest and runtime verification.
 
 In Vita3K, install and launch `build/vita/TwillStudio.vpk` with the OpenGL backend:
@@ -163,12 +156,13 @@ GitHub's AArch64 Linux machines for every push to `main`. A version tag publishe
 `Docs/cheatsheet/cheatsheet.html` is a one-page summary of the whole app. `tools/make-cheatsheet.sh`
 builds it in `build/cheatsheet`: the page, fresh screenshots of the demo song (`twill_screens`, a
 desktop tool that needs zlib) and `Twill-Studio-Cheat-Sheet.pdf`, printed by a headless Chrome or
-Chromium on one US Letter landscape page:
+Chromium on one US Letter landscape page. Install the SDL2 and zlib development files and Python 3 on the host:
 
-    cmake --build build/macos --target twill_screens
-    tools/make-cheatsheet.sh build/macos
+    cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/host --target twill_screens
+    tools/make-cheatsheet.sh build/host
 
-Every package includes the PDF (a warning without it, an error in CI), each release attaches it, and
+Release packages require the PDF in CI. The release workflow attaches it, and
 the website shows the page as `cheatsheet/`. Update its text when a change adds or alters a control or
 a setting it lists; the screenshots update themselves.
 

@@ -49,7 +49,7 @@ class Engine {
 
   // max_synth_voices: how many of them may play the macro oscillator at once (it costs far more
   // than playing a sample); 0: as many as there are voices.
-  explicit Engine(int max_voices, int max_synth_voices = 0);
+  explicit Engine(int max_voices, int max_synth_voices = 0, bool strict_voice_limits = false);
   // Helper threads that render voices alongside the audio thread, a grid block at a time (none by
   // default). Each sets its own priority with set_priority(real_time): real-time while `follow`
   // says the audio thread is (always, without `follow`), not when it isn't, so a helper can never
@@ -248,6 +248,7 @@ class Engine {
   void cut(Voice& v);
   int max_voices_ = 1;
   int max_synth_voices_ = 0;
+  bool strict_voice_limits_ = false;
   // Round robins: each preset group's turn, and the zone a random one played last, per track.
   static constexpr int kSeqGroups = 32;
   int seq_turn_[kMaxTracks][kSeqGroups] = {};

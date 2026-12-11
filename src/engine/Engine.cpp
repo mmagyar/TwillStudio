@@ -76,12 +76,14 @@ MacroParams macro_params_for(const MacroSettings& s, const ToneSettings& tone, f
 
 }  // namespace
 
-Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique<Effects>()) {
+Engine::Engine(int max_voices, int max_synth_voices, bool strict_voice_limits)
+    : strict_voice_limits_(strict_voice_limits), effects_(std::make_unique<Effects>()) {
   max_synth_voices_ = max_synth_voices > 0 && max_synth_voices < max_voices ? max_synth_voices : 0;
   reset_midi_cc();
   max_voices_ = std::max(1, max_voices);
-  voices_.reserve(size_t(max_voices_ + kCutReserve));
-  for (int i = 0; i < max_voices_ + kCutReserve; ++i) {
+  const int slots = max_voices_ + (strict_voice_limits_ ? 0 : kCutReserve);
+  voices_.reserve(size_t(slots));
+  for (int i = 0; i < slots; ++i) {
     voices_.push_back(std::make_unique<Voice>());
     voices_.back()->tone.reset();
   }
@@ -351,9 +353,6 @@ void Engine::cut(Voice& v) {
 }
 
 Engine::Voice* Engine::any_voice(bool synth) {
-  // With the synth voices all in use, a macro note takes one of them, so the macro oscillators
-  // never cost more than their limit however many samples play.
-  // Voices fading out after a cut don't count: they are the reserve's.
   int synths = 0, busy = 0;
   Voice* free_voice = nullptr;
   for (auto& v : voices_) {
@@ -361,7 +360,7 @@ Engine::Voice* Engine::any_voice(bool synth) {
       if (!free_voice) free_voice = v.get();
       continue;
     }
-    if (v->cut_left > 0) continue;
+    if (!strict_voice_limits_ && v->cut_left > 0) continue;
     ++busy;
     synths += v->instrument == InstrumentType::Macro;
   }
@@ -371,7 +370,7 @@ Engine::Voice* Engine::any_voice(bool synth) {
   // oldest held one, fades out to make room.
   Voice* best = nullptr;
   for (auto& v : voices_) {
-    if (v->track < 0 || v->cut_left > 0) continue;
+    if (v->track < 0 || (!strict_voice_limits_ && v->cut_left > 0)) continue;
     if (synth_only && v->instrument != InstrumentType::Macro) continue;
     bool better = !best || (v->gate == 0 && best->gate > 0) ||
                   ((v->gate == 0) == (best->gate == 0) && v->started < best->started);
@@ -381,6 +380,7 @@ Engine::Voice* Engine::any_voice(bool synth) {
   // -30 dB), so the app can say so. Quieter tails vanish unnoticed in a mix.
   if (best && (best->gate > 0 || best->last_peak * best->gain > kAudibleTail))
     voices_stolen_.store(voices_stolen_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  if (strict_voice_limits_ && best) return best;
   if (best) cut(*best);
   if (free_voice) return free_voice;
   // The reserve is in use too (many cuts at once): the voice nearest the end of its fade, at once.
