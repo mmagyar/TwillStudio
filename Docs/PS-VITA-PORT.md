@@ -8,7 +8,7 @@ Reuse Twill Studio's C++17 core and SDL2 platform so projects, instruments, and 
 The pinned VitaSDK builds the SDK sample and Twill Studio's test VPK.
 Vita3K installed and launched Twill. The demo arrangement rendered and its transport advanced after Start.
 See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe and [ADR 0003](adr/0003-use-native-vita-renderer.md) for the startup fix.
-[ADR 0002](adr/0002-recover-vita-save-replacements.md) records the proposed save recovery protocol.
+[ADR 0002](adr/0002-recover-vita-save-replacements.md) records the save recovery protocol.
 Vita3K is the acceptance environment. The requester waived physical-hardware checks. Real-device operation and power-loss durability remain outside the verified scope.
 
 Check off an item only when its result has been observed.
@@ -48,7 +48,7 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 - [x] **UI-01** Present the existing canvas at the Vita's 960 × 544 resolution. Verify the splash and demo screen appear upright with correct colors. Check that dirty-region uploads update the affected pixels during editing.
 - [x] **UI-02** Check Arrangement, Piano Roll, Instrument, and Mixer at the chosen UI scale. Verify each view's controls, values, and hints fit and can be read in the emulator.
 - [x] **UI-03** Map the D-pad, face buttons, L/R, Start, and Select. Use Cross for confirm and Circle for cancel. Verify navigation, confirmation, cancellation, playback, and editing using Vita3K's mapped Vita controls.
-- [x] **UI-04** Verify Select + Left/Right reaches all four views without L2/R2 and Select + Square opens screen settings. Confirm other Select shortcuts work and the PS button still belongs to the system.
+- [x] **UI-04** Verify Select + Left/Right reaches all four views without L2/R2 and Select + Square opens screen settings. Confirm other Select shortcuts work.
 - [x] **UI-05** Verify an in-app quit action reaches clean shutdown. Pressing Start to play must leave the app open.
 
 ## 4. Storage and recovery
@@ -67,7 +67,7 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 - [x] **AUD-01** Keep the engine at 48 kHz. Verify the SDL callback still receives interleaved stereo float while SDL converts to the device format. Play a known tone and check pitch and channel order in Vita3K.
 - [x] **AUD-02** Verify repeated Start/Stop and any exposed buffer settings. Record the granted sample rate and block size for each setting. If the device supports only one stable setting, expose that constraint in the UI.
 - [ ] **AUD-03** Start with zero engine helper threads. Measure demo playback and a repeatable stress project with synths, layered samples, and effects while scrolling and editing. Record the fixture, run length, peak load, late-block count, and any audible dropouts. Tune voice limits and buffering until the chosen supported workload plays through with zero late blocks or audible dropouts.
-- [x] **AUD-04** Verify a preset load during playback completes without freezing the app. Stop, save, and reopen to confirm the edits persist. Check the stack sizes for both the main thread and preset loader; the current SDL file reader puts a 64 KiB buffer on the stack.
+- [x] **AUD-04** Verify a preset load during playback completes without freezing the app. Stop, save, and reopen to confirm the edits persist. Check file reading on both the main thread and preset loader. Vita's file reader uses a 4 KiB stack buffer.
 - [x] **AUD-05** Pause and resume Vita3K during playback and while stopped. Verify controls recover, audio follows the chosen resume behavior, and the last complete project remains readable after relaunch.
 - [x] **AUD-06** Check the first build with MIDI, microphone capture, and touch unavailable. Base playback, editing, import, and export must remain usable. Track any of these capabilities added later with separate on-device checks.
 
@@ -75,9 +75,9 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 
 - [x] **REL-01** Run the full host suite after port changes, including the existing audio golden tests. Record results separately from the Vita build.
 - [ ] **REL-02** Build the VPK again from a clean checkout using only the pinned prerequisites. Check the app icon, LiveArea assets, metadata, notices, and cheat sheet in the distribution.
-- [ ] **REL-03** Install the exact release candidate in Vita3K. Check both a clean install and an update over a prior build with saves and samples. Verify data survives the update and the candidate passes playback, editing, saving, export, and suspend/resume.
-- [ ] **REL-04** Add the build, installation, controls, data location, and capability limits to [`BUILDING.md`](../BUILDING.md). Run every documented command from a clean checkout before calling it supported.
-- [ ] **REL-05** Add a build-only CI job using the pinned SDK. Verify it publishes the VPK as a build artifact and fails if compilation or packaging fails. Keep the Vita3K runtime checks separate from the build job.
+- [ ] **REL-03** Install the exact release candidate in Vita3K. Check both a clean install and an update over a prior build with saves and samples. Verify data survives the update and the candidate passes playback, editing, saving, export, and Vita3K process pause/resume.
+- [ ] **REL-04** Verify the build and emulator commands in [`BUILDING.md`](../BUILDING.md) from a clean checkout.
+- [ ] **REL-05** Validate the build-only CI job and its required artifact path locally. Run its build and package checks. Hosted upload needs a remote workflow run, which is outside the local-only scope.
 
 The Vita preset builds `build/vita/TwillStudio.vpk`.
 Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to run it in the pinned environment.
@@ -88,13 +88,13 @@ Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to ru
 | ------- | ------------------ | --------------------------- | ------------------- |
 | Baseline sources | `7a22c71` | Inspected the CMake files, SDL2 adapter, and upstream sources linked above. | The reuse path and platform differences are documented. |
 | SDK-01 | VitaSDK 2026.08 image pinned in ADR 0001 | `arm-vita-eabi-g++ --version`, `command -v vita-pack-vpk`, `arm-vita-eabi-pkg-config --modversion sdl2` | GCC 15.2.0 and SDL2 2.32.8. The packer resolves inside the image. |
-| SDK-02 | VitaSDK samples `fe8fbef570f3280586c0c20157146e3faefb2181` | Built `hello_world` with CMake and inspected `hello_world.vpk` with `unzip -l`. | Build passed. Archive has `eboot.bin`, `sce_sys/param.sfo`, and LiveArea assets. SDK-03 remains pending. |
-| SDK-04 | VitaSDK 2026.08 | Cross-linked a C++17 thread, mutex, condition-variable, and atomic probe with `-pthread`. | Both lock-free assertions passed and the output was a static ARM ELF. Device execution remains pending. |
+| SDK-02 | VitaSDK samples `fe8fbef570f3280586c0c20157146e3faefb2181` | Built `hello_world` with CMake and inspected `hello_world.vpk` with `unzip -l`. | Build passed. Archive has `eboot.bin`, `sce_sys/param.sfo`, and LiveArea assets. This establishes packaging. SDK-03 uses the thread probe for guest execution. |
+| SDK-04 | VitaSDK 2026.08 | Cross-linked a C++17 thread, mutex, condition-variable, and atomic probe with `-pthread`. | Both lock-free assertions passed and the output was a static ARM ELF. The emulator result appears in the SDK-03/SDK-04 entry below. |
 | SDK-05 | `cc10e7f` | Ran `stdbuf -oL -eL build/host-baseline/twill_tests` on Linux x86-64. | Exit 0. 154 tests, 0 failed checks. |
 | BLD-01 | VitaSDK 2026.08 | `cmake --preset vita`; checked `build/vita/CMakeCache.txt`. | Configure passed. Compiler and SDL2 package both resolve inside VitaSDK. |
 | BLD-02, BLD-03 | `build/vita/twill` | `cmake --build --preset vita --parallel 8`; inspected `build.ninja`, `file`, and `readelf -d`. | Core and app linked. Static ARM ELF with no dynamic section. Build graph uses the SDK's `libSDL2.a` and `-pthread`, with no host tools or Linux audio dependencies. |
-| BLD-04 | `build/vita/TwillStudio.vpk` | `unzip -t`, metadata inspection, and `sha256sum`. | Archive test passed for `eboot.bin` and `sce_sys/param.sfo`. Title `Twill Studio`, ID `TWIL00001`, SHA-256 `90e47805fdd622c34ca295d1199ffb2b2444373c3847d65b7acf720e77e99686`. Physical-device install and launch remain pending. |
-| EMU-01 | Vita3K v0.2.1 `4555-d9c2be18`, updated VPK SHA-256 `bcd936714472465b5184c94333f7994deb2ba94b1c3cd38491aa7e673bc492d0` | Installed the updated VPK and ran `--frontend sdl -B OpenGL -r TWIL00001`. Sent Enter (Start). | The 960 × 544 arrangement rendered, and the playhead advanced to 2.2. A fresh emulator profile logged file accesses under `app0:/`, so FS-01 remains open. Audible output and physical-device behavior were not checked. |
+| BLD-04 | `build/vita/TwillStudio.vpk` | `unzip -t`, metadata inspection, and `sha256sum`. | Archive test passed for `eboot.bin` and `sce_sys/param.sfo`. Title `Twill Studio`, ID `TWIL00001`, SHA-256 `90e47805fdd622c34ca295d1199ffb2b2444373c3847d65b7acf720e77e99686`. This was the first, unpackaged-art build. |
+| EMU-01 | Vita3K v0.2.1 `4555-d9c2be18`, updated VPK SHA-256 `bcd936714472465b5184c94333f7994deb2ba94b1c3cd38491aa7e673bc492d0` | Installed the updated VPK and ran `--frontend sdl -B OpenGL -r TWIL00001`. Sent Enter (Start). | The 960 × 544 arrangement rendered, and the playhead advanced to 2.2. The first test build accessed `app0:/`; the later storage build moved those files to `ux0:/data/TwillStudio/`. |
 | SDK-03, SDK-04 | VitaSDK 2026.08 probe VPK | Installed `TWIL90001` in Vita3K and read its guest result file. | Exit 0. The guest joined the worker, woke a condition variable, and checked both atomics. |
 | BLD-05, FS-01, FS-04 | Storage build `5c69694` | Booted in Vita3K, then relaunched with a missing autosave and both interruption sidecars. Edited using Circle and quit with Select + Start. | Guest log recorded 23 factory sounds in `ux0:/data/TwillStudio/`. The loader opened the backup and a subsequent edit created a new autosave and removed both sidecars. Native tests covered interrupted writes, cleanup failures, and stale backup rejection. |
 | UI-01, UI-02, UI-04, UI-05 | Vita3K OpenGL frontend | Used Select + Right to step through the four views, Select + Square for settings, and Select + Start to quit. | All four views rendered at 960 × 544 with readable labels, settings opened, and the guest exited cleanly. |

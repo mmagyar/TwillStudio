@@ -53,8 +53,13 @@ class Sdl2Platform : public Platform {
   // sample costs far less, so samples get 16 voices more (multisample chords with release tails
   // and layered zones need them).
   int max_tracks() const override { return 8; }
+#ifdef __vita__
+  int max_voices() const override { return 24; }
+  int max_synth_voices() const override { return 8; }
+#else
   int max_voices() const override { return handheld_ ? 32 : 64; }
   int max_synth_voices() const override { return handheld_ ? 16 : 0; }
+#endif
   int audio_helper_threads() const override;
   HelperPriority audio_helper_priority() const override;
 
