@@ -5217,6 +5217,22 @@ void test_bounded_sample_loads() {
   CHECK(error.find("read limit") != std::string::npos);
   p.too_large.clear();
   CHECK(app.load_sample("oversized.wav", &error) != nullptr);
+
+  const std::string with_include = one + "#include \"oversized-zones.sfz\"\n";
+  const std::string extra_zone = "<region> sample=second.wav\n";
+  CHECK(p.write_file("with-include.sfz", {with_include.begin(), with_include.end()}));
+  CHECK(p.write_file("oversized-zones.sfz", {extra_zone.begin(), extra_zone.end()}));
+  p.too_large = "oversized-zones.sfz";
+  app.load_multisample("with-include.sfz");
+  app.finish_loading();
+  CHECK(!app.load_multisample("with-include.sfz", &error));
+  CHECK(error.find("read limit: oversized-zones.sfz") != std::string::npos);
+  p.too_large.clear();
+  app.retry_multisample("with-include.sfz");
+  app.load_multisample("with-include.sfz");
+  app.finish_loading();
+  const auto* complete = app.load_multisample("with-include.sfz");
+  CHECK(complete && complete->zones.size() == 2);
 }
 
 void test_sample_budget_project_switch() {

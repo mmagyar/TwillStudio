@@ -58,13 +58,19 @@ void PresetLoader::run() {
   auto m = std::make_shared<Multisample>();
   std::string err;
   Platform& p = p_;
-  const IncludeReader includes = [&p](const std::string& path, std::string& text) {
+  std::string oversized_include;
+  const IncludeReader includes = [&](const std::string& path, std::string& text) {
+    if (!oversized_include.empty()) return false;
     std::vector<uint8_t> b;
-    if (!p.read_file(path.c_str(), b)) return false;
+    const auto read = p.read_file_result(path.c_str(), b);
+    if (read == Platform::FileRead::TooLarge) oversized_include = path;
+    if (read != Platform::FileRead::Ok) return false;
     text.assign(b.begin(), b.end());
     return true;
   };
-  if (!read_multisample(job_.path, std::string(bytes.begin(), bytes.end()), *m, err, includes)) return finish(err);
+  const bool read = read_multisample(job_.path, std::string(bytes.begin(), bytes.end()), *m, err, includes);
+  if (!oversized_include.empty()) return finish("File exceeds the read limit: " + oversized_include);
+  if (!read) return finish(err);
   r.preset = m;
   // Each sample once, though several zones may play it.
   std::vector<std::string> files;
