@@ -5140,6 +5140,22 @@ void test_recorder_stereo() {
 
 // The output converted from the engine's 48 kHz to a device's 44.1 kHz: a tone keeps its pitch,
 // its level, and a tone above the new Nyquist doesn't fold back down.
+void test_sample_decode_limits() {
+  const std::vector<float> signal(4800 * 2, 0.125f);
+  const auto wav = twill::encode_wav16(signal.data(), 4800);
+  std::string error;
+  const auto decode = [&](twill::SampleDecodeLimits limits) {
+    error.clear();
+    return twill::decode_sample(wav.data(), wav.size(), "reference", error, limits);
+  };
+  CHECK(!decode({4096, 0}));
+  CHECK(error.find("sample memory") != std::string::npos);
+  CHECK(!decode({0, 25000}));
+  CHECK(error.find("decode memory") != std::string::npos);
+  const auto sample = decode({50000, 250000});
+  CHECK(sample && sample->frames == 4800 && sample->channels == 2);
+}
+
 void test_resampler() {
   struct Tone {
     double phase = 0, hz = 1000;
@@ -6316,6 +6332,7 @@ int main(int argc, char** argv) {
       {"ui_pointer_mixer", test_ui_pointer_mixer},
       {"ui_pointer_sound", test_ui_pointer_sound},
       {"recorder", test_recorder},
+      {"sample_decode_limits", test_sample_decode_limits},
       {"resampler", test_resampler},
       {"output_at_44k", test_output_at_44k},
       {"recorder_stereo", test_recorder_stereo},

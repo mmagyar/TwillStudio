@@ -232,8 +232,17 @@ std::shared_ptr<const SampleData> App::load_sample(const std::string& path, std:
   std::vector<uint8_t> bytes;
   std::string err;
   std::shared_ptr<const SampleData> s;
-  if (!p_.read_file(path.c_str(), bytes)) err = "Can't read " + path;
-  else s = decode_sample(bytes.data(), bytes.size(), path.substr(path.find_last_of('/') + 1), err);
+  if (!p_.read_file(path.c_str(), bytes)) {
+    err = "Can't read " + path;
+  } else {
+    SampleDecodeLimits limits;
+    limits.working_bytes = p_.sample_decode_budget();
+    if (limits.working_bytes && p_.sample_budget()) {
+      const size_t used = loaded_sample_bytes();
+      limits.retained_bytes = used < p_.sample_budget() ? p_.sample_budget() - used : 1;
+    }
+    s = decode_sample(bytes.data(), bytes.size(), path.substr(path.find_last_of('/') + 1), err, limits);
+  }
   if (!s) {
     sample_errors_[path] = err;
     if (error) *error = err;

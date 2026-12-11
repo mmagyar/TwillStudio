@@ -17,6 +17,7 @@ namespace twill {
 namespace {
 
 constexpr int kEngineRate = 48000;
+constexpr uint64_t kMaxSampleFrames = uint64_t(kEngineRate) * 60 * 30;
 
 // 4-point Hermite interpolation.
 inline float hermite(float xm1, float x0, float x1, float x2, float t) {
@@ -31,13 +32,42 @@ inline float hermite(float xm1, float x0, float x1, float x2, float t) {
 }  // namespace
 
 std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t size, const std::string& name,
-                                                std::string& error) {
+                                                std::string& error, SampleDecodeLimits limits) {
   // The file's audio as interleaved float, whichever reader it takes.
   int channels = 0, rate = 0;
   uint64_t frames = 0, read = 0;
   std::vector<float> raw;
   int64_t marker_a = -1, marker_b = -1;  // the file's own loop, in its frames
-  auto too_long = [&] { return frames > uint64_t(48000) * 60 * 30; };
+  const auto fits = [&] {
+    if (frames == 0) {
+      error = "the file has no audio";
+      return false;
+    }
+    if (channels < 1 || rate < 1 || frames > kMaxSampleFrames) {
+      error = "the file is too long or malformed";
+      return false;
+    }
+    const uint64_t output_frames = frames * kEngineRate / rate;
+    if (output_frames == 0 || output_frames > kMaxSampleFrames) {
+      error = "the sample duration is out of range";
+      return false;
+    }
+    const uint64_t kept = std::min(channels, 2);
+    const uint64_t retained = output_frames * kept * sizeof(int16_t);
+    if (limits.retained_bytes && retained > limits.retained_bytes) {
+      error = "not enough sample memory";
+      return false;
+    }
+    const uint64_t input = frames * (channels + kept) * sizeof(float);
+    const uint64_t resampled = rate == kEngineRate ? 0 : output_frames * kept * sizeof(float);
+    const uint64_t onsets = (output_frames / 240 + 1) * (3 * sizeof(float) + sizeof(Onset));
+    const uint64_t scratch = input + resampled + retained + onsets;
+    if (limits.working_bytes && (scratch > limits.working_bytes || size > limits.working_bytes - scratch)) {
+      error = "not enough decode memory";
+      return false;
+    }
+    return true;
+  };
   if (size >= 4 && std::memcmp(bytes, "fLaC", 4) == 0) {
     drflac* flac = drflac_open_memory(bytes, size, nullptr);
     if (!flac) {
@@ -47,9 +77,8 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
     channels = int(flac->channels);
     rate = int(flac->sampleRate);
     frames = flac->totalPCMFrameCount;
-    if (channels < 1 || frames == 0 || rate == 0 || too_long()) {
+    if (!fits()) {
       drflac_close(flac);
-      error = frames == 0 ? "the file has no audio" : "the file is too long or malformed";
       return nullptr;
     }
     raw.resize(size_t(frames) * size_t(channels));
@@ -64,9 +93,8 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
     channels = int(wav.channels);
     rate = int(wav.sampleRate);
     frames = wav.totalPCMFrameCount;
-    if (channels < 1 || frames == 0 || rate == 0 || too_long()) {
+    if (!fits()) {
       drwav_uninit(&wav);
-      error = frames == 0 ? "the file has no audio" : "the file is too long or malformed";
       return nullptr;
     }
     raw.resize(size_t(frames) * size_t(channels));

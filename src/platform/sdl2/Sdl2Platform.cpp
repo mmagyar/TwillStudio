@@ -5,6 +5,7 @@
 #include "platform/sdl2/SystemMidi.h"
 #ifdef __vita__
 #include "platform/vita/Storage.h"
+#include <malloc.h>
 #endif
 
 #include <cmath>
@@ -176,7 +177,10 @@ Sdl2Platform::~Sdl2Platform() {
   if (window_) SDL_DestroyWindow(window_);
   SDL_Quit();
 #ifdef __vita__
-  if (log_file_) std::fclose(log_file_);
+  if (log_file_) {
+    log("heap at exit: %lu KiB allocated", static_cast<unsigned long>(mallinfo().uordblks) >> 10);
+    std::fclose(log_file_);
+  }
 #endif
 }
 
@@ -228,7 +232,8 @@ bool Sdl2Platform::init() {
   log("SDL %d.%d.%d%s, video driver %s, audio driver %s", run.major, run.minor, run.patch, built,
       SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
 #ifdef __vita__
-  log("files: %s; sample budget: %lu MiB", data_dir_.c_str(), static_cast<unsigned long>(sample_budget_ >> 20));
+  log("files: %s; sample budget: %lu MiB; heap at startup: %lu KiB allocated", data_dir_.c_str(),
+      static_cast<unsigned long>(sample_budget_ >> 20), static_cast<unsigned long>(mallinfo().uordblks) >> 10);
 #else
   if (sample_budget_) log("samples may take %zu MB (%zu MB free at the start)", sample_budget_ >> 20, available_memory() >> 20);
 #endif
@@ -617,7 +622,11 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
   want.channels = 2;
   // Handhelds get longer blocks than asked for: about 21 ms of output latency, but room for the
   // scheduling jitter of a small Linux system (256 frames underran on the TrimUI Brick Pro).
+#ifdef __vita__
+  block = block > 256 ? 2048 : 1024;
+#else
   if (handheld_) block = std::max(block, 512);
+#endif
 #ifdef __EMSCRIPTEN__
   // In a browser the audio is made on the same thread as the drawing, between frames, so it needs
   // enough in hand to ride out a frame or two: 2048 frames is about 43 ms.
@@ -665,7 +674,7 @@ void Sdl2Platform::audio_close() {
 // systems that can record (all of Twill's launchers set it, for USB inputs; the Brick Pro's own mic can't be opened under
 // its KNULLI beta: design §6, "Recording samples").
 bool Sdl2Platform::capture_allowed() const {
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
   return false;
 #else
   if (!handheld_) return true;
@@ -1119,7 +1128,18 @@ bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
   if (!f) return false;
   out.clear();
   size_t n;
-  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) {
+#ifdef __vita__
+    constexpr size_t read_limit = size_t(16) << 20;
+    if (out.size() + n > read_limit) {
+      std::fclose(f);
+      out.clear();
+      log("file exceeds the read limit: %s", name);
+      return false;
+    }
+#endif
+    out.insert(out.end(), buf, buf + n);
+  }
   bool ok = !std::ferror(f);
   std::fclose(f);
   return ok;
@@ -1327,6 +1347,9 @@ bool Sdl2Platform::select_start_quits() const {
 // PipeWire's socket, where its clients find it: in $XDG_RUNTIME_DIR, or the system-wide places
 // handheld systems run it from.
 bool Sdl2Platform::prefers_long_audio_buffer() const {
+#ifdef __vita__
+  return true;
+#else
   if (!handheld_) return false;
   std::vector<std::string> dirs;
   if (const char* x = SDL_getenv("XDG_RUNTIME_DIR")) dirs.push_back(x);
@@ -1337,6 +1360,7 @@ bool Sdl2Platform::prefers_long_audio_buffer() const {
     if (::stat((d + "/pipewire-0").c_str(), &st) == 0) return true;
   }
   return false;
+#endif
 }
 
 }  // namespace twill

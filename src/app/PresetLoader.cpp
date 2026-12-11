@@ -75,7 +75,13 @@ void PresetLoader::run() {
       std::string why;
       std::shared_ptr<const SampleData> s;
       if (!p_.read_file(f.c_str(), bytes)) why = "Can't read " + f;
-      else s = decode_sample(bytes.data(), bytes.size(), f.substr(f.find_last_of('/') + 1), why);
+      else {
+        SampleDecodeLimits limits;
+        limits.working_bytes = p.sample_decode_budget();
+        if (limits.working_bytes && job_.budget)
+          limits.retained_bytes = job_.budget > added ? job_.budget - added : 1;
+        s = decode_sample(bytes.data(), bytes.size(), f.substr(f.find_last_of('/') + 1), why, limits);
+      }
       if (s) {
         added += s->bytes();
         r.samples[f] = s;
@@ -84,15 +90,19 @@ void PresetLoader::run() {
       }
       if (job_.budget && added > job_.budget) {
         char b[160];
-        std::snprintf(b, sizeof b, "Too big for this device: its samples need more than the %zu MB left for samples",
-                      job_.budget >> 20);
+        std::snprintf(b, sizeof b, "Too big for this device: its samples need more than the %lu MB left for samples",
+                      static_cast<unsigned long>(job_.budget >> 20));
         return finish(b);
       }
     }
     ++done_;
   }
   for (const Zone& z : m->zones) r.missing += r.samples.count(z.sample) ? 0 : 1;
-  if (r.missing == int(m->zones.size())) return finish("None of its samples could be read");
+  if (m->zones.empty()) return finish("None of its samples could be read");
+  if (r.missing == int(m->zones.size())) {
+    const auto reason = r.sample_errors.find(m->zones.front().sample);
+    return finish(reason == r.sample_errors.end() ? "None of its samples could be read" : reason->second);
+  }
   finish("");
 }
 

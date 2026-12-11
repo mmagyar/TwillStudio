@@ -188,6 +188,7 @@ class Platform {
 
   // How many bytes of samples may be loaded at once (multisamples stop loading past it); 0: no limit.
   virtual size_t sample_budget() const { return 0; }
+  virtual size_t sample_decode_budget() const { return 0; }
 
   // Limits from this platform's benchmarks (design §6).
   virtual int max_tracks() const = 0;

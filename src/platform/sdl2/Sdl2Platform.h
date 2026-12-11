@@ -76,6 +76,9 @@ class Sdl2Platform : public Platform {
   // On a handheld, from the memory free when the app starts (design §6, "Multisamples"); no limit
   // on a computer.
   size_t sample_budget() const override { return sample_budget_; }
+#ifdef __vita__
+  size_t sample_decode_budget() const override { return size_t(32) << 20; }
+#endif
 
   uint64_t micros() const override;
   void log(const char* fmt, ...) override;
