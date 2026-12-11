@@ -2,6 +2,8 @@
 
 #include <cctype>
 
+#include "gfx/Font.h"
+
 namespace twill {
 
 const char* button_name(Button b) {
@@ -44,10 +46,18 @@ std::string button_labels(std::string_view text) {
     size_t end = start + 1;
     while (end < text.size() && word_char(text[end])) ++end;
     const auto word = text.substr(start, end - start);
-    if (word == "A") out += button_name(kA);
-    else if (word == "B") out += button_name(kB);
-    else if (word == "X") out += button_name(kX);
-    else if (word == "Y") out += button_name(kY);
+    if (word == "A") out += char(ButtonIcon::Cross);
+    else if (word == "B") out += char(ButtonIcon::Circle);
+    else if (word == "X") out += char(ButtonIcon::Square);
+    else if (word == "Y") out += char(ButtonIcon::Triangle);
+    else if (word == "Up") out += char(ButtonIcon::Up);
+    else if (word == "Down") out += char(ButtonIcon::Down);
+    else if (word == "Left") out += char(ButtonIcon::Left);
+    else if (word == "Right") out += char(ButtonIcon::Right);
+    else if (word == "D" && text.substr(end, 4) == "-pad") {
+      out += char(ButtonIcon::DPad);
+      end += 4;
+    }
     else if (word == "L1") out += button_name(kL);
     else if (word == "R1") out += button_name(kR);
     else if (word == "Sel") out += button_name(kSelect);

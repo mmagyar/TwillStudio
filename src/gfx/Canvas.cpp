@@ -147,6 +147,22 @@ float Canvas::text(const Font& font, float x, int baseline, const char* s, Color
   float pen = x;
   Rect touched;
   for (const char* p = s; *p; ++p) {
+    const int icon = button_icon_index(*p);
+    if (icon >= 0) {
+      const uint16_t* rows = button_icon_rows(icon);
+      const int size = font.cap_height();
+      const int gx = int(std::round(pen)) + 1, gy = baseline - size;
+      const Rect gr = Rect{gx, gy, size, size}.intersect(clip_);
+      touched = touched.unite(gr);
+      for (int y = gr.y; y < gr.bottom(); ++y) {
+        const uint16_t row = rows[(y - gy) * kButtonIconSize / size];
+        for (int x = gr.x; x < gr.right(); ++x) {
+          if (row & (1u << ((x - gx) * kButtonIconSize / size))) blend(pixels_[size_t(y) * width_ + x], c, 255);
+        }
+      }
+      pen += font.button_icon_advance() + (p[1] ? spacing : 0);
+      continue;
+    }
     const GlyphInfo* g = font.glyph(*p);
     int gx = int(std::round(pen)) + g->ox;
     int gy = baseline + g->oy;

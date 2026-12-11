@@ -714,6 +714,8 @@ void App::open_controls() {
     if (label == "L2 / R2") continue;
     if (label == "Sel + X, or Menu") label = "Sel + X";
     if (label == "Menu + Start") label = "Sel + Start";
+    if (label == "A or B + L1 + L / R") label = "A or B + L1 + Left / Right";
+    if (label == "A or B + R1 + U / D") label = "A or B + R1 + Up / Down";
 #endif
     // Where Menu is for quitting and sleeping (sndstation), the settings are on Select + X alone.
     if (p_.menu_quits() && label == "Sel + X, or Menu") label = "Sel + X";
