@@ -5,9 +5,9 @@ Reuse Twill Studio's C++17 core and SDL2 platform so projects, instruments, and 
 
 ## Progress and evidence
 
-The pinned VitaSDK builds the SDK sample and Twill Studio's first test VPK.
-The current artifact proves cross-compilation and packaging. Vita startup and behavior are pending.
-See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe.
+The pinned VitaSDK builds the SDK sample and Twill Studio's test VPK.
+Vita3K installed and launched Twill. The demo arrangement rendered and its transport advanced after Start.
+See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe and [ADR 0003](adr/0003-use-native-vita-renderer.md) for the startup fix.
 [ADR 0002](adr/0002-recover-vita-save-replacements.md) records the proposed save recovery protocol.
 No Vita hardware run has been verified.
 
@@ -40,7 +40,8 @@ Playback, storage recovery, controls, and suspend/resume each need their own har
 - [x] **BLD-02** Build `twill_core`, its generated factory data, and its vendored libraries for Vita. Resolve any thread or atomic link failures with the pinned target toolchain. Verify the app link succeeds with no unresolved symbols.
 - [x] **BLD-03** Link the SDK's static SDL2 target and select `SystemMidiNone.cpp` and `OutputCompressorNone.cpp` for Vita. Verify the target link excludes Linux MIDI, the Linux compressor, and dynamic ALSA dependencies. Keep desktop utilities and the host test executable out of the default Vita build.
 - [x] **BLD-04** Use `vita_create_self` and `vita_create_vpk` to build `build/vita/TwillStudio.vpk`. Choose a stable nine-character title ID. Verify the package contains the Vita executable, `param.sfo`, and the intended title metadata.
-- [ ] **BLD-05** Install and launch the Twill test package. Record where startup reaches and confirm there is a readable startup log on the device. Retain the matching executable for crash diagnosis.
+- [x] **EMU-01** Install and launch the test VPK in Vita3K. Verify Twill renders the demo arrangement at 960 × 544 and Start advances the playhead. Record emulator version, renderer, and artifact checksum separately from hardware checks.
+- [ ] **BLD-05** Install and launch the Twill test package on a physical Vita. Record where startup reaches and confirm there is a readable startup log on the device. Retain the matching executable for crash diagnosis.
 
 ## 3. Display and controls
 
@@ -98,4 +99,5 @@ cmake --build --preset vita
 | SDK-05 | `cc10e7f` | Ran `stdbuf -oL -eL build/host-baseline/twill_tests` on Linux x86-64. | Exit 0. 154 tests, 0 failed checks. |
 | BLD-01 | VitaSDK 2026.08 | `cmake --preset vita`; checked `build/vita/CMakeCache.txt`. | Configure passed. Compiler and SDL2 package both resolve inside VitaSDK. |
 | BLD-02, BLD-03 | `build/vita/twill` | `cmake --build --preset vita --parallel 8`; inspected `build.ninja`, `file`, and `readelf -d`. | Core and app linked. Static ARM ELF with no dynamic section. Build graph uses the SDK's `libSDL2.a` and `-pthread`, with no host tools or Linux audio dependencies. |
-| BLD-04 | `build/vita/TwillStudio.vpk` | `unzip -t`, metadata inspection, and `sha256sum`. | Archive test passed for `eboot.bin` and `sce_sys/param.sfo`. Title `Twill Studio`, ID `TWIL00001`, SHA-256 `90e47805fdd622c34ca295d1199ffb2b2444373c3847d65b7acf720e77e99686`. Install and launch remain pending. |
+| BLD-04 | `build/vita/TwillStudio.vpk` | `unzip -t`, metadata inspection, and `sha256sum`. | Archive test passed for `eboot.bin` and `sce_sys/param.sfo`. Title `Twill Studio`, ID `TWIL00001`, SHA-256 `90e47805fdd622c34ca295d1199ffb2b2444373c3847d65b7acf720e77e99686`. Physical-device install and launch remain pending. |
+| EMU-01 | Vita3K v0.2.1 `4555-d9c2be18`, updated VPK SHA-256 `bcd936714472465b5184c94333f7994deb2ba94b1c3cd38491aa7e673bc492d0` | Installed the updated VPK and ran `--frontend sdl -B OpenGL -r TWIL00001`. Sent Enter (Start). | The 960 × 544 arrangement rendered, and the playhead advanced to 2.2. A fresh emulator profile logged file accesses under `app0:/`, so FS-01 remains open. Audible output and physical-device behavior were not checked. |

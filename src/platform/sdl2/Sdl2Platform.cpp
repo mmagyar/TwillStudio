@@ -233,6 +233,9 @@ bool Sdl2Platform::init() {
     return false;
   }
   log("window open; starting the renderer");
+#ifdef __vita__
+  SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
+#endif
   renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!renderer_) {
     log("accelerated renderer unavailable (%s); trying software", SDL_GetError());
