@@ -390,16 +390,16 @@ void PianoRollView::open_settings() {
                         const Tick by = step * (coarse ? s : fine);
                         change_all([&](Note& n) { n.length = std::max(fine, std::min<Tick>(clip_len - n.start, n.length + by)); });
                       }});
-    fields.push_back({"Snap to grid", [] { return std::string("press A"); }, nullptr,
+    fields.push_back({"Snap to grid", [] { return button_labels("press A"); }, nullptr,
                       [change_all, s, clip_len, &app] {
                         change_all([&](Note& n) { snap_note(n, s, clip_len); });
                         app.message("Snapped to the grid");
                       }});
-    fields.push_back({"Copy", [] { return std::string("press A (or Select + Y)"); }, nullptr, [this, &app] {
+    fields.push_back({"Copy", [] { return button_labels("press A (or Select + Y)"); }, nullptr, [this, &app] {
                         copy();
                         app.close_inspector();
                       }});
-    fields.push_back({"Cut", [] { return std::string("press A"); }, nullptr, [this, &app, cid, ids] {
+    fields.push_back({"Cut", [] { return button_labels("press A"); }, nullptr, [this, &app, cid, ids] {
                         copy();
                         app.history().begin_group();
                         for (uint32_t id : ids) app.history().remove_note(cid, id);
@@ -435,7 +435,7 @@ void PianoRollView::open_settings() {
                           if (full) app.message("Up to 4 locks per note");
                         }});
     }
-    fields.push_back({"Clear locks", [] { return std::string("press A"); }, nullptr,
+    fields.push_back({"Clear locks", [] { return button_labels("press A"); }, nullptr,
                       [change_all, &app] {
                         change_all([](Note& n) {
                           while (n.num_locks) n.clear_lock(n.locks[0].id);
@@ -528,17 +528,17 @@ void PianoRollView::open_clip_settings() {
   if (!app.note_clipboard().empty())
     fields.push_back({"Paste at cursor", [&app] {
                         const size_t n = app.note_clipboard().size();
-                        return std::to_string(n) + (n == 1 ? " note: press A" : " notes: press A");
+                        return std::to_string(n) + button_labels(n == 1 ? " note: press A" : " notes: press A");
                       },
                       nullptr, [this, &app] {
                         app.close_inspector();
                         paste();
                       }});
-  fields.push_back({"Select all", [] { return std::string("press A (or Y + A)"); }, nullptr, [this, &app] {
+  fields.push_back({"Select all", [] { return button_labels("press A (or Y + A)"); }, nullptr, [this, &app] {
                       app.close_inspector();
                       select_all();
                     }});
-  fields.push_back({"Snap all notes to grid", [] { return std::string("press A"); }, nullptr,
+  fields.push_back({"Snap all notes to grid", [] { return button_labels("press A"); }, nullptr,
                     [this, &app, cid] {
                       const Clip* c = app.project().find_clip(cid);
                       if (!c) return;
@@ -549,7 +549,7 @@ void PianoRollView::open_clip_settings() {
                       app.message("Snapped to the grid");
                     }});
   // The way up to the main menu (Menu and Select + X here open this panel).
-  fields.push_back({"Main menu", [] { return std::string("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
+  fields.push_back({"Main menu", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
   app.open_inspector("Clip", std::move(fields));
 }
 
@@ -797,7 +797,13 @@ std::vector<Hint> PianoRollView::hints() const {
   if (in.held(kB)) return {{"D-pad", "move"}, {"L+Left/Right", "fine"}, {"R+Up/Down", "octave"}, {"release", "delete"}};
   if (in.held(kY)) return {{"D-pad", "select area"}, {"A", "select all"}, {"release", "toggle note"}};
   if (in.held(kL) || in.held(kR)) return {{"Left/Right", "grid"}, {"Up/Down", "page"}, {"Start", "from cursor"}};
-  if (!app_.open_clip()) return {{"A", "new clip"}, {"L2", "arrange"}};
+  if (!app_.open_clip()) {
+#ifdef __vita__
+    return {{"A", "new clip"}, {"Sel+Left", "arrange"}};
+#else
+    return {{"A", "new clip"}, {"L2", "arrange"}};
+#endif
+  }
   return {{"A", "add"}, {"B", "delete"}, {"Y", "select"}, {"X", "note/clip"}, {"Start", "play"}};
 }
 
@@ -819,8 +825,8 @@ void PianoRollView::draw(Canvas& c) {
   if (!clip) {
     c.fill(content, th.background);
     const Font& f = Font::get(FontFace::Regular, app_.u(14));
-    const char* msg = "No clip on this track. Press A to make one.";
-    c.text(f, content.x + (content.w - f.measure(msg)) / 2, content.y + content.h / 2, msg, th.text_secondary);
+    const auto msg = button_labels("No clip on this track. Press A to make one.");
+    c.text(f, content.x + (content.w - f.measure(msg.c_str())) / 2, content.y + content.h / 2, msg.c_str(), th.text_secondary);
     return;
   }
   const Tick s = snap();

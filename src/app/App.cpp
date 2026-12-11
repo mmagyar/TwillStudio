@@ -599,7 +599,7 @@ bool App::write_sound_preset(int track, const std::string& name) {
   const std::vector<uint8_t> bytes = save_sound(t, name);
   if (p_.read_file(path.c_str(), existing) && existing != bytes &&
       !confirm_twice("overwrite preset", std::string("There's already a ") + (kit ? "kit" : "sound preset") + " called \"" + name +
-                                             "\": press A again to replace it"))
+                                             button_labels("\": press A again to replace it")))
     return false;
   p_.make_dir(folder);
   if (!p_.write_file(path.c_str(), bytes)) {
@@ -710,6 +710,11 @@ void App::open_controls() {
   std::vector<InspectorField> fields;
   for (const auto& r : kRows) {
     std::string label = r[0], value = r[1];
+#ifdef __vita__
+    if (label == "L2 / R2") continue;
+    if (label == "Sel + X, or Menu") label = "Sel + X";
+    if (label == "Menu + Start") label = "Sel + Start";
+#endif
     // Where Menu is for quitting and sleeping (sndstation), the settings are on Select + X alone.
     if (p_.menu_quits() && label == "Sel + X, or Menu") label = "Sel + X";
     if (p_.menu_quits() && label == "Menu + Start") label = "Menu", value = "quit, sleep";
@@ -733,13 +738,13 @@ void App::add_song_fields(std::vector<InspectorField>& fields) {
                       name_cursor_ = int(name_draft_.size());
                       invalidate_all();
                     }});
-  fields.push_back({"New project", [] { return std::string("press A"); }, nullptr, [this] {
+  fields.push_back({"New project", [] { return button_labels("press A"); }, nullptr, [this] {
                       if (!confirm_discard("start a new project")) return;
                       new_project();
                       close_inspector();
                       message("New project");
                     }});
-  fields.push_back({"Load", [] { return std::string("press A"); }, nullptr, [this] {
+  fields.push_back({"Load", [] { return button_labels("press A"); }, nullptr, [this] {
                       std::vector<Platform::DirEntry> entries;
                       p_.list_dir(kProjectsFolder, entries);
                       std::vector<InspectorField> list;
@@ -760,15 +765,15 @@ void App::add_song_fields(std::vector<InspectorField>& fields) {
                       }
                       open_inspector("Load a project", std::move(list));
                     }});
-  fields.push_back({"Save", [] { return std::string("press A"); }, nullptr, [this] {
+  fields.push_back({"Save", [] { return button_labels("press A"); }, nullptr, [this] {
                       if (save_project_file()) message("Saved \"" + project_.name + "\"");
                     }});
 }
 
 // Getting the music out: the song, or each track, as WAV files.
 void App::add_render_fields(std::vector<InspectorField>& fields) {
-  fields.push_back({"Render to WAV", [] { return std::string("press A"); }, nullptr, [this] { ask_render(false); }});
-  fields.push_back({"Render stems", [] { return std::string("press A"); }, nullptr, [this] { ask_render(true); }});
+  fields.push_back({"Render to WAV", [] { return button_labels("press A"); }, nullptr, [this] { ask_render(false); }});
+  fields.push_back({"Render stems", [] { return button_labels("press A"); }, nullptr, [this] { ask_render(true); }});
 }
 
 // MIDI: recording from a keyboard, the clock, and the devices connected.
@@ -818,12 +823,12 @@ bool App::has_unsaved_changes() {
 
 bool App::confirm_discard(const char* what) {
   if (!has_unsaved_changes()) return true;
-  return confirm_twice(what, std::string("Unsaved changes: press A again to ") + what);
+  return confirm_twice(what, button_labels("Unsaved changes: press A again to ") + what);
 }
 
 void App::ask_quit() {
   // Nothing is lost by quitting (the song is autosaved), but a stray A shouldn't stop the music.
-  if (confirm_twice("quit", "Press A again to quit")) quit_ = true;
+  if (confirm_twice("quit", button_labels("Press A again to quit"))) quit_ = true;
 }
 
 bool App::confirm_twice(const char* what, const std::string& prompt) {
@@ -1411,7 +1416,7 @@ void App::draw_name_edit(Canvas& c) {
   int ty = y + int(u(56));
   for (const char* line : {"Up/Down: change letter", "Left/Right: move", "Y: delete letter",
                            track ? "X: next part name" : "X: make up a name", "A: done   B: cancel"}) {
-    c.text(f, r.x + u(12), ty, line, theme_.text_secondary);
+    c.text(f, r.x + u(12), ty, button_labels(line).c_str(), theme_.text_secondary);
     ty += int(u(20));
   }
 }
@@ -2027,7 +2032,8 @@ void App::draw_quit_menu(Canvas& c) {
     c.text(f, r.x + pad, f.baseline_in(y, row_h), quit_items_[i].label.c_str(), sel ? theme_.chip_active_text : theme_.text);
     y += row_h;
   }
-  c.text(kf, r.x + pad, r.bottom() - int(u(10)), "A: DO    B OR MENU: CLOSE", theme_.text_secondary, u(kCapsSpacing));
+  const auto buttons = caps(button_labels("A: DO    B OR MENU: CLOSE"));
+  c.text(kf, r.x + pad, r.bottom() - int(u(10)), buttons.c_str(), theme_.text_secondary, u(kCapsSpacing));
 }
 
 std::vector<uint8_t> App::encode_bmp(const Canvas& c) {
@@ -2328,7 +2334,7 @@ void App::draw_hint_bar(Canvas& c) {
   float x = r.x + u(7);
   const int cap_y = r.y + int(u(5)), cap_h = r.h - int(u(10));
   for (const Hint& h : hints) {
-    const std::string keys = caps(h.keys), action = caps(h.action);
+    const std::string keys = caps(button_labels(h.keys)), action = caps(h.action);
     const int kw = keycap_width(fb, keys.c_str(), u(1));
     const float w = kw + u(5) + fs.measure(action.c_str(), sp);
     if (x + w > limit) break;
@@ -2488,7 +2494,7 @@ void App::draw_inspector(Canvas& c) {
         bool first_alt = true;
         while (s2 <= part.size()) {
           size_t orr = part.find(" or ", s2);
-          const std::string key = caps(part.substr(s2, orr == std::string::npos ? std::string::npos : orr - s2));
+          const std::string key = caps(button_labels(part.substr(s2, orr == std::string::npos ? std::string::npos : orr - s2)));
           if (!first_alt) x = c.text(label_f, x + u(3), base, "or", quiet) + u(3);
           first_alt = false;
           x += draw_keycap(c, key_f, int(x), cap_y, cap_h, key.c_str(), ink, ink, true, u(1));

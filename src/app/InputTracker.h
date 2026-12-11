@@ -2,10 +2,13 @@
 // repeat timing and button chords behave the same everywhere.
 #pragma once
 #include <cstdint>
+#include <string_view>
 
 #include "platform/Platform.h"
 
 namespace twill {
+
+std::string button_labels(std::string_view text);
 
 class InputTracker {
  public:

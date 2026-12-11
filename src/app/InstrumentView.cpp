@@ -146,12 +146,12 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
     const bool kit = is_kit(t);
     Row load;
     load.label = kit ? "Load a kit" : "Load a sound preset";
-    load.value = [] { return std::string("press A"); };
+    load.value = [] { return button_labels("press A"); };
     load.press = [&app, track] { app.open_sound_presets(track); };
     out.push_back(load);
     Row save;
     save.label = kit ? "Save the kit" : "Save as a sound preset";
-    save.value = [] { return std::string("press A"); };
+    save.value = [] { return button_labels("press A"); };
     save.press = [&app, track] { app.save_sound_preset(track); };
     save.rule_after = true;  // the sound's own settings start below
     out.push_back(save);
@@ -176,7 +176,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
     pick.label = "Plugin";
     pick.value = [&app, track] {
       const PluginSettings& pl = app.project().tracks[size_t(track)].plugin;
-      return pl.name.empty() ? std::string("None: A to choose") : pl.name;
+      return pl.name.empty() ? button_labels("None: A to choose") : pl.name;
     };
     pick.press = [this] { open_plugins(); };
     out.push_back(pick);
@@ -195,7 +195,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
     if (inst->has_screen()) {
       Row screen;
       screen.label = "Its screen";
-      screen.value = [] { return std::string("press A, Menu returns"); };
+      screen.value = [] { return button_labels("press A, Menu returns"); };
       screen.press = [&app, track] { app.open_plugin_screen(track); };
       out.push_back(screen);
     }
@@ -308,7 +308,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       preset.label = "Library preset";
       preset.value = [&app, track] {
         const std::string& s = app.project().tracks[size_t(track)].sampler.preset;
-        if (s.empty()) return std::string("(none: press A)");
+        if (s.empty()) return button_labels("(none: press A)");
         std::string name = file_name(s);
         return name.substr(0, name.find_last_of('.'));
       };
@@ -344,7 +344,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       sample.label = "Sample";
       sample.value = [&app, track] {
         const std::string& s = app.project().tracks[size_t(track)].sampler.sample;
-        return s.empty() ? std::string("(none: press A)") : file_name(s);
+        return s.empty() ? button_labels("(none: press A)") : file_name(s);
       };
       sample.press = [this, change, &app, track] {
         const std::string cur = app.project().tracks[size_t(track)].sampler.sample;
@@ -362,7 +362,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       if (app.platform().capture_available()) {
         Row rec;
         rec.label = "Record";
-        rec.value = [] { return std::string("press A"); };
+        rec.value = [] { return button_labels("press A"); };
         rec.press = [this] { open_recorder(-1); };
         out.push_back(rec);
       }
@@ -393,7 +393,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       ss.label = "Slot sample";
       ss.value = [&app, track, k] {
         const std::string& s = app.project().tracks[size_t(track)].sampler.kit[k].sample;
-        return s.empty() ? std::string("(empty: press A)") : file_name(s);
+        return s.empty() ? button_labels("(empty: press A)") : file_name(s);
       };
       ss.press = [this, change, &app, track, k] {
         const std::string cur = app.project().tracks[size_t(track)].sampler.kit[k].sample;
@@ -404,7 +404,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       if (app.platform().capture_available()) {
         Row rec;
         rec.label = "Record into slot";
-        rec.value = [] { return std::string("press A"); };
+        rec.value = [] { return button_labels("press A"); };
         rec.press = [this, k] { open_recorder(k); };
         out.push_back(rec);
       }
@@ -1643,7 +1643,7 @@ void InstrumentView::draw_plugin(Canvas& c, const Rect& r, const Track& t) {
   const std::string name = fit_text(sm, t.plugin.name, float(w));
   c.text(sm, x, r.y + int(app_.u(96)), name.c_str(), th.text);
   const std::string why = app_.plugin_error(t);
-  const std::string status = !why.empty() ? fit_text(sm, why, float(w)) : "Plays the notes; Y to hear it";
+  const std::string status = !why.empty() ? fit_text(sm, why, float(w)) : button_labels("Plays the notes; Y to hear it");
   c.text(sm, x, r.y + int(app_.u(116)), status.c_str(), th.text_secondary);
 }
 #endif
@@ -2212,7 +2212,7 @@ std::vector<InstrumentView::Row> InstrumentView::recorder_rows() {
   auto action = [](const char* label, const char* key, std::function<void()> f) {
     Row row;
     row.label = label;
-    row.value = [key] { return std::string(key); };
+    row.value = [key] { return button_labels(key); };
     row.press = std::move(f);
     return row;
   };
@@ -2522,10 +2522,10 @@ void InstrumentView::draw_recorder(Canvas& c, const Rect& pic) {
   c.hline(wave.x, wave.right(), mid, th.grid_beat);
   const int nb = int(rec_bins_.size());
   if (nb == 0 || st == Recorder::State::Ready || st == Recorder::State::Listening) {
-    const char* m = st == Recorder::State::Listening ? "Make a sound"
-                    : app_.setting("rec.start") == "press" ? "Press A to record"
-                                                            : "Press A, then make a sound";
-    c.text(sm, wave.x + (wave.w - sm.measure(m)) / 2, mid - int(app_.u(8)), m, th.text_secondary);
+    const auto prompt = button_labels(st == Recorder::State::Listening ? "Make a sound"
+                                      : app_.setting("rec.start") == "press" ? "Press A to record"
+                                                                            : "Press A, then make a sound");
+    c.text(sm, wave.x + (wave.w - sm.measure(prompt.c_str())) / 2, mid - int(app_.u(8)), prompt.c_str(), th.text_secondary);
   } else {
     // Recording: at least five seconds across, so the line moves; Keep?: the whole take.
     const int span = st == Recorder::State::Recording ? std::max(nb, 500) : nb;
@@ -2568,8 +2568,8 @@ void InstrumentView::draw_recorder(Canvas& c, const Rect& pic) {
     const int w = std::min(content.w - int(app_.u(40)), int(app_.u(420)));
     const int pad = int(app_.u(16)), line_h = int(app_.u(19));
     const std::vector<std::string> lines =
-        wrap(sm, "If the audio input is a microphone, it will hear the speakers as well as you. With headphones it won't. "
-                 "Press A to record anyway, or B to stop the song first.",
+        wrap(sm, button_labels("If the audio input is a microphone, it will hear the speakers as well as you. "
+                               "With headphones it won't. Press A to record anyway, or B to stop the song first."),
              float(w - 2 * pad));
     const int h = int(app_.u(44)) + int(lines.size()) * line_h + pad;
     const Rect card{content.x + (content.w - w) / 2, content.y + std::max(int(app_.u(8)), (content.h - h) / 2), w, h};

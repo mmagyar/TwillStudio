@@ -315,7 +315,7 @@ void ArrangementView::open_track_settings(int track, int select_row) {
                       if (app.project().tracks[size_t(track)].instrument != instrument) open_track_settings(track, 1);
                     }});
   if (instrument != InstrumentType::Macro)
-    fields.push_back({"Sound settings", [] { return std::string("press A"); }, nullptr, [&app] {
+    fields.push_back({"Sound settings", [] { return button_labels("press A"); }, nullptr, [&app] {
                         app.close_inspector();
                         app.show(App::View::Instrument);
                       }});
@@ -395,14 +395,14 @@ void ArrangementView::open_track_settings(int track, int select_row) {
                       app.set_track(to);
                       open_track_settings(to, position_row);  // last: this replaces the field
                     }});
-  fields.push_back({"Clear track", [] { return std::string("press A"); }, nullptr,
+  fields.push_back({"Clear track", [] { return button_labels("press A"); }, nullptr,
                     [this, &app, track] {
                       const int row = app.inspector_selection();
                       app.history().clear_track(track);
                       open_track_settings(track, row);  // new name and sound; last, as above
                     }});
   // The way up to the main menu (Menu and Select + X open this panel in the sound view).
-  fields.push_back({"Main menu", [] { return std::string("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
+  fields.push_back({"Main menu", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
   app.open_inspector(app.project().tracks[size_t(track)].name, std::move(fields));
   if (select_row > 0) app.select_inspector_row(select_row);
 }
@@ -474,10 +474,10 @@ void ArrangementView::open_main_menu() {
     fields.push_back({"Audio buffer", [&app] { return app.audio_buffer_text(); },
                       [&app](int, bool) { app.set_safe_audio(!app.safe_audio()); }});
   heading("Help");
-  fields.push_back({"Controls", [] { return std::string("press A"); }, nullptr, [&app] { app.open_controls(); }});
-  fields.push_back({"About", [] { return std::string("press A"); }, nullptr, [&app] { app.open_about(); }});
+  fields.push_back({"Controls", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_controls(); }});
+  fields.push_back({"About", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_about(); }});
   if (app.platform().can_quit())
-    fields.push_back({"Quit Twill", [] { return std::string("press A"); }, nullptr, [&app] { app.ask_quit(); }});
+    fields.push_back({"Quit Twill", [] { return button_labels("press A"); }, nullptr, [&app] { app.ask_quit(); }});
   app.open_inspector(App::kMainMenuTitle, std::move(fields), App::build_id());
 }
 
@@ -1041,7 +1041,7 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
   const int pi = find(start);
   if (pi < 0) return;
   std::vector<InspectorField> fields;
-  fields.push_back({"Open in the roll", [] { return std::string("press A"); }, nullptr, [&app, track, start, find] {
+  fields.push_back({"Open in the roll", [] { return button_labels("press A"); }, nullptr, [&app, track, start, find] {
                       const int i = find(start);
                       app.close_inspector();
                       if (i < 0) return;
@@ -1082,7 +1082,7 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
                       const Placement& pl = app.project().tracks[size_t(track)].arrangement[size_t(i)];
                       const Clip* c = app.project().find_clip(pl.clip_id);
                       if (!c || c->length == pl.offset + pl.length) return std::string("fits");
-                      return std::string("press A");
+                      return button_labels("press A");
                     },
                     nullptr,
                     [&app, track, start, find] {
@@ -1098,18 +1098,18 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
                       std::snprintf(b, sizeof b, "Loop %g bar%s", double(copy.length) / app.project().bar_ticks(), copy.length == app.project().bar_ticks() ? "" : "s");
                       app.message(b);
                     }});
-  fields.push_back({"Duplicate (linked)", [] { return std::string("press A"); }, nullptr, [this, &app, track, start, find] {
+  fields.push_back({"Duplicate (linked)", [] { return button_labels("press A"); }, nullptr, [this, &app, track, start, find] {
                       const int i = find(start);
                       app.close_inspector();
                       if (i >= 0 && duplicate(track, i)) follow_cursor();
                     }});
-  fields.push_back({"Copy", [] { return std::string("press A"); }, nullptr, [this, &app, track, start] {
+  fields.push_back({"Copy", [] { return button_labels("press A"); }, nullptr, [this, &app, track, start] {
                       app.close_inspector();
                       app.set_track(track);
                       cursor_bar_ = int(start / bar_ticks());
                       copy();
                     }});
-  fields.push_back({"Delete", [] { return std::string("press A"); }, nullptr, [this, &app, track, start, find] {
+  fields.push_back({"Delete", [] { return button_labels("press A"); }, nullptr, [this, &app, track, start, find] {
                       const int i = find(start);
                       app.close_inspector();
                       if (i >= 0) remove(track, i);
@@ -1121,7 +1121,7 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
 void ArrangementView::open_bar_menu(int track, int bar) {
   App& app = app_;
   std::vector<InspectorField> fields;
-  fields.push_back({"New clip", [] { return std::string("press A"); }, nullptr, [this, &app, track, bar] {
+  fields.push_back({"New clip", [] { return button_labels("press A"); }, nullptr, [this, &app, track, bar] {
                       app.close_inspector();
                       if (placement_at(track, bar) >= 0) return;
                       app.history().add_clip(track, bar_ticks(), bar * bar_ticks());
@@ -1129,12 +1129,12 @@ void ArrangementView::open_bar_menu(int track, int bar) {
                       follow_cursor();
                     }});
   if (app.clip_clipboard().id != 0)
-    fields.push_back({"Paste clip", [] { return std::string("press A"); }, nullptr, [this, &app] {
+    fields.push_back({"Paste clip", [] { return button_labels("press A"); }, nullptr, [this, &app] {
                         app.close_inspector();
                         paste();
                         follow_cursor();
                       }});
-  fields.push_back({"Main menu", [] { return std::string("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
+  fields.push_back({"Main menu", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
   char title[24];
   std::snprintf(title, sizeof title, "Bar %d", bar + 1);
   app.open_inspector(title, std::move(fields));
