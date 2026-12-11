@@ -84,6 +84,29 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 The Vita preset builds `build/vita/TwillStudio.vpk`.
 Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to run it in the pinned environment.
 
+## Default-song render timings
+
+The tested changes did not produce a repeatable whole-song speedup. The production engine remains at `d8b819a` for this comparison.
+
+The Vita3K offline fixture rendered the eight-bar default song, including 13 resolved factory sample files, from the first frame. Each pass produced 921,600 stereo frames in 900 blocks of 1,024 at 48 kHz. Render timings exclude project setup, sample decoding, output comparison and disk writes. Each block has a 21.33 ms live deadline. This offline experiment measures rendering without the UI or SDL audio device.
+
+Two series launched stock, candidate, candidate and stock VPKs in that order. Each launch rendered twice. The candidate kept the minimum limiter gain across frames and moved the 16 kit-slot settings out of the per-voice settings copy. The instrumented profiler ran separately. All four saved outputs in the first series had SHA-256 `ffc5ee399fa8596c76ebcd0316ddd6e7cc64be1bd2b829d9090b8bae7fc2053b`.
+
+| Whole-song measurement                  | Stock         | Candidate     |
+| --------------------------------------- | ------------- | ------------- |
+| Median elapsed render time, 8 passes    | 19.87 s       | 21.35 s       |
+| Elapsed range                           | 13.74–26.49 s | 17.79–31.65 s |
+| Blocks over the live deadline           | 3,624 / 7,200 | 3,997 / 7,200 |
+| Median emulator game-thread CPU, 4 runs | 17.64 s       | 17.58 s       |
+
+Game-thread CPU comes from Linux `schedstat` at the start and end of each passage. It includes in-memory output handling. The elapsed ranges overlap. The CPU difference is smaller than the run-to-run variation.
+
+The diagnostic sampled one in 31 engine grid positions. Its share of measured stage time was 47.8% pluck, 17.9% chords, 11.9% pad, 4.1% bass, 3.2% drums and 2.9% lead. Scheduling took 2.4%, MIDI and automation 0.9%, voice preparation 2.1%, mixing 1.4%, effect returns 1.3%, and master output and metering 4.1%. These are elapsed-time samples with timer overhead. They exclude callback setup and teardown. Even zero-cost pluck processing would yield only about 1.9× if the other measured work stayed unchanged. This bounds that optimization alone.
+
+Moving the plucked string's random state lookup outside its sample loop preserved every tested sample. It gave overlapping render ranges (19.18–21.24 s original, 18.67–21.37 s changed). Adding one render worker took 28.55 s against 25.36 s with none in a single paired test. The guest floating-point register already had flush-to-zero enabled. None of these trials establishes a minimum possible render time.
+
+The physical Vita's separate 2,048-frame live diagnostic missed 305 of 307 measured deadlines. No physical Vita result has been obtained for these offline candidates. Local raw evidence is under `.tmp/vita3k/perf-*`. The candidate source diff is `.tmp/vita/perf-final-candidate.patch`.
+
 ## Verification log
 
 | Step ID | Commit or artifact | Command or device procedure | Result and evidence |
