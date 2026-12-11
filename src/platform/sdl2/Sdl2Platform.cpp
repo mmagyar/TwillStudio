@@ -1364,7 +1364,7 @@ bool Sdl2Platform::select_start_quits() const {
 // handheld systems run it from.
 bool Sdl2Platform::prefers_long_audio_buffer() const {
 #ifdef __vita__
-  return false;
+  return true;
 #else
   if (!handheld_) return false;
   std::vector<std::string> dirs;
