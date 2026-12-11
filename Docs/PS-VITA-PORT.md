@@ -7,8 +7,8 @@ The qualified emulator workload is a four-track version of Demo at 120 beats per
 
 ## Progress and evidence
 
-The pinned VitaSDK builds the SDK sample and Twill Studio's test VPK.
-Vita3K installed and launched Twill. The demo arrangement rendered and its transport advanced after Start.
+The port is complete for the Vita3K scope.
+The release VPK built from `194f9ba` passed clean install and update smoke tests. The qualified four-track workload ran without new late blocks after startup.
 See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe and [ADR 0003](adr/0003-use-native-vita-renderer.md) for the startup fix.
 [ADR 0002](adr/0002-recover-vita-save-replacements.md) records the save recovery protocol.
 Vita3K is the acceptance environment. The requester waived physical-hardware checks. Real-device operation and power-loss durability remain outside the verified scope.
@@ -76,10 +76,10 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 ## 6. Verify the release artifact
 
 - [x] **REL-01** Run the full host suite after port changes, including the existing audio golden tests. Record results separately from the Vita build.
-- [ ] **REL-02** Build the VPK again from a clean checkout using only the pinned prerequisites. Check the app icon, LiveArea assets, metadata, notices, and cheat sheet in the distribution.
-- [ ] **REL-03** Install the exact release candidate in Vita3K. Check both a clean install and an update over a prior build with saves and samples. Verify data survives the update and the candidate passes playback, editing, saving, export, and Vita3K process pause/resume.
-- [ ] **REL-04** Verify the build and emulator commands in [`BUILDING.md`](../BUILDING.md) from a clean checkout.
-- [ ] **REL-05** Validate the build-only CI job and its required artifact path locally. Run its build and package checks. Hosted upload needs a remote workflow run, which is outside the local-only scope.
+- [x] **REL-02** Build the VPK again from a clean checkout using only the pinned prerequisites. Check the app icon, LiveArea assets, metadata, notices, and cheat sheet in the distribution.
+- [x] **REL-03** Install the exact release candidate in Vita3K. Check both a clean install and an update over a prior build with saves and samples. Verify data survives the update and the candidate passes playback, editing, saving, export, and Vita3K process pause/resume.
+- [x] **REL-04** Verify the build and emulator commands in [`BUILDING.md`](../BUILDING.md) from a clean checkout.
+- [x] **REL-05** Validate the build-only CI job and its required artifact path locally. Run its build and package checks. Hosted upload needs a remote workflow run, which is outside the local-only scope.
 
 The Vita preset builds `build/vita/TwillStudio.vpk`.
 Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to run it in the pinned environment.
@@ -107,4 +107,9 @@ Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to ru
 | AUD-03, qualified workload | Four-track fixture on Vita3K, OpenGL, Safe 2048 frames | Played, scrolled and edited the mixer. Compared the About counter before and after a warm window and captured 16 s of the app's stereo output. | Late count stayed at 1 after the startup transient. The end view showed 33% load and recent peaks of 66%. The longest captured stereo-zero span was 5.34 ms, below a 42.67 ms buffer. |
 | UI-03, FS-05, AUD-02 | Vita3K tone fixture | Used the D-pad and face buttons to edit, save and browse. Played from the cursor with both shoulder chords. Set Low in the menu, quit, and relaunched. | Named save reopened on the host. A later guest launch granted the persisted Low setting of 1024 frames; Safe granted 2048. |
 | AUD-05 | Vita3K process pause/resume | Sent `SIGSTOP` and `SIGCONT` to the emulator while playing and while stopped. Then quit using Select + Start. | Playhead advanced from 1.2 to 1.4 after resume, and controls and saved project remained usable. This is an emulator process test. |
-| REL-01 | Final sample and voice budgets | `ctest --test-dir build/host-baseline --output-on-failure --verbose` | Exit 0. 156 app/core tests and the separate Vita storage integration test passed. Isolated mutations reproduced overlap, partial preset acceptance, capacity undercounting, and extra voice rendering. |
+| FS-06, FS-07 | `24f0d9e` | Tried an 18,048,078-byte WAV directly and as one zone of a preset in Vita3K. Reproduced the project-switch failure in a native regression. | Both file-limit selections reported the limit without replacing the current sound. After the old project's samples were reclaimed, the next project became audible without another edit or transport restart. |
+| FS-06, FS-07 | `194f9ba` | Tried an SFZ whose valid include exceeded 16 MiB. Checked the preset, the error, and retry with a valid-size include in the native regression. | Vita3K rejected the whole preset and left the selected two-zone preset intact. The regression failed against the earlier loader and passed with the correction. |
+| REL-01 | Final sample and voice budgets | `ctest --test-dir build/host-baseline --output-on-failure --verbose` | Exit 0. 157 app/core tests and the separate Vita storage integration test passed. Isolated mutations reproduced overlap, partial preset acceptance, capacity undercounting, extra voice rendering, and failure to retry after reclaim. |
+| REL-02, REL-04 | Clean local checkout `194f9ba` | Ran the documented pinned Docker build and archive checks. Inspected VPK metadata and verified the host-generated one-page PDF was embedded. | Archive check passed. The VPK contains `eboot.bin`, icon and LiveArea assets, notices, and the cheat sheet. Title `TWIL00001`, package version `00.09`, SHA-256 `88405ba37f6e9e5e7c6dc369043cd8821af932e5c3eb12b000e2f863cb8e89b7`. |
+| REL-03 | Exact VPK from `194f9ba` | Installed the archive into a fresh Vita3K profile, then over a prior installation in another profile. Compared the installed executable with the VPK. Played, edited, saved, paused and resumed, and exported WAV. | Fresh install provisioned 23 samples. The update preserved the prior project, sample, and settings byte-for-byte before app edits. Updated app reopened the named project and wrote a 5 s stereo 48 kHz WAV. |
+| REL-05 | Local workflow check | Ran `actionlint .github/workflows/build.yml`, the pinned build command, and both archive checks. Removed the PDF from a scratch copy to test the guard. | Lint and package checks passed. The missing PDF returned exit 11. The configured artifact is `TwillStudio-vita`; no hosted upload was run. |
