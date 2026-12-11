@@ -6,6 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(VITA)
+  add_compile_definitions(_DEFAULT_SOURCE)
+endif()
+
 option(TWILL_HANDHELD "Build for a handheld: full-screen at the panel's resolution" OFF)
 # sndstation (BUILDING.md): sound, buttons and MIDI through the sndstation SDK, built from its source
 # in SNDSTATION_DIR. Off unless asked for; the SDK isn't part of this repository.
@@ -117,6 +121,9 @@ add_custom_target(twill_version
 add_dependencies(twill_core twill_version)
 target_include_directories(twill_core PUBLIC ${TWILL_GEN_DIR})
 target_include_directories(twill_core SYSTEM PRIVATE third_party/dr_libs)
+if(VITA)
+  set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(twill_core PUBLIC eurorack pugixml Threads::Threads)
 target_compile_options(twill_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
@@ -124,7 +131,10 @@ target_compile_options(twill_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtt
 # SDL2 platform. On macOS, prefer a package manager's SDL2 (Homebrew) over any SDL2.framework
 # installed in /Library/Frameworks. The web build uses Emscripten's own SDL2 port instead.
 set(CMAKE_FIND_FRAMEWORK LAST)
-if(EMSCRIPTEN)
+if(VITA)
+  find_package(SDL2 CONFIG REQUIRED COMPONENTS SDL2-static)
+  set(TWILL_SDL2_TARGET SDL2::SDL2-static)
+elseif(EMSCRIPTEN)
   add_library(sdl2_emscripten INTERFACE)
   target_compile_options(sdl2_emscripten INTERFACE -sUSE_SDL=2)
   target_link_options(sdl2_emscripten INTERFACE -sUSE_SDL=2)
@@ -153,7 +163,12 @@ add_executable(twill
   src/platform/sdl2/Sdl2Platform.cpp
   src/platform/sdl2/AlsaCapture.cpp
 )
-if(EMSCRIPTEN)
+if(VITA)
+  target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp)
+  include("${VITASDK}/share/vita.cmake" REQUIRED)
+  vita_create_self(twill.self twill)
+  vita_create_vpk(TwillStudio.vpk TWIL00001 twill.self NAME "Twill Studio")
+elseif(EMSCRIPTEN)
   # The web build (web/): a page with the app in a canvas, its files kept in the browser's
   # IndexedDB, no MIDI yet. See BUILDING.md.
   target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp)
@@ -196,7 +211,7 @@ if(TWILL_SNDSTATION)
   set_target_properties(twill PROPERTIES CXX_STANDARD 20)
 endif()
 target_compile_options(twill PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT VITA)
   # Drawing benchmark, no display needed (runs over SSH on a device).
   add_executable(twill_bench src/tools/bench.cpp)
   target_link_libraries(twill_bench PRIVATE twill_core)
@@ -215,15 +230,17 @@ endif()
 
 # Headless tests (design §10). Run on the build machine with ctest, or copy to a device and run
 # there with --golden-dir pointing at a copy of tests/golden.
-add_executable(twill_tests tests/tests.cpp src/platform/sdl2/AlsaCapture.cpp)
-target_link_libraries(twill_tests PRIVATE ${CMAKE_DL_LIBS})
-target_link_libraries(twill_tests PRIVATE twill_core)
-target_compile_definitions(twill_tests PRIVATE TWILL_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
-enable_testing()
-add_test(NAME twill_tests COMMAND twill_tests)
-if(EMSCRIPTEN)
-  # Run with Node, on the real file system (the golden files): node build/web/twill_tests.js
-  target_link_options(twill_tests PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+if(NOT VITA)
+  add_executable(twill_tests tests/tests.cpp src/platform/sdl2/AlsaCapture.cpp)
+  target_link_libraries(twill_tests PRIVATE ${CMAKE_DL_LIBS})
+  target_link_libraries(twill_tests PRIVATE twill_core)
+  target_compile_definitions(twill_tests PRIVATE TWILL_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+  enable_testing()
+  add_test(NAME twill_tests COMMAND twill_tests)
+  if(EMSCRIPTEN)
+    # Run with Node, on the real file system (the golden files): node build/web/twill_tests.js
+    target_link_options(twill_tests PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+  endif()
 endif()
 
 if(TWILL_HANDHELD)

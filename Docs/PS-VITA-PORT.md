@@ -5,9 +5,11 @@ Reuse Twill Studio's C++17 core and SDL2 platform so projects, instruments, and 
 
 ## Progress and evidence
 
-All implementation steps are pending.
-The repository and upstream source checks below establish the starting point.
-No Vita build, install, or hardware run has been verified.
+The pinned VitaSDK builds the SDK sample and Twill Studio's first test VPK.
+The current artifact proves cross-compilation and packaging. Vita startup and behavior are pending.
+See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe.
+[ADR 0002](adr/0002-recover-vita-save-replacements.md) records the proposed save recovery protocol.
+No Vita hardware run has been verified.
 
 Check off an item only when its result has been observed.
 Record the step ID, commit, command or device procedure, result, and log or artifact reference in the verification log below.
@@ -26,18 +28,18 @@ Playback, storage recovery, controls, and suspend/resume each need their own har
 
 ## 1. Prove the toolchain
 
-- [ ] **SDK-01** Pin the VitaSDK release and its SDL2 package version. Record the install method and verify `arm-vita-eabi-g++` and `vita-pack-vpk` resolve inside that SDK.
-- [ ] **SDK-02** Build the [VitaSDK Hello World sample](https://github.com/vitasdk/samples/tree/master/hello_world) and inspect its `.vpk` for `eboot.bin` and `sce_sys/param.sfo`.
+- [x] **SDK-01** Pin the VitaSDK release and its SDL2 package version. Record the install method and verify `arm-vita-eabi-g++` and `vita-pack-vpk` resolve inside that SDK.
+- [x] **SDK-02** Build the [VitaSDK Hello World sample](https://github.com/vitasdk/samples/tree/master/hello_world) and inspect its `.vpk` for `eboot.bin` and `sce_sys/param.sfo`.
 - [ ] **SDK-03** Install the sample with VitaShell on a homebrew-enabled Vita. Verify its bubble appears and the sample launches. Keep the hardware check pending if a device is unavailable.
 - [ ] **SDK-04** Compile and link a C++17 probe with the pinned SDK. Exercise thread creation and join, mutex and condition-variable use, and both `std::atomic<uint64_t>` and `std::atomic<double>`. Record which libraries resolve the symbols and whether the atomics are lock-free. If a render-path atomic can lock, resolve that before qualifying playback.
-- [ ] **SDK-05** Build and run the existing host suite as a baseline. Use the applicable build in [`BUILDING.md`](../BUILDING.md) and run `ctest --test-dir <host-build-dir> --output-on-failure`. Keep the audio golden files unchanged.
+- [x] **SDK-05** Build and run the existing host suite as a baseline. Use the applicable build in [`BUILDING.md`](../BUILDING.md) and run `ctest --test-dir <host-build-dir> --output-on-failure`. Keep the audio golden files unchanged.
 
 ## 2. Cross-compile Twill and package a test build
 
-- [ ] **BLD-01** Add `vita` configure and build presets using `$VITASDK/share/vita.toolchain.cmake` and a dedicated `build/vita` directory. From a clean directory, verify the cache selects the Vita compiler and no host SDL headers or libraries.
-- [ ] **BLD-02** Build `twill_core`, its generated factory data, and its vendored libraries for Vita. Resolve any thread or atomic link failures with the pinned target toolchain. Verify the app link succeeds with no unresolved symbols.
-- [ ] **BLD-03** Link the SDK's static SDL2 target and select `SystemMidiNone.cpp` and `OutputCompressorNone.cpp` for Vita. Verify the target link excludes Linux MIDI, the Linux compressor, and dynamic ALSA dependencies. Keep desktop utilities and the host test executable out of the default Vita build.
-- [ ] **BLD-04** Use `vita_create_self` and `vita_create_vpk` to build `build/vita/TwillStudio.vpk`. Choose a stable nine-character title ID. Verify the package contains the Vita executable, `param.sfo`, and the intended title metadata.
+- [x] **BLD-01** Add `vita` configure and build presets using `$VITASDK/share/vita.toolchain.cmake` and a dedicated `build/vita` directory. From a clean directory, verify the cache selects the Vita compiler and no host SDL headers or libraries.
+- [x] **BLD-02** Build `twill_core`, its generated factory data, and its vendored libraries for Vita. Resolve any thread or atomic link failures with the pinned target toolchain. Verify the app link succeeds with no unresolved symbols.
+- [x] **BLD-03** Link the SDK's static SDL2 target and select `SystemMidiNone.cpp` and `OutputCompressorNone.cpp` for Vita. Verify the target link excludes Linux MIDI, the Linux compressor, and dynamic ALSA dependencies. Keep desktop utilities and the host test executable out of the default Vita build.
+- [x] **BLD-04** Use `vita_create_self` and `vita_create_vpk` to build `build/vita/TwillStudio.vpk`. Choose a stable nine-character title ID. Verify the package contains the Vita executable, `param.sfo`, and the intended title metadata.
 - [ ] **BLD-05** Install and launch the Twill test package. Record where startup reaches and confirm there is a readable startup log on the device. Retain the matching executable for crash diagnosis.
 
 ## 3. Display and controls
@@ -76,7 +78,8 @@ Playback, storage recovery, controls, and suspend/resume each need their own har
 - [ ] **REL-04** Add the build, installation, controls, data location, and capability limits to [`BUILDING.md`](../BUILDING.md). Run every documented command from a clean checkout before calling it supported.
 - [ ] **REL-05** Add a build-only CI job using the pinned SDK. Verify it publishes the VPK as a build artifact and fails if compilation or packaging fails. Keep hardware verification as a separate release gate.
 
-The planned build commands require the Vita preset and package target from BLD-01 through BLD-04:
+The Vita preset builds the test VPK at `build/vita/TwillStudio.vpk`.
+Use the pinned environment from ADR 0001 or the matching SDK and SDL2 installed locally:
 
 ```sh
 vdpm install sdl2
@@ -88,4 +91,11 @@ cmake --build --preset vita
 
 | Step ID | Commit or artifact | Command or device procedure | Result and evidence |
 | ------- | ------------------ | --------------------------- | ------------------- |
-| Baseline sources | `7a22c71` | Inspected the CMake files, SDL2 adapter, and upstream sources linked above. | The reuse path and platform differences are documented. Compile and device checks remain pending. |
+| Baseline sources | `7a22c71` | Inspected the CMake files, SDL2 adapter, and upstream sources linked above. | The reuse path and platform differences are documented. |
+| SDK-01 | VitaSDK 2026.08 image pinned in ADR 0001 | `arm-vita-eabi-g++ --version`, `command -v vita-pack-vpk`, `arm-vita-eabi-pkg-config --modversion sdl2` | GCC 15.2.0 and SDL2 2.32.8. The packer resolves inside the image. |
+| SDK-02 | VitaSDK samples `fe8fbef570f3280586c0c20157146e3faefb2181` | Built `hello_world` with CMake and inspected `hello_world.vpk` with `unzip -l`. | Build passed. Archive has `eboot.bin`, `sce_sys/param.sfo`, and LiveArea assets. SDK-03 remains pending. |
+| SDK-04 | VitaSDK 2026.08 | Cross-linked a C++17 thread, mutex, condition-variable, and atomic probe with `-pthread`. | Both lock-free assertions passed and the output was a static ARM ELF. Device execution remains pending. |
+| SDK-05 | `cc10e7f` | Ran `stdbuf -oL -eL build/host-baseline/twill_tests` on Linux x86-64. | Exit 0. 154 tests, 0 failed checks. |
+| BLD-01 | VitaSDK 2026.08 | `cmake --preset vita`; checked `build/vita/CMakeCache.txt`. | Configure passed. Compiler and SDL2 package both resolve inside VitaSDK. |
+| BLD-02, BLD-03 | `build/vita/twill` | `cmake --build --preset vita --parallel 8`; inspected `build.ninja`, `file`, and `readelf -d`. | Core and app linked. Static ARM ELF with no dynamic section. Build graph uses the SDK's `libSDL2.a` and `-pthread`, with no host tools or Linux audio dependencies. |
+| BLD-04 | `build/vita/TwillStudio.vpk` | `unzip -t`, metadata inspection, and `sha256sum`. | Archive test passed for `eboot.bin` and `sce_sys/param.sfo`. Title `Twill Studio`, ID `TWIL00001`, SHA-256 `90e47805fdd622c34ca295d1199ffb2b2444373c3847d65b7acf720e77e99686`. Install and launch remain pending. |

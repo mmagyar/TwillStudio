@@ -21,6 +21,17 @@
       }
     },
     {
+      "name": "vita",
+      "displayName": "PlayStation Vita (VitaSDK)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/vita",
+      "toolchainFile": "$env{VITASDK}/share/vita.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "TWILL_HANDHELD": "ON"
+      }
+    },
+    {
       "name": "macos-sndstation",
       "displayName": "macOS with the sndstation SDK (development)",
       "generator": "Ninja",
@@ -49,6 +60,10 @@
     {
       "name": "knulli",
       "configurePreset": "knulli"
+    },
+    {
+      "name": "vita",
+      "configurePreset": "vita"
     },
     {
       "name": "macos-sndstation",
