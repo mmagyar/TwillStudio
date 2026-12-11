@@ -199,7 +199,6 @@ class Platform {
   virtual int max_voices() const = 0;
   // How many of them may play the macro oscillator at once; 0: all of them.
   virtual int max_synth_voices() const { return 0; }
-  virtual bool strict_voice_limits() const { return false; }
   // Helper threads rendering voices beside the audio thread (Engine::start_workers), and how each
   // sets its own priority: real-time just below the audio thread while that is real-time, as any
   // thread when it isn't (a helper waiting for work must never keep the audio thread off its core).

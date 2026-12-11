@@ -54,9 +54,8 @@ class Sdl2Platform : public Platform {
   // and layered zones need them).
   int max_tracks() const override { return 8; }
 #ifdef __vita__
-  int max_voices() const override { return 24; }
-  int max_synth_voices() const override { return 8; }
-  bool strict_voice_limits() const override { return true; }
+  int max_voices() const override { return 64; }
+  int max_synth_voices() const override { return 0; }
 #else
   int max_voices() const override { return handheld_ ? 32 : 64; }
   int max_synth_voices() const override { return handheld_ ? 16 : 0; }
@@ -83,7 +82,7 @@ class Sdl2Platform : public Platform {
   // on a computer.
   size_t sample_budget() const override { return sample_budget_; }
 #ifdef __vita__
-  size_t sample_decode_budget() const override { return size_t(32) << 20; }
+  size_t sample_decode_budget() const override;
 #endif
 
   uint64_t micros() const override;

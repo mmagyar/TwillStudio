@@ -51,26 +51,36 @@ void PresetLoader::run() {
     r.capacity_error = true;
     finish(reason);
   };
-  std::vector<uint8_t> bytes;
-  const auto preset_read = p_.read_file_result(job_.path.c_str(), bytes);
-  if (preset_read == Platform::FileRead::TooLarge) return finish("File exceeds the read limit: " + job_.path);
-  if (preset_read != Platform::FileRead::Ok) return finish("Can't read " + job_.path);
+  Platform& p = p_;
+  const auto read_preset_text = [&p](const std::string& path, std::string& text) {
+    std::vector<uint8_t> bytes;
+    const auto read = p.read_file_result(path.c_str(), bytes);
+    if (read != Platform::FileRead::Ok) return read;
+    const size_t available = p.sample_decode_budget();
+    const size_t text_copies = 4;
+    if (available && bytes.size() >= available / text_copies) return Platform::FileRead::TooLarge;
+    text.assign(bytes.begin(), bytes.end());
+    return Platform::FileRead::Ok;
+  };
   auto m = std::make_shared<Multisample>();
   std::string err;
-  Platform& p = p_;
   std::string oversized_include;
   const IncludeReader includes = [&](const std::string& path, std::string& text) {
     if (!oversized_include.empty()) return false;
-    std::vector<uint8_t> b;
-    const auto read = p.read_file_result(path.c_str(), b);
+    const auto read = read_preset_text(path, text);
     if (read == Platform::FileRead::TooLarge) oversized_include = path;
-    if (read != Platform::FileRead::Ok) return false;
-    text.assign(b.begin(), b.end());
-    return true;
+    return read == Platform::FileRead::Ok;
   };
-  const bool read = read_multisample(job_.path, std::string(bytes.begin(), bytes.end()), *m, err, includes);
-  if (!oversized_include.empty()) return finish("File exceeds the read limit: " + oversized_include);
-  if (!read) return finish(err);
+  {
+    std::string source;
+    const auto preset_read = read_preset_text(job_.path, source);
+    if (preset_read == Platform::FileRead::TooLarge) return capacity_error("File exceeds the read limit: " + job_.path);
+    if (preset_read != Platform::FileRead::Ok) return finish("Can't read " + job_.path);
+    const bool read = read_multisample(job_.path, source, *m, err, includes);
+    if (!oversized_include.empty()) return capacity_error("File exceeds the read limit: " + oversized_include);
+    if (!read) return finish(err);
+  }
+  std::vector<uint8_t> bytes;
   r.preset = m;
   // Each sample once, though several zones may play it.
   std::vector<std::string> files;
@@ -88,12 +98,10 @@ void PresetLoader::run() {
       std::shared_ptr<const SampleData> s;
       auto failure = SampleDecodeFailure::Format;
       const auto read = p_.read_file_result(f.c_str(), bytes);
-      if (read == Platform::FileRead::TooLarge) return finish("File exceeds the read limit: " + f);
+      if (read == Platform::FileRead::TooLarge) return capacity_error("File exceeds the read limit: " + f);
       if (read != Platform::FileRead::Ok) why = "Can't read " + f;
       else {
-        SampleDecodeLimits limits;
-        limits.working_bytes = p.sample_decode_budget();
-        limits.encoded_capacity = bytes.capacity();
+        auto limits = SampleDecodeLimits::from_free_memory(p.sample_decode_budget(), bytes.capacity());
         if (limits.working_bytes && job_.budget)
           limits.retained_bytes = job_.budget > added ? job_.budget - added : 1;
         s = decode_sample(bytes.data(), bytes.size(), f.substr(f.find_last_of('/') + 1), why, limits, &failure);

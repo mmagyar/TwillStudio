@@ -45,11 +45,17 @@ bool write_staged(const std::string& path, const std::vector<uint8_t>& data) {
 
 }
 
-FILE* open_saved_file(const std::string& path) {
+FILE* open_saved_file(const std::string& path, std::string* opened_path) {
   FILE* f = std::fopen(path.c_str(), "rb");
-  if (f || errno != ENOENT) return f;
-  if (!has_interrupted_write(path)) return nullptr;
-  return std::fopen(sidecar(path, kBackup).c_str(), "rb");
+  if (f) {
+    if (opened_path) *opened_path = path;
+    return f;
+  }
+  if (errno != ENOENT || !has_interrupted_write(path)) return nullptr;
+  const std::string backup = sidecar(path, kBackup);
+  f = std::fopen(backup.c_str(), "rb");
+  if (f && opened_path) *opened_path = backup;
+  return f;
 }
 
 bool write_saved_file(const std::string& path, const std::vector<uint8_t>& data) {

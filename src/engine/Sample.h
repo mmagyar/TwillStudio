@@ -42,6 +42,10 @@ struct SampleDecodeLimits {
   size_t retained_bytes = 0;
   size_t working_bytes = 0;
   size_t encoded_capacity = 0;
+
+  static SampleDecodeLimits from_free_memory(size_t available, size_t capacity) {
+    return {0, available ? available + capacity : 0, capacity};
+  }
 };
 
 enum class SampleDecodeFailure { Format, Capacity };

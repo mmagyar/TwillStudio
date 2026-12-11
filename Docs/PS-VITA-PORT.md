@@ -3,12 +3,12 @@
 Build an installable `TwillStudio.vpk` for a homebrew-enabled PlayStation Vita.
 Reuse Twill Studio's C++17 core and SDL2 platform so projects, instruments, and editing behavior stay compatible with other builds.
 
-The qualified emulator workload is a four-track version of Demo at 120 beats per minute. Keep Drums, Bass, and Chords. Add a six-voice multisampler with two overlapping zones, a 25% chorus send, and a 35% reverb send. Run with both the Arrangement and Mixer visible in turn and change a level during playback.
+The initial capped build was qualified on a four-track version of Demo at 120 beats per minute. Keep Drums, Bass, and Chords. Add a six-voice multisampler with two overlapping zones, a 25% chorus send, and a 35% reverb send. Run with both the Arrangement and Mixer visible in turn and change a level during playback.
 
 ## Progress and evidence
 
-The port is complete for the Vita3K scope.
-The release VPK built from `194f9ba` passed clean install and update smoke tests. The qualified four-track workload ran without new late blocks after startup.
+The initial release VPK from `194f9ba` passed clean install and update smoke tests in Vita3K. Its four-track workload ran without new late blocks after startup.
+[ADR 0005](adr/0005-use-vita-heap-and-standard-voice-pool.md) removes the Vita-only voice, frame-rate, audio-buffer, and memory quotas. The initial benchmark does not qualify playback with the new capacity.
 See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe and [ADR 0003](adr/0003-use-native-vita-renderer.md) for the startup fix.
 [ADR 0002](adr/0002-recover-vita-save-replacements.md) records the save recovery protocol.
 Vita3K is the acceptance environment. The requester waived physical-hardware checks. Real-device operation and power-loss durability remain outside the verified scope.
@@ -69,7 +69,7 @@ Playback, storage recovery, controls, and process pause/resume each need their o
 - [x] **AUD-01** Keep the engine at 48 kHz. Verify the SDL callback still receives interleaved stereo float while SDL converts to the device format. Play a known tone and check pitch and channel order in Vita3K.
 - [x] **AUD-02** Verify repeated Start/Stop and any exposed buffer settings. Record the granted sample rate and block size for each setting. If the device supports only one stable setting, expose that constraint in the UI.
 - [x] **AUD-03** Use zero engine helper threads. Qualify warm playback with a repeatable project containing synths, layered samples, and effects while scrolling and editing. Record cold-start late blocks and heavier projects separately.
-- [x] **AUD-04** Verify a preset load during playback completes without freezing the app. Stop, save, and reopen to confirm the edits persist. Check file reading on both the main thread and preset loader. Vita's file reader uses a 4 KiB stack buffer.
+- [x] **AUD-04** Verify a preset load during playback completes without freezing the app. Stop, save, and reopen to confirm the edits persist. Check file reading on both the main thread and preset loader. The current reader sizes its allocation from the file length and available heap.
 - [x] **AUD-05** Pause and resume Vita3K during playback and while stopped. Verify controls recover, audio follows the chosen resume behavior, and the last complete project remains readable after relaunch.
 - [x] **AUD-06** Check the first build with MIDI, microphone capture, and touch unavailable. Base playback, editing, import, and export must remain usable. Track any of these capabilities added later with separate on-device checks.
 
@@ -113,3 +113,10 @@ Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to ru
 | REL-02, REL-04 | Clean local checkout `194f9ba` | Ran the documented pinned Docker build and archive checks. Inspected VPK metadata and verified the host-generated one-page PDF was embedded. | Archive check passed. The VPK contains `eboot.bin`, icon and LiveArea assets, notices, and the cheat sheet. Title `TWIL00001`, package version `00.09`, SHA-256 `88405ba37f6e9e5e7c6dc369043cd8821af932e5c3eb12b000e2f863cb8e89b7`. |
 | REL-03 | Exact VPK from `194f9ba` | Installed the archive into a fresh Vita3K profile, then over a prior installation in another profile. Compared the installed executable with the VPK. Played, edited, saved, paused and resumed, and exported WAV. | Fresh install provisioned 23 samples. The update preserved the prior project, sample, and settings byte-for-byte before app edits. Updated app reopened the named project and wrote a 5 s stereo 48 kHz WAV. |
 | REL-05 | Local workflow check | Ran `actionlint .github/workflows/build.yml`, the pinned build command, and both archive checks. Removed the PDF from a scratch copy to test the guard. | Lint and package checks passed. The missing PDF returned exit 11. The configured artifact is `TwillStudio-vita`; no hosted upload was run. |
+
+## Capacity follow-up
+
+- Inspected the Vita object with `arm-vita-eabi-objdump`. The platform returns a 64-voice pool and zero for the separate synth cap. Zero disables that cap.
+- Vita3K opened the shared Low and Safe audio options at 512 and 1024 frames. The earlier audio benchmark used different settings.
+- Vita3K loaded a preset with four 17,280,092-byte WAVs. The Sound view reported 34 MiB of sample data loaded. A preset with a 3 GiB sparse zone was rejected before reading the zone and left the loaded preset intact.
+- The full host suite still passed 157 app/core tests and the storage integration test. The preset regressions distinguish retryable capacity failures, including text-parsing workspace, from missing samples.

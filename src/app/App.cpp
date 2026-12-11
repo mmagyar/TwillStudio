@@ -57,7 +57,7 @@ bool App::start() {
   open_.assign(project_.tracks.size(), Placement{});
   validate_open_clips();
 
-  engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices(), p_.strict_voice_limits());
+  engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices());
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
     engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time());
     p_.log("voices render on %d threads", engine_->workers() + 1);
@@ -229,9 +229,7 @@ std::shared_ptr<const SampleData> App::load_sample(const std::string& path, std:
     if (error) *error = failed->second;
     return nullptr;
   }
-  SampleDecodeLimits limits;
-  limits.working_bytes = p_.sample_decode_budget();
-  if (limits.working_bytes && !loader_->idle()) {
+  if (p_.sample_decode_budget() && !loader_->idle()) {
     if (error) *error = "A preset is loading. Try again when it finishes.";
     return nullptr;
   }
@@ -247,7 +245,7 @@ std::shared_ptr<const SampleData> App::load_sample(const std::string& path, std:
   if (read != Platform::FileRead::Ok) {
     err = "Can't read " + path;
   } else {
-    limits.encoded_capacity = bytes.capacity();
+    auto limits = SampleDecodeLimits::from_free_memory(p_.sample_decode_budget(), bytes.capacity());
     if (limits.working_bytes && p_.sample_budget()) {
       const size_t used = loaded_sample_bytes();
       limits.retained_bytes = used < p_.sample_budget() ? p_.sample_budget() - used : 1;
@@ -480,7 +478,7 @@ void App::free_unused_samples() {
       ++it;
     }
   }
-  if (reclaimed && p_.sample_budget()) {
+  if (reclaimed && (p_.sample_budget() || p_.sample_decode_budget())) {
     for (auto it = multisample_errors_.begin(); it != multisample_errors_.end();) {
       if (it->second.retry_on_reclaim) it = multisample_errors_.erase(it);
       else ++it;

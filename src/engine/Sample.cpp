@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #define DR_WAV_IMPLEMENTATION
 #define DR_WAV_NO_STDIO  // we read files through the platform layer
@@ -80,11 +81,11 @@ std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t siz
       return false;
     }
     const uint64_t output_frames = frames * kEngineRate / rate;
-    if (output_frames == 0 || output_frames > kMaxSampleFrames) {
+    const uint64_t kept = std::min(channels, 2);
+    if (output_frames == 0 || output_frames > uint64_t(std::numeric_limits<int>::max()) / kept) {
       error = "the sample duration is out of range";
       return false;
     }
-    const uint64_t kept = std::min(channels, 2);
     const uint64_t retained = output_frames * kept * sizeof(int16_t);
     if (limits.retained_bytes && retained > limits.retained_bytes) {
       capacity_error("not enough sample memory");

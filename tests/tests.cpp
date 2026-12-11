@@ -25,6 +25,7 @@
 #include "app/ArrangementView.h"
 #include "app/InstrumentView.h"
 #include "app/Recorder.h"
+#include "app/PresetLoader.h"
 #include "platform/sdl2/AlsaCapture.h"
 #include "platform/sdl2/PowerSupply.h"
 #include "engine/Resampler.h"
@@ -833,7 +834,7 @@ void test_legato_keeps_modulators() {
 // Out of voices: a chord bigger than the engine's voice pool cuts held notes off, and says so. So
 // does a synth chord bigger than the synth voices (a pool of 8 with 2 for the macro oscillator).
 void test_voices_stolen_counted() {
-  for (int pool : {8, 2, -2, -3}) {
+  for (int pool : {8, 2, -2}) {
     twill::Project p;
     twill::Track t;
     t.voices = 4;
@@ -849,15 +850,10 @@ void test_voices_stolen_counted() {
       c.notes.push_back(n);
     }
     p.tracks[0].arrangement.push_back(twill::Placement{0, c.id, 0, 4 * Q});
-    const bool strict = pool == -3;
-    twill::Engine e(pool < 0 ? 8 : pool, pool < 0 ? 2 : 0, strict);
+    twill::Engine e(pool < 0 ? 8 : pool, pool < 0 ? -pool : 0);
     e.submit(twill::build_snapshot(p, 8, 1));
     e.play();
     std::vector<float> buf(512);
-    if (strict) {
-      e.render(buf.data(), 48);
-      CHECK(e.active_voices() == 2);
-    }
     for (int b = 0; b < 20; ++b) e.render(buf.data(), 256);
     CHECK(pool == 8 ? e.voices_stolen() == 0 : e.voices_stolen() == 2);
     CHECK_MSG(e.active_voices() == (pool == 8 ? 4 : 2), "pool %d: %d voices", pool, e.active_voices());
@@ -5161,12 +5157,16 @@ void test_sample_decode_limits() {
   CHECK(error.find("decode memory") != std::string::npos);
   const auto sample = decode({50000, 250000});
   CHECK(sample && sample->frames == 4800 && sample->channels == 2);
+  CHECK(decode(twill::SampleDecodeLimits::from_free_memory(160000, 320000)) != nullptr);
+  CHECK(!decode(twill::SampleDecodeLimits::from_free_memory(10000, 320000)));
+  CHECK(error.find("decode memory") != std::string::npos);
 }
 
 void test_bounded_sample_loads() {
   struct LimitedPlatform : twill::NullPlatform {
     std::string too_large;
-    size_t sample_decode_budget() const override { return 200000; }
+    size_t heap_available = 200000;
+    size_t sample_decode_budget() const override { return heap_available; }
     FileRead read_file_result(const char* path, std::vector<uint8_t>& out) override {
       if (too_large == path) return FileRead::TooLarge;
       return NullPlatform::read_file_result(path, out);
@@ -5233,6 +5233,30 @@ void test_bounded_sample_loads() {
   app.finish_loading();
   const auto* complete = app.load_multisample("with-include.sfz");
   CHECK(complete && complete->zones.size() == 2);
+
+  const auto load = [&](const char* path) {
+    twill::PresetLoader loader(p, false);
+    twill::PresetLoader::Job job;
+    job.path = path;
+    loader.start(std::move(job));
+    twill::PresetLoader::Result result;
+    CHECK(loader.take(result));
+    return result;
+  };
+  for (const auto* path : {"with-include.sfz", "oversized-zones.sfz", "first.wav"}) {
+    p.too_large = path;
+    const auto rejected = load("with-include.sfz");
+    CHECK(!rejected.preset && rejected.capacity_error && rejected.samples.empty());
+  }
+  p.too_large.clear();
+  const std::string text = one + "// " + std::string(4096, 'z') + "\n";
+  CHECK(p.write_file("text-workspace.sfz", {text.begin(), text.end()}));
+  p.heap_available = 6000;
+  const auto rejected = load("text-workspace.sfz");
+  CHECK(!rejected.preset && rejected.capacity_error);
+  CHECK(rejected.error.find("read limit: text-workspace.sfz") != std::string::npos);
+  p.heap_available = 200000;
+  CHECK(load("text-workspace.sfz").preset != nullptr);
 }
 
 void test_sample_budget_project_switch() {

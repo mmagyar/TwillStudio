@@ -6,6 +6,9 @@
 #ifdef __vita__
 #include "platform/vita/Storage.h"
 #include <malloc.h>
+#include <psp2/io/stat.h>
+
+extern "C" unsigned int _get_vita_heap_size();
 #endif
 
 #include <cmath>
@@ -154,9 +157,7 @@ Sdl2Platform::Sdl2Platform() {
   handheld_ = true;
 #endif
   if (env_flag("TWILL_FULLSCREEN")) handheld_ = true;
-#ifdef __vita__
-  sample_budget_ = size_t(24) << 20;
-#else
+#ifndef __vita__
   // Handhelds share 1 GB or so with the system: samples get a share of what's free at the start.
   // Without a reading, a cautious 256 MB.
   if (handheld_) {
@@ -232,8 +233,8 @@ bool Sdl2Platform::init() {
   log("SDL %d.%d.%d%s, video driver %s, audio driver %s", run.major, run.minor, run.patch, built,
       SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
 #ifdef __vita__
-  log("files: %s; sample budget: %lu MiB; heap at startup: %lu KiB allocated", data_dir_.c_str(),
-      static_cast<unsigned long>(sample_budget_ >> 20), static_cast<unsigned long>(mallinfo().uordblks) >> 10);
+  log("files: %s; heap available at startup: %lu KiB", data_dir_.c_str(),
+      static_cast<unsigned long>(sample_decode_budget() >> 10));
 #else
   if (sample_budget_) log("samples may take %zu MB (%zu MB free at the start)", sample_budget_ >> 20, available_memory() >> 20);
 #endif
@@ -622,11 +623,7 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
   want.channels = 2;
   // Handhelds get longer blocks than asked for: about 21 ms of output latency, but room for the
   // scheduling jitter of a small Linux system (256 frames underran on the TrimUI Brick Pro).
-#ifdef __vita__
-  block = block > 256 ? 2048 : 1024;
-#else
   if (handheld_) block = std::max(block, 512);
-#endif
 #ifdef __EMSCRIPTEN__
   // In a browser the audio is made on the same thread as the drawing, between frames, so it needs
   // enough in hand to ride out a frame or two: 2048 frames is about 43 ms.
@@ -1117,30 +1114,47 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #endif
 }
 
+#ifdef __vita__
+size_t Sdl2Platform::sample_decode_budget() const {
+  const size_t heap = _get_vita_heap_size();
+  const size_t used = mallinfo().uordblks;
+  return used < heap ? heap - used : 1;
+}
+#endif
+
 Platform::FileRead Sdl2Platform::read_file_result(const char* name, std::vector<uint8_t>& out) {
 #ifdef __vita__
-  FILE* f = vita::open_saved_file(resolve(name));
-  uint8_t buf[4096];
-#else
-  FILE* f = std::fopen(resolve(name).c_str(), "rb");
-  uint8_t buf[65536];
-#endif
+  std::string opened_path;
+  FILE* f = vita::open_saved_file(resolve(name), &opened_path);
   if (!f) return FileRead::Unavailable;
-  out.clear();
-  size_t n;
-  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) {
-#ifdef __vita__
-    constexpr size_t read_limit = size_t(16) << 20;
-    if (out.size() + n > read_limit) {
+  SceIoStat info{};
+  if (sceIoGetstat(opened_path.c_str(), &info) < 0 || info.st_size < 0) {
+    std::fclose(f);
+    return FileRead::Unavailable;
+  }
+  const uint64_t length = static_cast<uint64_t>(info.st_size);
+  if (length > out.capacity()) {
+    std::vector<uint8_t>().swap(out);
+    if (length > sample_decode_budget()) {
       std::fclose(f);
-      out.clear();
-      log("file exceeds the read limit: %s", name);
+      log("not enough heap to read: %s", name);
       return FileRead::TooLarge;
     }
-#endif
-    out.insert(out.end(), buf, buf + n);
+    std::vector<uint8_t>(static_cast<size_t>(length)).swap(out);
+  } else {
+    out.resize(static_cast<size_t>(length));
   }
-  bool ok = !std::ferror(f);
+  const size_t size = out.size();
+  const bool ok = size == 0 || std::fread(out.data(), 1, size, f) == size;
+#else
+  FILE* f = std::fopen(resolve(name).c_str(), "rb");
+  if (!f) return FileRead::Unavailable;
+  out.clear();
+  uint8_t buf[65536];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+  const bool ok = !std::ferror(f);
+#endif
   std::fclose(f);
   return ok ? FileRead::Ok : FileRead::Unavailable;
 }
@@ -1348,7 +1362,7 @@ bool Sdl2Platform::select_start_quits() const {
 // handheld systems run it from.
 bool Sdl2Platform::prefers_long_audio_buffer() const {
 #ifdef __vita__
-  return true;
+  return false;
 #else
   if (!handheld_) return false;
   std::vector<std::string> dirs;

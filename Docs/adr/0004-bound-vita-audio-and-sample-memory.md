@@ -1,6 +1,6 @@
 # ADR 0004: Bound Vita audio buffering and sample memory
 
-Status: Accepted for the emulator-tested port. Timing limits depend on the emulator host.
+Status: Superseded by [ADR 0005](0005-use-vita-heap-and-standard-voice-pool.md). This records the initial emulator-tuning decision.
 
 ## Context
 

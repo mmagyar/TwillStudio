@@ -99,9 +99,9 @@ Start plays or stops the song.
 
 Projects, autosave, samples, WAV renders, and `log.txt` live in `ux0:/data/TwillStudio/`.
 Keep relative sample paths under `samples/` when moving projects between platforms.
-Vita limits input files to 16 MiB each. See [the Vita memory budgets](Docs/adr/0004-bound-vita-audio-and-sample-memory.md) for decoded samples.
+Input files and sample decoding must fit in the available Vita heap. See [the Vita capacity policy](Docs/adr/0005-use-vita-heap-and-standard-voice-pool.md).
 The port supports audio output. MIDI, microphone capture, and touch are disabled.
-The default Safe audio setting uses a 2048-frame buffer; Low uses 1024 frames.
+Vita uses the standard SDL2 64-voice pool with no separate synth cap. Low requests 512 frames and Safe requests 1024 frames.
 
 ## Test hooks
 

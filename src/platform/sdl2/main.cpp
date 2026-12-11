@@ -165,17 +165,12 @@ int main(int, char**) {
     if (std::string(v) == "roll") app.show(twill::App::View::PianoRoll);
 
   Loop loop(platform, app, canvas, screenshot);
-#ifdef __vita__
-  constexpr uint64_t frame_micros = 33333;
-#else
-  constexpr uint64_t frame_micros = 16667;
-#endif
   for (;;) {
     platform.wait_while_asleep();
     const uint64_t t0 = platform.micros();
     if (!loop.step()) break;
     const uint64_t spent = platform.micros() - t0;
-    if (spent + 1667 < frame_micros) SDL_Delay(Uint32((frame_micros - spent) / 1000));
+    if (spent < 15000) SDL_Delay(Uint32((16667 - spent) / 1000));
   }
   app.stop();
   return 0;
