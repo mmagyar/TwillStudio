@@ -33,6 +33,7 @@
 #include "stmlib/stmlib.h"
 
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 
 namespace stmlib {
@@ -188,6 +189,12 @@ class Svf {
     state_1_ = state_2_ = 0.0f;
   }
   
+  inline bool at_rest() const {
+    const float zero = 0.0f;
+    return std::memcmp(&state_1_, &zero, sizeof zero) == 0 &&
+        std::memcmp(&state_2_, &zero, sizeof zero) == 0;
+  }
+
   // Copy settings from another filter.
   inline void set(const Svf& f) {
     g_ = f.g();

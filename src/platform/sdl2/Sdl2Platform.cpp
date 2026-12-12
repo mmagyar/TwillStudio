@@ -658,12 +658,54 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
     const std::string note = compressor_.disable();
     if (!note.empty()) log("%s", note.c_str());
   }
+#ifdef __vita__
+  if (block >= 1024 && have.freq == rate) {
+    render_pcm_.reset(new (std::nothrow) float[size_t(have.samples) * 2 * kRenderSlots]);
+    render_read_ = render_empty_ = render_calls_ = 0;
+    render_stop_.store(false);
+    render_space_ = SDL_CreateSemaphore(kRenderSlots);
+    render_ready_ = SDL_CreateSemaphore(0);
+    if (render_pcm_ && render_space_ && render_ready_)
+      render_thread_ = SDL_CreateThread(render_ahead, "twill-render", this);
+    if (render_thread_) log("Safe audio: %u render slots, %d ms each", kRenderSlots, 1000 * have.samples / rate);
+    else log("Safe audio using direct callback: %s", SDL_GetError());
+  }
+#endif
   SDL_PauseAudioDevice(audio_dev_, 0);
   return true;
 }
 
+#ifdef __vita__
+int Sdl2Platform::render_ahead(void* platform) {
+  auto& self = *static_cast<Sdl2Platform*>(platform);
+  const int frames = self.audio_info_.block_frames;
+  SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+  unsigned slot = 0;
+  while (SDL_SemWait(self.render_space_) == 0 && !self.render_stop_.load()) {
+    float* samples = self.render_pcm_.get() + slot * frames * 2;
+    self.audio_cb_(self.audio_user_, samples, frames);
+    SDL_SemPost(self.render_ready_);
+    slot = (slot + 1) % kRenderSlots;
+  }
+  return 0;
+}
+#endif
+
 void Sdl2Platform::audio_close() {
   if (audio_dev_) SDL_CloseAudioDevice(audio_dev_);
+#ifdef __vita__
+  if (render_thread_) {
+    render_stop_.store(true);
+    SDL_SemPost(render_space_);
+    SDL_WaitThread(render_thread_, nullptr);
+    render_thread_ = nullptr;
+    log("Safe audio: %u empty output blocks of %u", render_empty_, render_calls_);
+  }
+  if (render_space_) SDL_DestroySemaphore(render_space_);
+  if (render_ready_) SDL_DestroySemaphore(render_ready_);
+  render_space_ = render_ready_ = nullptr;
+  render_pcm_.reset();
+#endif
   audio_dev_ = 0;
   audio_real_time_.store(false, std::memory_order_relaxed);  // no audio thread: the helpers needn't be
   compressor_.restore();
@@ -1058,7 +1100,9 @@ bool set_real_time(bool on, int priority) {
 // each grid block's voices between them). TWILL_THREADS sets how many (0: none). Not on desktops,
 // which have time to spare, nor in the browser (no threads).
 int Sdl2Platform::audio_helper_threads() const {
-#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#ifdef __vita__
+  return 2;
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
   if (const char* v = std::getenv("TWILL_THREADS")) return std::max(0, std::min(7, std::atoi(v)));
   if (!handheld_) return 0;
   const long cores = sysconf(_SC_NPROCESSORS_ONLN);
@@ -1091,6 +1135,23 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
   const uint64_t start = self->micros();
 #endif
   int frames = len / int(2 * sizeof(float));
+#ifdef __vita__
+  if (self->render_thread_) {
+    ++self->render_calls_;
+    const int rate = self->audio_info_.sample_rate;
+    if (frames != self->audio_info_.block_frames ||
+        SDL_SemWaitTimeout(self->render_ready_, Uint32(1000 * frames / rate)) != 0) {
+      std::memset(stream, 0, len);
+      ++self->render_empty_;
+      return;
+    }
+    const float* samples = self->render_pcm_.get() + self->render_read_ * frames * 2;
+    std::memcpy(stream, samples, len);
+    self->render_read_ = (self->render_read_ + 1) % kRenderSlots;
+    SDL_SemPost(self->render_space_);
+    return;
+  }
+#endif
   self->audio_cb_(self->audio_user_, reinterpret_cast<float*>(stream), frames);
   self->mix_monitor(reinterpret_cast<float*>(stream), frames);
 #ifdef __linux__

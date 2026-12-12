@@ -57,7 +57,7 @@ class Engine {
   // nothing to take for a moment. The sound is the same, sample for sample, with any number of them.
   // Not in the web build.
   void start_workers(int count, void (*set_priority)(bool real_time) = nullptr,
-                     const std::atomic<bool>* follow = nullptr);
+                     const std::atomic<bool>* follow = nullptr, bool batch_voices = false);
   int workers() const { return int(workers_.size()); }
   ~Engine();
 
@@ -200,7 +200,13 @@ class Engine {
     int tl = 0;
     float meter = 0;
   };
-  void render_voice(Voice& v, int n, bool grid_start, bool grid_end, float glide_step, VoiceOut& out);
+  int batch_limit_ = 1, batch_size_ = 1;
+  bool batchable_ = false;
+  bool* note_probe_ = nullptr;
+  int span_length(int frames, bool playing, double tps);
+  void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
+  void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step);
+  void render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start, bool grid_end, float glide_step, VoiceOut& out);
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
   std::vector<int> jobs_;
   std::vector<VoiceOut> job_out_;
@@ -252,7 +258,7 @@ class Engine {
   static constexpr int kSeqGroups = 32;
   int seq_turn_[kMaxTracks][kSeqGroups] = {};
   int seq_last_[kMaxTracks][kSeqGroups] = {};
-  void release(Voice& v);
+  void release(Voice& v, uint64_t at);
   void release_all();
   void midi_note(const SnapTrack& t, uint8_t pitch, uint8_t velocity, int64_t gate);
   void midi_out(const MidiMessage& m, uint64_t sample) { midi_out_.push(MidiEvent{MidiEvent::Message, sample, 0, m}); }

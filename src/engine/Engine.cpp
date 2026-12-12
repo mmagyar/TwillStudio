@@ -312,7 +312,7 @@ void Engine::apply_command(const Command& c) {
       for (auto& v : voices_)
         if (v->live && v->track == c.track && v->note.pitch == c.pitch && v->gate > 0) {
           v->live = false;
-          if (!v->one_shot) release(*v);
+          if (!v->one_shot) release(*v, clock_);
         }
       break;
   }
@@ -642,6 +642,10 @@ bool Engine::start_multi(int track, const SnapTrack& t, const Note& n, int64_t g
 }
 
 void Engine::start_note(int track, const Note& n, double tps) {
+  if (note_probe_) {
+    *note_probe_ = true;
+    return;
+  }
   if (n.probability < 100) {
     rng_ ^= rng_ << 13;
     rng_ ^= rng_ >> 17;
@@ -761,16 +765,16 @@ void Engine::schedule_track(int ti, double t0, double t1, double tps) {
   }
 }
 
-void Engine::release(Voice& v) {
+void Engine::release(Voice& v, uint64_t at) {
   v.gate = 0;
-  v.released = clock_;
+  v.released = at;
   if (v.instrument == InstrumentType::Macro) v.synth.note_off();
   v.env.gate_off();
 }
 
 void Engine::release_all() {
   for (auto& v : voices_)
-    if (v->gate > 0) release(*v);
+    if (v->gate > 0) release(*v, clock_);
 }
 
 // A stretch of frames with every read inside the sample and no loop, end or crossfade in reach.
@@ -965,7 +969,7 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t) {
 // One voice's grid block (n samples): its sound after the track's level and pan, and its sends,
 // into `out`, for render_block to add up in voice order. Touches only the voice and `out`, and
 // reads what render_block set up for the block, so voices can render on several threads at once.
-void Engine::render_voice(Voice& v, int n, bool grid_start, bool grid_end, float glide_step, VoiceOut& out) {
+void Engine::render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start, bool grid_end, float glide_step, VoiceOut& out) {
   float main[kSubBlock], aux[kSubBlock], vl[kSubBlock], vr[kSubBlock];
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const int tl = v.track < kMaxTracks ? v.track : 0;
@@ -1086,7 +1090,7 @@ void Engine::render_voice(Voice& v, int n, bool grid_start, bool grid_end, float
 
   if (v.gate > 0) {
     v.gate -= n;
-    if (v.gate <= 0) release(v);
+    if (v.gate <= 0) release(v, voice_clock);
     else if (v.one_shot && grid_end && v.env.idle()) v.track = -1;  // choked or hit again: free
   } else if (grid_end) {
     v.quiet = peak < kQuietLevel ? v.quiet + 1 : 0;
@@ -1094,7 +1098,7 @@ void Engine::render_voice(Voice& v, int n, bool grid_start, bool grid_end, float
     if (v.instrument == InstrumentType::Sampler) finished = v.done || v.env.idle();
     else if (use_adsr) finished = v.env.idle();
     else finished = v.quiet > kQuietBlocksToFree;
-    if (finished || clock_ - v.started > uint64_t(kMaxRingSamples)) v.track = -1;  // free
+    if (finished || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;  // free
   }
   if (v.instrument == InstrumentType::Sampler && v.done && grid_end) v.track = -1;
   if (cut_done) v.track = -1;  // faded out after a cut: free
@@ -1104,12 +1108,21 @@ void Engine::render_voice(Voice& v, int n, bool grid_start, bool grid_end, float
   }
 }
 
-void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow) {
+void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow,
+                           bool batch_voices) {
 #ifndef __EMSCRIPTEN__
+#if !TWILL_PLUGINS
+  if (batch_voices && count > 0) {
+    batch_limit_ = 48;
+    job_out_.resize(voices_.size() * batch_limit_);
+  }
+#else
+  (void)batch_voices;
+#endif
   for (int i = 0; i < count && workers_.size() < 7; ++i)
     workers_.emplace_back([this, set_priority, follow] { worker_main(set_priority, follow); });
 #else
-  (void)count, (void)set_priority, (void)follow;
+  (void)count, (void)set_priority, (void)follow, (void)batch_voices;
 #endif
 }
 
@@ -1201,7 +1214,7 @@ void Engine::claim_jobs() {
     const bool gs = job_grid_start_.load(std::memory_order_relaxed), ge = job_grid_end_.load(std::memory_order_relaxed);
     const float glide = job_glide_.load(std::memory_order_relaxed);
     if (!job_state_.compare_exchange_weak(s, s + 1, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
-    render_voice(*voices_[size_t(jobs_[next])], n, gs, ge, glide, job_out_[next]);
+    render_span(next, n, gs, ge, glide);
     job_done_.fetch_add(1, std::memory_order_release);
   }
 }
@@ -1245,6 +1258,70 @@ void Engine::render(float* out, int frames) {
   if (load > 1) late_.fetch_add(1, std::memory_order_relaxed);
 }
 
+int Engine::span_length(int frames, bool playing, double tps) {
+  const int cap = std::min(batch_limit_, frames / kSubBlock);
+  if (!playing) return cap;
+  double from = tick_;
+  bool note = false;
+  note_probe_ = &note;
+  int grids = 1;
+  for (; grids < cap; ++grids) {
+    const uint64_t end = clock_ + (grids + 1) * kSubBlock;
+    const double to = anchor_tick_ + double(end - anchor_clock_) * tps;
+    if (snap_->loop && from < snap_->loop_end && to >= snap_->loop_end) break;
+    schedule(from, to);
+    if (note) break;
+    from = to;
+  }
+  note_probe_ = nullptr;
+  return grids;
+}
+
+void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step) {
+  Voice& v = *voices_[size_t(jobs_[k])];
+  for (int j = 0; j < batch_size_; ++j) {
+    VoiceOut& vo = job_out_[k * batch_limit_ + j];
+    if (v.track < 0) vo.tl = -1;
+    else render_voice(v, clock_ + uint64_t(j * n), n, grid_start, grid_end, glide_step, vo);
+  }
+}
+
+void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
+  // The voices that sound in this grid block, in order. Their modulators are updated here, one
+  // after another: the random LFOs share one generator.
+  n_jobs_ = 0;
+  for (size_t vi = 0; vi < voices_.size(); ++vi) {
+    Voice& v = *voices_[vi];
+    if (v.track < 0) continue;
+    if (v.track >= int(snap_->tracks.size())) {  // its track went away
+      v.track = -1;
+      continue;
+    }
+    const SnapTrack& t = snap_->tracks[size_t(v.track)];
+    // The track changed instrument under this voice, or the voice was never one that sounds
+    // here (MIDI Out tracks play on the MIDI device, not on voices).
+    if (t.instrument != v.instrument || v.instrument == InstrumentType::MidiOut) {
+      v.track = -1;
+      continue;
+    }
+    // Track settings can change while a note sounds; the note keeps its pitch and locks.
+    // Modulators go on top.
+    if (grid_start) update_modulators(v, t);
+    jobs_[n_jobs_++] = int(vi);
+  }
+  // Each renders on its own (render_voice), then they're added up in voice order, so the sum is
+  // the same however the work was shared out.
+  if (!workers_.empty() && n_jobs_ > 1 && (batch_limit_ == 1 || batch_size_ >= 4)) {
+    job_n_.store(n, std::memory_order_relaxed);
+    job_grid_start_.store(grid_start, std::memory_order_relaxed);
+    job_grid_end_.store(grid_end, std::memory_order_relaxed);
+    job_glide_.store(glide_step, std::memory_order_relaxed);
+    render_jobs();
+  } else {
+    for (int k = 0; k < n_jobs_; ++k) render_span(k, n, grid_start, grid_end, glide_step);
+  }
+}
+
 void Engine::render_block(float* out, int frames) {
   Command cmd;
   Snapshot* s;
@@ -1270,6 +1347,14 @@ void Engine::render_block(float* out, int frames) {
       anchor_clock_ = clock_;
     }
     snap_ = s;
+    batchable_ = batch_limit_ > 1;
+    if (batchable_) {
+      for (const auto& clip : s->clips)
+        if (!clip.lanes.empty()) batchable_ = false;
+      for (const auto& track : s->tracks)
+        for (const auto& mod : track.mods)
+          if (mod.type != ModType::Off) batchable_ = false;
+    }
     // Sampler voices on a sample the new snapshot doesn't use stop here, so it can be freed.
     for (auto& v : voices_) {
       if (v->track < 0 || v->instrument != InstrumentType::Sampler || !v->sample) continue;
@@ -1310,6 +1395,7 @@ void Engine::render_block(float* out, int frames) {
   float master_peak = 0;
   int active = 0;
 
+  int batch_at = 0;
   for (int pos = 0; pos < frames;) {
     // A callback can end partway through a grid block; the rest of it comes next callback. Work
     // that happens once per block runs at its start (grid_start) or end (grid_end) only, so a
@@ -1335,7 +1421,7 @@ void Engine::render_block(float* out, int frames) {
         anchor_clock_ = block_end;
         schedule(snap_->loop_start, t1);
       } else {
-        schedule(t0, t1);
+        if (!batch_at) schedule(t0, t1);
       }
       first_block_ = false;
       tick_ = t1;
@@ -1386,41 +1472,13 @@ void Engine::render_block(float* out, int frames) {
     std::fill(bus_chorus, bus_chorus + 2 * n, 0.0f);
     std::fill(bus_delay, bus_delay + 2 * n, 0.0f);
     std::fill(bus_reverb, bus_reverb + 2 * n, 0.0f);
-    // The voices that sound in this grid block, in order. Their modulators are updated here, one
-    // after another: the random LFOs share one generator.
-    n_jobs_ = 0;
-    for (size_t vi = 0; vi < voices_.size(); ++vi) {
-      Voice& v = *voices_[vi];
-      if (v.track < 0) continue;
-      if (v.track >= int(snap_->tracks.size())) {  // its track went away
-        v.track = -1;
-        continue;
-      }
-      const SnapTrack& t = snap_->tracks[size_t(v.track)];
-      // The track changed instrument under this voice, or the voice was never one that sounds
-      // here (MIDI Out tracks play on the MIDI device, not on voices).
-      if (t.instrument != v.instrument || v.instrument == InstrumentType::MidiOut) {
-        v.track = -1;
-        continue;
-      }
-      // Track settings can change while a note sounds; the note keeps its pitch and locks.
-      // Modulators go on top.
-      if (grid_start) update_modulators(v, t);
-      jobs_[n_jobs_++] = int(vi);
-    }
-    // Each renders on its own (render_voice), then they're added up in voice order, so the sum is
-    // the same however the work was shared out.
-    if (!workers_.empty() && n_jobs_ > 1) {
-      job_n_.store(n, std::memory_order_relaxed);
-      job_grid_start_.store(grid_start, std::memory_order_relaxed);
-      job_grid_end_.store(grid_end, std::memory_order_relaxed);
-      job_glide_.store(glide_step, std::memory_order_relaxed);
-      render_jobs();
-    } else {
-      for (int k = 0; k < n_jobs_; ++k) render_voice(*voices_[size_t(jobs_[k])], n, grid_start, grid_end, glide_step, job_out_[k]);
+    if (!batch_at) {
+      batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
+      render_voices(n, grid_start, grid_end, glide_step);
     }
     for (int k = 0; k < n_jobs_; ++k) {
-      const VoiceOut& vo = job_out_[k];
+      const VoiceOut& vo = job_out_[k * batch_limit_ + batch_at];
+      if (vo.tl < 0) continue;
       float* o = out + 2 * pos;
       for (int i = 0; i < n; ++i) {
         const float l = vo.l[i], r = vo.r[i];
@@ -1493,6 +1551,7 @@ void Engine::render_block(float* out, int frames) {
     for (int i = 0; i < 2 * n; ++i) master_peak = std::max(master_peak, std::fabs(block[i]));
     clock_ += uint64_t(n);
     pos += n;
+    if (++batch_at == batch_size_) batch_at = 0;
   }
   comp_gr_.store(effects_->gain_reduction_db(), std::memory_order_relaxed);
   for (int t = 0; t < kMaxTracks; ++t)

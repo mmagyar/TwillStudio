@@ -147,10 +147,13 @@ void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
     const float l = io[2 * i] * master_gain_, r = io[2 * i + 1] * master_gain_;
     // The gain this frame needs, and the least any frame in the look-ahead window needs.
     const float peak = std::max(std::fabs(l), std::fabs(r));
-    lim_need_[lim_need_pos_] = peak > kCeiling ? kCeiling / peak : 1.0f;
+    const float expired = lim_need_[lim_need_pos_];
+    const float added = peak > kCeiling ? kCeiling / peak : 1.0f;
+    lim_need_[lim_need_pos_] = added;
     lim_need_pos_ = (lim_need_pos_ + 1) % (L + 1);
-    float need = 1;
-    for (float g : lim_need_) need = std::min(need, g);
+    if (added <= lim_window_min_) lim_window_min_ = added;
+    else if (expired == lim_window_min_) lim_window_min_ = *std::min_element(std::begin(lim_need_), std::end(lim_need_));
+    const float need = lim_window_min_;
     // Down at once, back up over the release time; then averaged over the window, so the gain
     // has eased all the way down by the time the loudest frame leaves the delay line.
     lim_release_ = need < lim_release_ ? need : lim_release_ + (need - lim_release_) * release;

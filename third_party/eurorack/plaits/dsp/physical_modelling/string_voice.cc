@@ -44,6 +44,7 @@ void StringVoice::Init(BufferAllocator* allocator) {
   excitation_filter_.Init();
   string_.Init(allocator);
   remaining_noise_samples_ = 0;
+  unexcited_ = true;
 }
 
 void StringVoice::Reset() {
@@ -69,6 +70,7 @@ void StringVoice::Render(
   
   // Synthesize excitation signal.
   if (trigger || sustain) {
+    unexcited_ = false;
     const float range = 72.0f;
     const float f = 4.0f * f0;
     const float cutoff = min(
@@ -79,6 +81,7 @@ void StringVoice::Render(
     excitation_filter_.set_f_q<FREQUENCY_DIRTY>(cutoff, q);
   }
 
+  bool filter_excitation = true;
   if (sustain) {
     const float dust_f = 0.00005f + 0.99995f * density * density;
     for (size_t i = 0; i < size; ++i) {
@@ -97,9 +100,10 @@ void StringVoice::Render(
     }
   } else {
     fill(&temp[0], &temp[size], 0.0f);
+    filter_excitation = !excitation_filter_.at_rest();
   }
   
-  excitation_filter_.Process<FILTER_MODE_LOW_PASS>(temp, temp, size);
+  if (filter_excitation) excitation_filter_.Process<FILTER_MODE_LOW_PASS>(temp, temp, size);
   for (size_t i = 0; i < size; ++i) {
     aux[i] += temp[i];
   }
@@ -107,7 +111,7 @@ void StringVoice::Render(
   float non_linearity = structure < 0.24f
       ? (structure - 0.24f) * 4.166f
       : (structure > 0.26f ? (structure - 0.26f) * 1.35135f : 0.0f);
-  string_.Process(f0, non_linearity, brightness, damping, temp, out, size);
+  string_.Process(f0, non_linearity, brightness, damping, temp, out, size, unexcited_);
 }
 
 }  // namespace plaits

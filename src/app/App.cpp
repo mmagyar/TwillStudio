@@ -62,7 +62,11 @@ bool App::start() {
 
   engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices());
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
+#ifdef __vita__
+    engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time(), true);
+#else
     engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time());
+#endif
     p_.log("voices render on %d threads", engine_->workers() + 1);
   }
   engine_->set_output_boost_db(float(boost_db_));

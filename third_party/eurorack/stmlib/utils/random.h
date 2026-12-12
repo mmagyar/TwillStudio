@@ -42,8 +42,7 @@ class Random {
   }
 
   static inline uint32_t GetWord() {
-    rng_state_ = rng_state_ * 1664525L + 1013904223L;
-    return state();
+    return Advance(rng_state_);
   }
   
   static inline int16_t GetSample() {
@@ -51,10 +50,19 @@ class Random {
   }
 
   static inline float GetFloat() {
-    return static_cast<float>(GetWord()) / 4294967296.0f;
+    return GetFloat(rng_state_);
+  }
+
+  static inline float GetFloat(uint32_t& state) {
+    return static_cast<float>(Advance(state)) / 4294967296.0f;
   }
 
  private:
+  static inline uint32_t Advance(uint32_t& state) {
+    state = state * 1664525u + 1013904223u;
+    return state;
+  }
+
 #ifdef __vita__
   inline static thread_local uint32_t rng_state_ = 0x21;
 #else

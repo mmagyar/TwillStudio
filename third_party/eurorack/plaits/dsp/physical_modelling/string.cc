@@ -69,7 +69,11 @@ void String::Process(
     float damping,
     const float* in,
     float* out,
-    size_t size) {
+    size_t size, bool unexcited) {
+  if (unexcited && f0 == 0.0f) {
+    for (size_t i = 0; i < size; ++i) out[i] += 0.0f;
+    return;
+  }
   float amount = fabsf(non_linearity_amount);
   if (!prepared_ || last_f0_ != f0 || last_amount_ != amount ||
       last_brightness_ != brightness || last_damping_ != damping) {
@@ -77,10 +81,10 @@ void String::Process(
   }
   if (non_linearity_amount <= 0.0f) {
     ProcessInternal<STRING_NON_LINEARITY_CURVED_BRIDGE>(
-        in, out, size);
+        in, out, size, unexcited);
   } else {
     ProcessInternal<STRING_NON_LINEARITY_DISPERSION>(
-        in, out, size);
+        in, out, size, unexcited);
   }
 }
 
@@ -135,7 +139,7 @@ template<StringNonLinearity non_linearity>
 void String::ProcessInternal(
     const float* in,
     float* out,
-    size_t size) {
+    size_t size, bool unexcited) {
   ParameterInterpolator delay_modulation(&delay_, target_delay_, size);
   auto store = [&](float s) {
     s += *in;
@@ -185,15 +189,23 @@ void String::ProcessInternal(
     src_phase_ = 1.0f;
     if (non_linearity == STRING_NON_LINEARITY_DISPERSION &&
         noise_amount_ == 0.0f && delay_modulation.subsample(1.0f) == delay_) {
+      uint32_t random_state = Random::state();
       float noise_state = dispersion_noise_;
       for (size_t i = 0; i < size; ++i) {
-        float noise = Random::GetFloat() - 0.5f;
+        float noise = Random::GetFloat(random_state) - 0.5f;
         ONE_POLE(noise_state, noise, noise_filter_)
       }
+      Random::Seed(random_state);
       dispersion_noise_ = noise_state;
       const float delay = delay_;
       const float ap_delay = delay * stretch_point_;
       const float main_delay = delay - ap_delay * (0.408f - stretch_point_ * 0.308f) * stretch_correction_;
+      if (unexcited) {
+        string_.AdvanceZeros(size);
+        if (ap_delay >= 4.0f && main_delay >= 4.0f) stretch_.AdvanceZeros(size);
+        for (size_t i = 0; i < size; ++i) out[i] += 0.0f;
+        return;
+      }
       auto output = [&](float s) {
         store(s);
         *out++ += Crossfade(out_sample_[1], out_sample_[0], 1.0f);

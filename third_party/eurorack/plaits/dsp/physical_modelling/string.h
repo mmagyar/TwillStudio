@@ -61,7 +61,7 @@ class String {
       float damping,
       const float* in,
       float* out,
-      size_t size);
+      size_t size, bool unexcited = false);
 
  private:
   void Prepare(float f0, float amount, float brightness, float damping);
@@ -74,7 +74,7 @@ class String {
   void ProcessInternal(
       const float* in,
       float* out,
-      size_t size);
+      size_t size, bool unexcited);
   
   DelayLine<float, kDelayLineSize> string_;
   DelayLine<float, kDelayLineSize / 4> stretch_;

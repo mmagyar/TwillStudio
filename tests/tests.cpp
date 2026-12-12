@@ -1706,9 +1706,9 @@ void test_worker_threads_same_output() {
   for (size_t t = 0; t < n; ++t)
     if (song.tracks[t].name == "Chords" || song.tracks[t].name == "Pad") song.tracks.push_back(song.tracks[t]);
   song.loop = true;
-  auto render = [&](int threads, int block) {
+  auto render = [&](int threads, int block, bool batch = false) {
     twill::Engine e(32);
-    e.start_workers(threads);
+    e.start_workers(threads, nullptr, nullptr, batch);
     e.submit(twill::build_snapshot(song, 8, 1));
     e.play();
     std::vector<float> out(size_t(48000 * 6) * 2);
@@ -1729,6 +1729,8 @@ void test_worker_threads_same_output() {
       for (size_t i = 0; i < got.size(); ++i) diff += got[i] != alone[i];
       CHECK_MSG(diff == 0, "%d threads, %d-frame blocks: %zu samples differ", threads, block, diff);
     }
+  CHECK(render(2, 1024, true) == alone);
+  CHECK(render(2, 701, true) == alone);
   const std::vector<float> again = render(0, 256);
   size_t diff = 0;
   for (size_t i = 0; i < again.size(); ++i) diff += again[i] != alone[i];

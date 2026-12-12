@@ -148,6 +148,16 @@ class Sdl2Platform : public Platform {
   int rotate_ = 0;  // degrees the picture is turned on its way to a portrait panel (90 or 270)
   float ui_scale_ = 1;
 
+#ifdef __vita__
+  static constexpr unsigned kRenderSlots = 2;
+  static int render_ahead(void* platform);
+  SDL_Thread* render_thread_ = nullptr;
+  SDL_sem* render_space_ = nullptr;
+  SDL_sem* render_ready_ = nullptr;
+  std::atomic<bool> render_stop_{false};
+  std::unique_ptr<float[]> render_pcm_;
+  unsigned render_read_ = 0, render_empty_ = 0, render_calls_ = 0;
+#endif
   SDL_AudioDeviceID audio_dev_ = 0;
   OutputCompressor compressor_;  // handhelds: the chip's own, off while audio is open
   AudioInfo audio_info_;

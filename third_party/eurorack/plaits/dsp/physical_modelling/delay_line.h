@@ -51,6 +51,10 @@ class DelayLine {
     write_ptr_ = 0;
   }
   
+  inline void AdvanceZeros(size_t count) {
+    write_ptr_ = (write_ptr_ + max_delay - count % max_delay) % max_delay;
+  }
+
   inline void Write(const T sample) {
     line_[write_ptr_] = sample;
     write_ptr_ = (write_ptr_ - 1 + max_delay) % max_delay;

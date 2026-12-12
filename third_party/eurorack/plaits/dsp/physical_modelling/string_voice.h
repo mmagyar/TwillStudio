@@ -60,6 +60,7 @@ class StringVoice {
   stmlib::Svf excitation_filter_;
   String string_;
   size_t remaining_noise_samples_;
+  bool unexcited_;
   
   DISALLOW_COPY_AND_ASSIGN(StringVoice);
 };

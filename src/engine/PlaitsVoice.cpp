@@ -133,6 +133,15 @@ void PlaitsVoice::render_block(const MacroParams& p) {
 }
 
 void PlaitsVoice::render(const MacroParams& p, float* out, float* aux, int frames) {
+  if (frames == kBlockSize && block_pos_ == kBlockSize && out && aux) {
+    render_block(p);
+    for (int i = 0; i < kBlockSize; ++i) {
+      out[i] = block_out_[i];
+      aux[i] = block_aux_[i];
+    }
+    block_pos_ = kBlockSize;
+    return;
+  }
   for (int i = 0; i < frames; ++i) {
     if (block_pos_ == kBlockSize) render_block(p);
     if (out) out[i] = block_out_[block_pos_];

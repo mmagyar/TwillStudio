@@ -50,6 +50,7 @@ class Effects {
   float lim_audio_[2 * kLimiterDelay] = {};  // stereo delay line
   float lim_need_[kLimiterDelay + 1] = {};   // the gain each recent input frame needs
   float lim_hold_[kLimiterDelay] = {};       // the held-and-released gain, for the averaging
+  float lim_window_min_ = 1;
   float lim_hold_sum_ = kLimiterDelay;
   float lim_release_ = 1;                  // the gain before averaging
   int lim_pos_ = 0, lim_need_pos_ = 0;
