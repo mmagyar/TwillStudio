@@ -1742,9 +1742,16 @@ void Engine::render_block(float* out, int frames) {
           if (lane_values_[ti][li].id >= 300) mix_.set(lane_values_[ti][li].id, lane_values_[ti][li].value);
     }
 
-    std::fill_n(bus_chorus, 2 * kSubBlock, 0.0f);
-    std::fill_n(bus_delay, 2 * kSubBlock, 0.0f);
-    std::fill_n(bus_reverb, 2 * kSubBlock, 0.0f);
+    bool cleared = false;
+    auto clear_buses = [&] {
+      std::fill_n(bus_chorus, 2 * kSubBlock, 0.0f);
+      std::fill_n(bus_delay, 2 * kSubBlock, 0.0f);
+      std::fill_n(bus_reverb, 2 * kSubBlock, 0.0f);
+      cleared = true;
+    };
+#if TWILL_PLUGINS
+    clear_buses();
+#endif
     if (!batch_at) {
       prepare_voices(grid_start);
       batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
@@ -1756,6 +1763,7 @@ void Engine::render_block(float* out, int frames) {
     for (int k = 0; k < n_jobs_; ++k) {
       const VoiceOut& vo = job_out_[k * batch_size_ + batch_at];
       if (vo.tl < 0) continue;
+      if (vo.sends && !cleared) clear_buses();
 #ifdef TWILL_VITA_NEON
       mixer.add(vo, n, bus_chorus, bus_delay, bus_reverb);
 #else
@@ -1814,7 +1822,9 @@ void Engine::render_block(float* out, int frames) {
 
     // Effects returns. They run every block (their tails keep ringing after a send goes to zero);
     // with nothing sent their output is exactly zero.
-    effects_->process(mix_, float(tempo()), bus_chorus, bus_delay, bus_reverb, out + 2 * pos, n, snap_->bar_beats);
+    static constexpr float silence[2 * kSubBlock]{};
+    effects_->process(mix_, float(tempo()), cleared ? bus_chorus : silence, cleared ? bus_delay : silence,
+                      cleared ? bus_reverb : silence, out + 2 * pos, n, snap_->bar_beats);
 
     // The sample browser's preview, straight to the output.
     if (preview_) {
@@ -1832,7 +1842,13 @@ void Engine::render_block(float* out, int frames) {
       effects_->master_compressor(mix_, block, n);
       effects_->master_out(mix_, block, n, output_boost_.load(std::memory_order_relaxed));
     }
-    for (int i = 0; i < 2 * n; ++i) master_peak = std::max(master_peak, std::fabs(block[i]));
+    int meter_at = 0;
+#ifdef TWILL_VITA_NEON
+    auto peak = vdupq_n_f32(master_peak);
+    for (; meter_at + 4 <= 2 * n; meter_at += 4) peak = vmaxq_f32(peak, vabsq_f32(vld1q_f32(block + meter_at)));
+    master_peak = neon::maximum(peak);
+#endif
+    for (; meter_at < 2 * n; ++meter_at) master_peak = std::max(master_peak, std::fabs(block[meter_at]));
     clock_ += uint64_t(n);
     pos += n;
     if (++batch_at == batch_size_) batch_at = 0;

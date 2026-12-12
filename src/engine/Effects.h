@@ -71,6 +71,7 @@ class Effects {
   float delay_time_ = 0;           // smoothed, in samples
   int delay_quiet_ = 0;            // frames since it last wrote anything above -140 dB
   bool delay_asleep_ = false;
+  bool delay_pristine_ = true;
   int reverb_quiet_ = 0;           // frames since it last had input or played above -120 dB
   // The reverb, clean and Lo-fi (MixSettings::reverb_lofi), each built in zeroed memory: it reads
   // some of its state before setting it. Switching clears the one switched to.

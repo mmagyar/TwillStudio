@@ -326,12 +326,16 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
     if (delay_time_ <= 0) delay_time_ = target;
     const float fb = m.delay_feedback * 0.9f;
     const bool in_silent = silent(delay_in, n);
-    if (in_silent && delay_quiet_ > kDelayFrames) {
+    if (!in_silent) delay_pristine_ = false;
+    if (delay_pristine_ && delay_time_ == target && delay_quiet_ <= kDelayFrames) {
+      delay_pos_ = (delay_pos_ + n) % kDelayFrames;
+      delay_quiet_ += n;
+    } else if (in_silent && delay_quiet_ > kDelayFrames) {
       if (!delay_asleep_) {  // what's left in the ring is below -140 dB (not cleared: 4.6 MB is a while
         delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;  // on the audio thread, and it can't be heard)
         delay_asleep_ = true;
       }
-      delay_time_ += (target - delay_time_) * (1 - std::pow(1 - 0.0005f, float(n)));  // the glide, all at once
+      if (target != delay_time_) delay_time_ += (target - delay_time_) * (1 - std::pow(1 - 0.0005f, float(n)));
       delay_pos_ = (delay_pos_ + n) % kDelayFrames;
     } else {
       delay_asleep_ = false;
