@@ -141,6 +141,16 @@ On Linux, five alternating single-threaded runs with tiny values flushed to zero
 
 Local logs are in `.tmp/vita3k/{pluck-steady.XJcnGD,pluck-repeat.RDpFFV,pluck-stock.3zMi7N,pluck-total.nYH35a}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt` and `.tmp/vita/pluck-e4/{cpu,check}.log`. A separate delay-line read experiment timed out after four complete passes with mixed results. It remains outside the production engine.
 
+### Safe playback endurance and remaining gaps
+
+The `66ade94` release VPK passed a one-minute Vita3K playback check but missed the ten-minute continuity target. Its SHA-256 is `a5442eef3361c0b27c85deae39ede10bdc188f32b3d12d5ac5d8e18a06a77488`. Both captures used the default song at 48 kHz with Safe selected. The one-minute run had one late render, zero empty outputs in 2,976 callbacks and no interior quiet intervals of at least 1 ms. The first 57.6 seconds of stereo output matched the `e4f0aec` recording byte for byte after aligning the first signal above the quiet threshold. The native reference aligned more closely with two stopped callbacks before Play than with immediate playback. The engine schedules notes on a 12-frame grid, and a 1,024-frame callback advances its starting offset by four frames.
+
+The longer run captured 599.908 seconds between first and last signal. It had 1,258 late renders, 45 empty outputs in 28,220 callbacks and 75 quiet intervals totaling 1.152 seconds. The longest lasted 42.67 ms. The 45 empty blocks account for 960 ms of silence at the device callback. The capture also contained intervals shorter than a device block. The source of the remaining discrepancy is unresolved. The emulator ran on a shared host.
+
+Run `bun .tmp/vita/quiet.ts .tmp/vita3k/audit-{pluck-before,66ade94,66ade94-long}.f32` on the saved recordings. The long-run device log is `.tmp/vita3k/live-audit-66ade94-long.OohJNH/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt`.
+
+The Chords and Pad trials remain outside `66ade94`. Reusing steady wavetable controls saved 3.0% and 1.5% elapsed time in two sets of five passes, but late counts rose from 8 to 9 and from 41 to 46. Two identical engines differed by 1.4% in aggregate. A precomputed wavetable used another 128 KiB for 3.5% lower elapsed time in one set. Skipping unchanged Pad oscillator updates increased elapsed time by 0.1%. Local comparisons are in `.tmp/vita/chord66/{plane-test,plane-repeat,null-test,lookup-test}.log` and `.tmp/vita/pad66/prefix-test.log`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
