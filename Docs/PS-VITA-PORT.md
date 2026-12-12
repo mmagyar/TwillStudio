@@ -212,6 +212,22 @@ The direct path prepares stable parameters once per span and passes random state
 
 A second five-pair experiment scheduled expensive voices first. Total elapsed time changed by less than 0.2% and empty callbacks rose from 12 to 23. The direct path keeps the original job order. Local evidence is in `.tmp/vita/up/physical-a.log` and `.tmp/vita/up/physical-order.log`.
 
+#### Four-wave interpolation trial in Vita3K
+
+The experimental Chords path evaluated four cubic interpolations together with ARM NEON vector instructions. A shared table of factory coefficients cost 784 KiB. It stays out of the default build because the second elapsed-time result was close to the roughly 2% variation previously seen between identical engines.
+
+Vita3K reported 444 MHz. These are emulator timings under varying host load. Each offline group alternated the execution order within every block and across five passes. Each pass rendered 900 blocks per path. The table shows summed elapsed times, medians of each run's block percentiles, overall maxima and total late blocks. All 13,500 block comparisons and both sets of 24 oscillator checks matched byte for byte.
+
+| Control → trial | Seconds | P50 ms | P95 ms | P99 ms | Maximum ms | Late |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original → direct plus NEON | 183.346 → 49.140 | 35.16 → 9.58 | 87.13 → 21.25 | 120.06 → 31.83 | 215.29 → 129.78 | 3,508 → 242 |
+| Direct → direct plus NEON | 59.415 → 57.588 | 11.81 → 11.58 | 26.93 → 25.81 | 38.07 → 37.78 | 73.61 → 75.73 | 489 → 437 |
+| Direct → direct plus NEON, repeat | 52.042 → 50.965 | 10.43 → 10.01 | 24.18 → 23.62 | 34.67 → 34.72 | 151.35 → 108.45 | 354 → 332 |
+
+The combined trial was 3.73× faster than the original in that comparison. NEON alone reduced elapsed time by 3.1% and 2.1%. The first diagnostic stalled after the seventh subsequent CPU run. The watchdog ended it before the master checks. A separate repeat completed all five master comparisons exactly. Its five alternating single-thread pairs consumed about 48.89 versus 47.73 seconds of host CPU time across the emulator threads present at both sample boundaries. The guest thread counters in Vita3K returned zeros.
+
+Five live pairs produced 24 versus 8 empty callbacks. The first pair alone accounted for 23 versus 7. Both paths had one empty callback across the remaining four runs. This does not establish a sustained improvement. Local evidence is in `.tmp/vita/up/vector-pairs.log`, `.tmp/vita3k/vector-off1.1vhSDN` and `.tmp/vita3k/vector-off3.kdzIpW`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
