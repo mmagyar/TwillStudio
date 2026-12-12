@@ -188,25 +188,17 @@ void WavetableEngine::Render(
         z1 = 7 - z1;
       }
       
-      float x0y0z0 = ReadWave(x0, y0, z0, p_integral, p_fractional);
-      float x1y0z0 = ReadWave(x1, y0, z0, p_integral, p_fractional);
-      float xy0z0 = x0y0z0 + (x1y0z0 - x0y0z0) * x_fractional;
-
-      float x0y1z0 = ReadWave(x0, y1, z0, p_integral, p_fractional);
-      float x1y1z0 = ReadWave(x1, y1, z0, p_integral, p_fractional);
-      float xy1z0 = x0y1z0 + (x1y1z0 - x0y1z0) * x_fractional;
-
-      float xyz0 = xy0z0 + (xy1z0 - xy0z0) * y_fractional;
-
-      float x0y0z1 = ReadWave(x0, y0, z1, p_integral, p_fractional);
-      float x1y0z1 = ReadWave(x1, y0, z1, p_integral, p_fractional);
-      float xy0z1 = x0y0z1 + (x1y0z1 - x0y0z1) * x_fractional;
-
-      float x0y1z1 = ReadWave(x0, y1, z1, p_integral, p_fractional);
-      float x1y1z1 = ReadWave(x1, y1, z1, p_integral, p_fractional);
-      float xy1z1 = x0y1z1 + (x1y1z1 - x0y1z1) * x_fractional;
-      
-      float xyz1 = xy0z1 + (xy1z1 - xy0z1) * y_fractional;
+      const auto read_plane = [&](int bank) {
+        float a = ReadWave(x0, y0, bank, p_integral, p_fractional);
+        float b = ReadWave(x1, y0, bank, p_integral, p_fractional);
+        float c = ReadWave(x0, y1, bank, p_integral, p_fractional);
+        float d = ReadWave(x1, y1, bank, p_integral, p_fractional);
+        float row0 = a + (b - a) * x_fractional;
+        float row1 = c + (d - c) * x_fractional;
+        return row0 + (row1 - row0) * y_fractional;
+      };
+      float xyz0 = read_plane(z0);
+      float xyz1 = z0 == z1 ? xyz0 : read_plane(z1);
 
       float mix = xyz0 + (xyz1 - xyz0) * z_fractional;
       mix = diff_out_.Process(cutoff, mix) * gain;

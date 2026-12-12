@@ -168,6 +168,11 @@ add_executable(twill
   src/platform/sdl2/AlsaCapture.cpp
 )
 if(VITA)
+  foreach(target eurorack twill_core)
+    target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-fno-math-errno;-flto=auto>")
+  endforeach()
+  target_link_options(twill PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-flto=auto>" "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
+  set_property(TARGET twill APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
   target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp
                                src/platform/vita/Storage.cpp)
   include("${VITASDK}/share/vita.cmake" REQUIRED)

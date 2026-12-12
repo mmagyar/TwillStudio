@@ -59,6 +59,7 @@ void String::Reset() {
   curved_bridge_ = 0.0f;
   out_sample_[0] = out_sample_[1] = 0.0f;
   src_phase_ = 0.0f;
+  prepared_ = false;
 }
 
 void String::Process(
@@ -69,43 +70,37 @@ void String::Process(
     const float* in,
     float* out,
     size_t size) {
+  float amount = fabsf(non_linearity_amount);
+  if (!prepared_ || last_f0_ != f0 || last_amount_ != amount ||
+      last_brightness_ != brightness || last_damping_ != damping) {
+    Prepare(f0, amount, brightness, damping);
+  }
   if (non_linearity_amount <= 0.0f) {
     ProcessInternal<STRING_NON_LINEARITY_CURVED_BRIDGE>(
-        f0, -non_linearity_amount, brightness, damping, in, out, size);
+        in, out, size);
   } else {
     ProcessInternal<STRING_NON_LINEARITY_DISPERSION>(
-        f0, non_linearity_amount, brightness, damping, in, out, size);
+        in, out, size);
   }
 }
 
-template<StringNonLinearity non_linearity>
-void String::ProcessInternal(
-    float f0,
-    float non_linearity_amount,
-    float brightness,
-    float damping,
-    const float* in,
-    float* out,
-    size_t size) {
+void String::Prepare(float f0, float non_linearity_amount, float brightness, float damping) {
+  prepared_ = true;
+  last_f0_ = f0;
+  last_amount_ = non_linearity_amount;
+  last_brightness_ = brightness;
+  last_damping_ = damping;
   float delay = 1.0f / f0;
   CONSTRAIN(delay, 4.0f, kDelayLineSize - 4.0f);
-  
-  // If there is not enough delay time in the delay line, we play at the
-  // lowest possible note and we upsample on the fly with a shitty linear
-  // interpolator. We don't care because it's a corner case (f0 < 11.7Hz)
-  float src_ratio = delay * f0;
-  if (src_ratio >= 0.9999f) {
-    // When we are above 11.7 Hz, we make sure that the linear interpolator
-    // does not get in the way.
-    src_phase_ = 1.0f;
-    src_ratio = 1.0f;
-  }
+
+  src_ratio_ = delay * f0;
+  if (src_ratio_ >= 0.9999f) src_ratio_ = 1.0f;
 
   float damping_cutoff = min(
       12.0f + damping * damping * 60.0f + brightness * 24.0f,
       84.0f);
   float damping_f = min(f0 * SemitonesToRatio(damping_cutoff), 0.499f);
-  
+
   // Crossfade to infinite decay.
   if (damping >= 0.95f) {
     float to_infinite = 20.0f * (damping - 0.95f);
@@ -113,77 +108,119 @@ void String::ProcessInternal(
     damping_f += to_infinite * (0.4999f - damping_f);
     damping_cutoff += to_infinite * (128.0f - damping_cutoff);
   }
-  
+
   iir_damping_filter_.set_f_q<FREQUENCY_FAST>(damping_f, 0.5f);
-  
+
   float damping_compensation = Interpolate(lut_svf_shift, damping_cutoff, 1.0f);
-  
-  // Linearly interpolate delay time.
-  ParameterInterpolator delay_modulation(
-      &delay_, delay * damping_compensation, size);
-  
-  float stretch_point = non_linearity_amount * (2.0f - non_linearity_amount) * 0.225f;
-  float stretch_correction = (160.0f / kSampleRate) * delay;
-  CONSTRAIN(stretch_correction, 1.0f, 2.1f);
-  
+
+  target_delay_ = delay * damping_compensation;
+
+  stretch_point_ = non_linearity_amount * (2.0f - non_linearity_amount) * 0.225f;
+  stretch_correction_ = (160.0f / kSampleRate) * delay;
+  CONSTRAIN(stretch_correction_, 1.0f, 2.1f);
+
   float noise_amount_sqrt = non_linearity_amount > 0.75f
       ? 4.0f * (non_linearity_amount - 0.75f)
       : 0.0f;
-  float noise_amount = noise_amount_sqrt * noise_amount_sqrt * 0.1f;
-  float noise_filter = 0.06f + 0.94f * brightness * brightness;
-  
+  noise_amount_ = noise_amount_sqrt * noise_amount_sqrt * 0.1f;
+  noise_filter_ = 0.06f + 0.94f * brightness * brightness;
+
   float bridge_curving_sqrt = non_linearity_amount;
-  float bridge_curving = bridge_curving_sqrt * bridge_curving_sqrt * 0.01f;
-  
-  float ap_gain = -0.618f * non_linearity_amount / (0.15f + fabsf(non_linearity_amount));
-  
-  while (size--) {
-    src_phase_ += src_ratio;
-    if (src_phase_ > 1.0f) {
-      src_phase_ -= 1.0f;
-      
-      float delay = delay_modulation.Next();
-      float s = 0.0f;
-      
-      if (non_linearity == STRING_NON_LINEARITY_DISPERSION) {
-        float noise = Random::GetFloat() - 0.5f;
-        ONE_POLE(dispersion_noise_, noise, noise_filter)
-        delay *= 1.0f + dispersion_noise_ * noise_amount;
-      } else {
-        delay *= 1.0f - curved_bridge_ * bridge_curving;
-      }
-      
-      if (non_linearity == STRING_NON_LINEARITY_DISPERSION) {
-        float ap_delay = delay * stretch_point;
-        float main_delay = delay - ap_delay * (0.408f - stretch_point * 0.308f) * stretch_correction;
-        if (ap_delay >= 4.0f && main_delay >= 4.0f) {
-          s = string_.Read(main_delay);
-          s = stretch_.Allpass(s, ap_delay, ap_gain);
-        } else {
-          s = string_.ReadHermite(delay);
-        }
+  bridge_curving_ = bridge_curving_sqrt * bridge_curving_sqrt * 0.01f;
+
+  ap_gain_ = -0.618f * non_linearity_amount / (0.15f + fabsf(non_linearity_amount));
+}
+
+template<StringNonLinearity non_linearity>
+void String::ProcessInternal(
+    const float* in,
+    float* out,
+    size_t size) {
+  ParameterInterpolator delay_modulation(&delay_, target_delay_, size);
+  auto store = [&](float s) {
+    s += *in;
+    CONSTRAIN(s, -20.0f, +20.0f);
+
+    dc_blocker_.Process(&s, 1);
+    s = iir_damping_filter_.Process<FILTER_MODE_LOW_PASS>(s);
+    string_.Write(s);
+
+    out_sample_[1] = out_sample_[0];
+    out_sample_[0] = s;
+  };
+  auto advance = [&]() {
+    float delay = delay_modulation.Next();
+    float s = 0.0f;
+
+    if (non_linearity == STRING_NON_LINEARITY_DISPERSION) {
+      float noise = Random::GetFloat() - 0.5f;
+      ONE_POLE(dispersion_noise_, noise, noise_filter_)
+      delay *= 1.0f + dispersion_noise_ * noise_amount_;
+    } else {
+      delay *= 1.0f - curved_bridge_ * bridge_curving_;
+    }
+
+    if (non_linearity == STRING_NON_LINEARITY_DISPERSION) {
+      float ap_delay = delay * stretch_point_;
+      float main_delay = delay - ap_delay * (0.408f - stretch_point_ * 0.308f) * stretch_correction_;
+      if (ap_delay >= 4.0f && main_delay >= 4.0f) {
+        s = string_.Read(main_delay);
+        s = stretch_.Allpass(s, ap_delay, ap_gain_);
       } else {
         s = string_.ReadHermite(delay);
       }
-      
-      if (non_linearity == STRING_NON_LINEARITY_CURVED_BRIDGE) {
-        float value = fabsf(s) - 0.025f;
-        float sign = s > 0.0f ? 1.0f : -1.5f;
-        curved_bridge_ = (fabsf(value) + value) * sign;
-      }
-    
-      s += *in;
-      CONSTRAIN(s, -20.0f, +20.0f);
-      
-      dc_blocker_.Process(&s, 1);
-      s = iir_damping_filter_.Process<FILTER_MODE_LOW_PASS>(s);
-      string_.Write(s);
-
-      out_sample_[1] = out_sample_[0];
-      out_sample_[0] = s;
+    } else {
+      s = string_.ReadHermite(delay);
     }
-    *out++ += Crossfade(out_sample_[1], out_sample_[0], src_phase_);
-    in++;
+
+    if (non_linearity == STRING_NON_LINEARITY_CURVED_BRIDGE) {
+      float value = fabsf(s) - 0.025f;
+      float sign = s > 0.0f ? 1.0f : -1.5f;
+      curved_bridge_ = (fabsf(value) + value) * sign;
+    }
+
+    store(s);
+  };
+  if (src_ratio_ == 1.0f) {
+    src_phase_ = 1.0f;
+    if (non_linearity == STRING_NON_LINEARITY_DISPERSION &&
+        noise_amount_ == 0.0f && delay_modulation.subsample(1.0f) == delay_) {
+      float noise_state = dispersion_noise_;
+      for (size_t i = 0; i < size; ++i) {
+        float noise = Random::GetFloat() - 0.5f;
+        ONE_POLE(noise_state, noise, noise_filter_)
+      }
+      dispersion_noise_ = noise_state;
+      const float delay = delay_;
+      const float ap_delay = delay * stretch_point_;
+      const float main_delay = delay - ap_delay * (0.408f - stretch_point_ * 0.308f) * stretch_correction_;
+      auto output = [&](float s) {
+        store(s);
+        *out++ += Crossfade(out_sample_[1], out_sample_[0], 1.0f);
+        ++in;
+      };
+      if (ap_delay >= 4.0f && main_delay >= 4.0f) {
+        while (size--) output(stretch_.Allpass(string_.Read(main_delay), ap_delay, ap_gain_));
+      } else {
+        while (size--) output(string_.ReadHermite(delay));
+      }
+      return;
+    }
+    while (size--) {
+      advance();
+      *out++ += Crossfade(out_sample_[1], out_sample_[0], 1.0f);
+      ++in;
+    }
+  } else {
+    while (size--) {
+      src_phase_ += src_ratio_;
+      if (src_phase_ > 1.0f) {
+        src_phase_ -= 1.0f;
+        advance();
+      }
+      *out++ += Crossfade(out_sample_[1], out_sample_[0], src_phase_);
+      ++in;
+    }
   }
 }
 

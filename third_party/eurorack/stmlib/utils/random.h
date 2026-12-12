@@ -55,7 +55,11 @@ class Random {
   }
 
  private:
-  static thread_local uint32_t rng_state_;  // Twill Studio: one per thread (was one for all)
+#ifdef __vita__
+  inline static thread_local uint32_t rng_state_ = 0x21;
+#else
+  static thread_local uint32_t rng_state_;
+#endif
 
   DISALLOW_COPY_AND_ASSIGN(Random);
 };
