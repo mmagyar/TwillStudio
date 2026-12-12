@@ -109,6 +109,13 @@ class StringSynthOscillator {
         }
       }
     }
+    float32x4_t half, quarter, eighth;
+    auto update_offsets = [&] {
+      half = vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(4)));
+      quarter = vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(6)));
+      eighth = vcvtq_f32_s32(segment);
+    };
+    update_offsets();
     for (size_t j = 0; j < size; ++j) {
       auto current = next;
       next = vdupq_n_f32(0);
@@ -135,16 +142,16 @@ class StringSynthOscillator {
           }
         }
         segment = upcoming;
+        update_offsets();
       }
-      auto saw = [&](int mask, float centre, float32x4_t gain) {
-        auto offset = vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(mask)));
+      auto saw = [&](float32x4_t offset, float centre, float32x4_t gain) {
         return vmulq_f32(vsubq_f32(vsubq_f32(phase, offset), vdupq_n_f32(centre)), gain);
       };
-      next = vmlaq_n_f32(next, saw(0, 4.0f, value[1]), 0.125f);
-      next = vmlaq_n_f32(next, saw(4, 2.0f, value[2]), 0.25f);
-      next = vmlaq_n_f32(next, saw(6, 1.0f, value[3]), 0.5f);
-      next = vaddq_f32(next, saw(7, 0.5f, value[4]));
-      auto pair = vmla_n_f32(float32x2_t{out[j], aux[j]}, vget_low_f32(current), 2.0f);
+      next = vmlaq_n_f32(next, vmulq_f32(vsubq_f32(phase, vdupq_n_f32(4.0f)), value[1]), 0.125f);
+      next = vmlaq_n_f32(next, saw(half, 2.0f, value[2]), 0.25f);
+      next = vmlaq_n_f32(next, saw(quarter, 1.0f, value[3]), 0.5f);
+      next = vaddq_f32(next, saw(eighth, 0.5f, value[4]));
+      auto pair = vmla_n_f32(vdup_n_f32(0), vget_low_f32(current), 2.0f);
       pair = vmla_n_f32(pair, vget_high_f32(current), 2.0f);
       out[j] = pair[0];
       aux[j] = pair[1];

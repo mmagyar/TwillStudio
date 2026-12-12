@@ -102,8 +102,6 @@ void StringMachineEngine::Render(
   harmonics[kChordNumHarmonics * 2] = 0.0f;
 
   // Render string/organ sound.
-  fill(&out[0], &out[size], 0.0f);
-  fill(&aux[0], &aux[size], 0.0f);
   const float f0 = NoteToFrequency(parameters.note) * 0.998f;
 #ifdef TWILL_VITA_NEON
   static_assert(kChordNumNotes == 4);
@@ -111,16 +109,20 @@ void StringMachineEngine::Render(
   for (int i = 0; i < 4; ++i) tones[i] = f0 * chords_.ratio(i);
   if (!StringSynthOscillator::RenderFour(divide_down_voice_, tones, harmonics, out, aux, size, registration_))
 #endif
-  for (int note = 0; note < kChordNumNotes; ++note) {
-    const float note_f0 = f0 * chords_.ratio(note);
-    float divide_down_gain = 4.0f - note_f0 * 32.0f;
-    CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
-    divide_down_voice_[note].Render(
-        note_f0,
-        harmonics,
-        0.25f * divide_down_gain,
-        note & 1 ? aux : out,
-        size);
+  {
+    fill(out, out + size, 0.0f);
+    fill(aux, aux + size, 0.0f);
+    for (int note = 0; note < kChordNumNotes; ++note) {
+      const float note_f0 = f0 * chords_.ratio(note);
+      float divide_down_gain = 4.0f - note_f0 * 32.0f;
+      CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
+      divide_down_voice_[note].Render(
+          note_f0,
+          harmonics,
+          0.25f * divide_down_gain,
+          note & 1 ? aux : out,
+          size);
+    }
   }
   
   // Pass through VCF.
@@ -130,13 +132,7 @@ void StringMachineEngine::Render(
 
   // Mixdown.
 #ifdef TWILL_VITA_NEON
-  NaiveSvf::LowPassPair(svf_, out, aux, size);
-  for (size_t i = 0; i < size; ++i) {
-    float32x2_t signal = {out[i], aux[i]};
-    auto mix = vmla_n_f32(vmul_n_f32(signal, 0.66f), vrev64_f32(signal), 0.33f);
-    out[i] = mix[0];
-    aux[i] = mix[1];
-  }
+  NaiveSvf::LowPassPair(svf_, out, aux, size, 0.66f, 0.33f);
 #else
   for (size_t i = 0; i < size; ++i) {
     const float l = svf_[0].Process<FILTER_MODE_LOW_PASS>(out[i]);

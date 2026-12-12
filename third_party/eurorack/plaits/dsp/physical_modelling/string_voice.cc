@@ -107,7 +107,8 @@ void StringVoice::Render(
       *start++ = 0.0f;
     }
   } else {
-    excitation_filter_.LowPassSilence(temp, size);
+    if (unexcited_) std::fill(temp, temp + size, 0.0f);
+    else excitation_filter_.LowPassSilence(temp, size);
     filter_excitation = false;
   }
   
