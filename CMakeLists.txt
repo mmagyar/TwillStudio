@@ -168,6 +168,7 @@ add_executable(twill
   src/platform/sdl2/AlsaCapture.cpp
 )
 if(VITA)
+  target_compile_definitions(eurorack PUBLIC TWILL_VITA_NEON)
   foreach(target eurorack twill_core)
     target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-fno-math-errno;-flto=auto>")
   endforeach()

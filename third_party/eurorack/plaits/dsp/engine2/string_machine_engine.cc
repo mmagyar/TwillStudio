@@ -102,6 +102,12 @@ void StringMachineEngine::Render(
   fill(&out[0], &out[size], 0.0f);
   fill(&aux[0], &aux[size], 0.0f);
   const float f0 = NoteToFrequency(parameters.note) * 0.998f;
+#ifdef TWILL_VITA_NEON
+  static_assert(kChordNumNotes == 4);
+  float tones[4];
+  for (int i = 0; i < 4; ++i) tones[i] = f0 * chords_.ratio(i);
+  if (!StringSynthOscillator::RenderFour(divide_down_voice_, tones, harmonics, out, aux, size))
+#endif
   for (int note = 0; note < kChordNumNotes; ++note) {
     const float note_f0 = f0 * chords_.ratio(note);
     float divide_down_gain = 4.0f - note_f0 * 32.0f;
@@ -120,12 +126,22 @@ void StringMachineEngine::Render(
   svf_[1].set_f_q<FREQUENCY_DIRTY>(cutoff * 1.5f, 1.0f);
 
   // Mixdown.
+#ifdef TWILL_VITA_NEON
+  NaiveSvf::LowPassPair(svf_, out, aux, size);
+  for (size_t i = 0; i < size; ++i) {
+    float32x2_t signal = {out[i], aux[i]};
+    auto mix = vmla_n_f32(vmul_n_f32(signal, 0.66f), vrev64_f32(signal), 0.33f);
+    out[i] = mix[0];
+    aux[i] = mix[1];
+  }
+#else
   for (size_t i = 0; i < size; ++i) {
     const float l = svf_[0].Process<FILTER_MODE_LOW_PASS>(out[i]);
     const float r = svf_[1].Process<FILTER_MODE_LOW_PASS>(aux[i]);
     out[i] = 0.66f * l + 0.33f * r;
     aux[i] = 0.66f * r + 0.33f * l;
   }
+#endif
 
   // Ensemble FX.
   const float amount = fabsf(parameters.timbre - 0.5f) * 2.0f;

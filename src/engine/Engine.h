@@ -215,9 +215,24 @@ class Engine {
   bool batchable_ = false;
   bool* note_probe_ = nullptr;
   int span_length(int frames, bool playing, double tps);
+  static constexpr int kCutReserve = 2;
   void prepare_voices(bool grid_start);
   void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
-  void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step);
+#ifdef TWILL_VITA_NEON
+  static constexpr int kGroupSlots = 64 + kCutReserve;
+  struct Group {
+    int first[4];
+    int count;
+  };
+  Group groups_[kGroupSlots];
+  int grouped_ = 0;
+  void pack_groups();
+  int task_count() const { return grouped_ ? grouped_ : n_jobs_; }
+#else
+  int task_count() const { return n_jobs_; }
+#endif
+  void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
+  void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
   std::vector<int> jobs_;
   std::vector<VoiceOut> job_out_;
@@ -261,7 +276,6 @@ class Engine {
   // kCutReserve voices beyond the pool are kept for these fades, so there is one even when every
   // voice is in use.
   static constexpr int kCutSamples = 240;  // 5 ms
-  static constexpr int kCutReserve = 2;
   void cut(Voice& v);
   int max_voices_ = 1;
   int max_synth_voices_ = 0;

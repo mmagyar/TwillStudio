@@ -91,7 +91,7 @@ void Voice::Render(
     const Patch& patch,
     const Modulations& modulations,
     Frame* frames,
-    size_t size, uint32_t* direct) {
+    size_t size, uint32_t* direct, WaveInput* pending) {
   // Trigger, LPG, internal envelope.
       
   // Delay trigger by 1ms to deal with sequencers or MIDI interfaces whose
@@ -226,7 +226,7 @@ void Voice::Render(
       1.0f);
 
   bool already_enveloped = pp_s.already_enveloped;
-  e->Render(p, out_buffer_, aux_buffer_, size, &already_enveloped);
+  if (!pending) e->Render(p, out_buffer_, aux_buffer_, size, &already_enveloped);
   
   bool lpg_bypass = already_enveloped || \
       (!modulations.level_patched && !modulations.trigger_patched);
@@ -241,6 +241,10 @@ void Voice::Render(
       lpg_envelope_.ProcessLP(compressed_level, short_decay, decay_tail, hf);
     } else {
       const float attack = NoteToFrequency(p.note) * float(kBlockSize) * 2.0f;
+      if (pending) {
+        *pending = {p, attack, short_decay, decay_tail, hf};
+        return;
+      }
       lpg_envelope_.ProcessPing(attack, short_decay, decay_tail, hf);
     }
   } else {

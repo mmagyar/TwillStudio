@@ -5,6 +5,10 @@
 #include <new>
 
 #include "plaits/dsp/voice.h"
+#ifdef TWILL_VITA_NEON
+#include "engine/WaveGroup.h"
+#include "engine/Neon.h"
+#endif
 #include "stmlib/utils/buffer_allocator.h"
 #include "stmlib/utils/random.h"
 
@@ -48,7 +52,20 @@ PlaitsVoice::~PlaitsVoice() {
   ::operator delete(voice_);
 }
 
-void PlaitsVoice::render_main(const MacroParams& p, float* out) {
+#ifdef TWILL_VITA_NEON
+void PlaitsVoice::render_group(PlaitsVoice** voices, MacroParams** params, int count, float* gl, float* gr,
+                               float** left, float** right, float* peak) {
+  plaits::WaveInput pending[4];
+  plaits::Voice* active[4];
+  for (int i = 0; i < count; ++i) {
+    voices[i]->render_main(*params[i], nullptr, &pending[i]);
+    active[i] = voices[i]->voice_;
+  }
+  plaits::WaveGroup::render(active, pending, count, gl, gr, left, right, peak);
+}
+#endif
+
+void PlaitsVoice::render_main(const MacroParams& p, float* out, plaits::WaveInput* pending) {
   plaits::Patch patch = {};
   patch.note = p.note - kTuningCorrection;
   patch.harmonics = p.harmonics;
@@ -71,8 +88,13 @@ void PlaitsVoice::render_main(const MacroParams& p, float* out) {
   retrigger_ = false;
   mod.level = 1;
   plaits::Voice::Frame frames[kBlockSize];
-  voice_->Render(patch, mod, frames, kBlockSize, &rng_);
+  voice_->Render(patch, mod, frames, kBlockSize, &rng_, pending);
+  if (pending) return;
+#ifdef TWILL_VITA_NEON
+  neon::unpack(frames, out, nullptr, kBlockSize);
+#else
   for (int i = 0; i < kBlockSize; ++i) out[i] = frames[i].out * (1.0f / 32768.0f);
+#endif
 }
 
 void PlaitsVoice::render_block(const MacroParams& p) {
@@ -151,6 +173,13 @@ void PlaitsVoice::render_block(const MacroParams& p) {
     }
     to = chip_env_;
   }
+#ifdef TWILL_VITA_NEON
+  if (from == 1 && to == 1) {
+    neon::unpack(frames, block_out_, block_aux_, kBlockSize);
+    block_pos_ = 0;
+    return;
+  }
+#endif
   for (int i = 0; i < kBlockSize; ++i) {
     const float g = from + (to - from) * float(i + 1) / kBlockSize;
     block_out_[i] = frames[i].out * (g / 32768.0f);

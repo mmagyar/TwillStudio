@@ -9,6 +9,7 @@
 
 namespace plaits {
 class Voice;
+struct WaveInput;
 }
 
 namespace twill {
@@ -69,7 +70,11 @@ class PlaitsVoice {
   // Renders `frames` samples of the main and auxiliary outputs, as floats in -1..1. Either output
   // pointer may be null. Any frame count works; partial blocks are carried over between calls.
   bool aligned() const { return block_pos_ == kBlockSize; }
-  void render_main(const MacroParams& p, float* out);
+  void render_main(const MacroParams& p, float* out, plaits::WaveInput* pending = nullptr);
+#ifdef TWILL_VITA_NEON
+  static void render_group(PlaitsVoice** voices, MacroParams** params, int count, float* gl, float* gr,
+                           float** left, float** right, float* peak);
+#endif
   void render(const MacroParams& p, float* out, float* aux, int frames);
 
  private:

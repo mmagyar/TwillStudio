@@ -92,6 +92,14 @@ void StringVoice::Render(
     remaining_noise_samples_ -= noise_samples;
     size_t tail = size - noise_samples;
     float* start = temp;
+#ifdef TWILL_VITA_NEON
+    while (random && noise_samples >= 4) {
+      auto noise = vmlaq_n_f32(vdupq_n_f32(-1.0f), Random::Four(*random), 2.0f);
+      vst1q_f32(start, noise);
+      start += 4;
+      noise_samples -= 4;
+    }
+#endif
     while (noise_samples--) {
       *start++ = 2.0f * (random ? Random::GetFloat(*random) : Random::GetFloat()) - 1.0f;
     }
@@ -104,9 +112,12 @@ void StringVoice::Render(
   }
   
   if (filter_excitation) excitation_filter_.Process<FILTER_MODE_LOW_PASS>(temp, temp, size);
-  for (size_t i = 0; i < size; ++i) {
-    aux[i] += temp[i];
-  }
+  size_t i = 0;
+#ifdef TWILL_VITA_NEON
+  for (; i + 4 <= size; i += 4)
+    vst1q_f32(aux + i, vaddq_f32(vld1q_f32(aux + i), vld1q_f32(temp + i)));
+#endif
+  for (; i < size; ++i) aux[i] += temp[i];
   
   float non_linearity = structure < 0.24f
       ? (structure - 0.24f) * 4.166f

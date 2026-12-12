@@ -35,6 +35,9 @@
 namespace plaits {
 
 class WavetableEngine : public Engine {
+  friend struct WaveGroup;
+  struct Targets { float f, x, y, z, lp; };
+  Targets Prepare(const EngineParameters& parameters);
  public:
   WavetableEngine() { }
   ~WavetableEngine() { }

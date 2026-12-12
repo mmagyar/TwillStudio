@@ -39,6 +39,9 @@
 #define PLAITS_DSP_OSCILLATOR_STRING_SYNTH_OSCILLATOR_H_
 
 #include <algorithm>
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 #include "stmlib/dsp/dsp.h"
 #include "stmlib/dsp/parameter_interpolator.h"
@@ -63,6 +66,81 @@ class StringSynthOscillator {
     saw_1_gain_ = 0.0f;
   }
   
+#ifdef TWILL_VITA_NEON
+  static bool RenderFour(StringSynthOscillator* voices, const float* freq, const float* reg,
+                         float* out, float* aux, size_t size) {
+    for (int i = 0; i < 4; ++i) if (freq[i] * 8.0f > 0.5f) return false;
+    auto read = [&](float StringSynthOscillator::*field) {
+      return float32x4_t{voices[0].*field, voices[1].*field, voices[2].*field, voices[3].*field};
+    };
+    float32x4_t phase = read(&StringSynthOscillator::phase_);
+    float32x4_t next = read(&StringSynthOscillator::next_sample_);
+    int32x4_t segment = {voices[0].segment_, voices[1].segment_, voices[2].segment_, voices[3].segment_};
+    float32x4_t value[] = {read(&StringSynthOscillator::frequency_), read(&StringSynthOscillator::saw_8_gain_),
+                           read(&StringSynthOscillator::saw_4_gain_), read(&StringSynthOscillator::saw_2_gain_),
+                           read(&StringSynthOscillator::saw_1_gain_)};
+    float32x4_t step[] = {vmulq_n_f32(vld1q_f32(freq), 8.0f),
+                          vdupq_n_f32((reg[0] + 2.0f * reg[1]) * 0.25f),
+                          vdupq_n_f32((reg[2] - reg[1] + 2.0f * reg[3]) * 0.25f),
+                          vdupq_n_f32((reg[4] - reg[3] + 2.0f * reg[5]) * 0.25f),
+                          vdupq_n_f32((reg[6] - reg[5]) * 0.25f)};
+    for (int i = 0; i < 5; ++i)
+      for (int k = 0; k < 4; ++k) step[i][k] = (step[i][k] - value[i][k]) / float(size);
+    for (size_t j = 0; j < size; ++j) {
+      auto current = next;
+      next = vdupq_n_f32(0);
+      for (int i = 0; i < 5; ++i) value[i] = vaddq_f32(value[i], step[i]);
+      phase = vaddq_f32(phase, value[0]);
+      auto upcoming = vcvtq_s32_f32(phase);
+      auto equal = vreinterpretq_u64_u32(vceqq_s32(upcoming, segment));
+      if ((vgetq_lane_u64(equal, 0) & vgetq_lane_u64(equal, 1)) != UINT64_MAX) {
+        for (int k = 0; k < 4; ++k) {
+          if (upcoming[k] == segment[k]) continue;
+          float jump = 0;
+          if (upcoming[k] == 8) {
+            phase[k] -= 8;
+            upcoming[k] = 0;
+            jump -= value[1][k];
+          }
+          if (!(upcoming[k] & 3)) jump -= value[2][k];
+          if (!(upcoming[k] & 1)) jump -= value[3][k];
+          jump -= value[4][k];
+          if (jump != 0) {
+            float t = (phase[k] - float(upcoming[k])) / value[0][k];
+            current[k] += stmlib::ThisBlepSample(t) * jump;
+            next[k] += stmlib::NextBlepSample(t) * jump;
+          }
+        }
+        segment = upcoming;
+      }
+      auto saw = [&](int mask, float centre, float32x4_t gain) {
+        auto offset = vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(mask)));
+        return vmulq_f32(vsubq_f32(vsubq_f32(phase, offset), vdupq_n_f32(centre)), gain);
+      };
+      next = vmlaq_n_f32(next, saw(0, 4.0f, value[1]), 0.125f);
+      next = vmlaq_n_f32(next, saw(4, 2.0f, value[2]), 0.25f);
+      next = vmlaq_n_f32(next, saw(6, 1.0f, value[3]), 0.5f);
+      next = vaddq_f32(next, saw(7, 0.5f, value[4]));
+      auto pair = vmla_n_f32(float32x2_t{out[j], aux[j]}, vget_low_f32(current), 2.0f);
+      pair = vmla_n_f32(pair, vget_high_f32(current), 2.0f);
+      out[j] = pair[0];
+      aux[j] = pair[1];
+    }
+    for (int i = 0; i < 4; ++i) {
+      auto& v = voices[i];
+      v.phase_ = phase[i];
+      v.next_sample_ = next[i];
+      v.segment_ = segment[i];
+      v.frequency_ = value[0][i];
+      v.saw_8_gain_ = value[1][i];
+      v.saw_4_gain_ = value[2][i];
+      v.saw_2_gain_ = value[3][i];
+      v.saw_1_gain_ = value[4][i];
+    }
+    return true;
+  }
+#endif
+
   inline void Render(
       float frequency,
       const float* unshifted_registration,

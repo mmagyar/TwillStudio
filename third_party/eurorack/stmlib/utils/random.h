@@ -30,6 +30,9 @@
 #define STMLIB_UTILS_RANDOM_H_
 
 #include "stmlib/stmlib.h"
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 namespace stmlib {
 
@@ -52,6 +55,18 @@ class Random {
   static inline float GetFloat() {
     return GetFloat(rng_state_);
   }
+
+#ifdef TWILL_VITA_NEON
+  static inline float32x4_t Four(uint32_t& state) {
+    constexpr uint32_t a = 1664525u, b = 1013904223u;
+    constexpr uint32_t b2 = b * a + b, b3 = b2 * a + b;
+    const uint32x4_t multiplier = {a, a * a, a * a * a, a * a * a * a};
+    const uint32x4_t add = {b, b2, b3, b3 * a + b};
+    auto values = vmlaq_n_u32(add, multiplier, state);
+    state = vgetq_lane_u32(values, 3);
+    return vcvtq_n_f32_u32(values, 32);
+  }
+#endif
 
   static inline float GetFloat(uint32_t& state) {
     return static_cast<float>(Advance(state)) / 4294967296.0f;

@@ -191,7 +191,16 @@ void String::ProcessInternal(
         noise_amount_ == 0.0f && delay_modulation.subsample(1.0f) == delay_) {
       uint32_t random_state = random ? *random : Random::state();
       float noise_state = dispersion_noise_;
-      for (size_t i = 0; i < size; ++i) {
+      size_t i = 0;
+#ifdef TWILL_VITA_NEON
+      for (; i + 4 <= size; i += 4) {
+        auto noise = vsubq_f32(Random::Four(random_state), vdupq_n_f32(0.5f));
+        for (int k = 0; k < 4; ++k) {
+          ONE_POLE(noise_state, noise[k], noise_filter_)
+        }
+      }
+#endif
+      for (; i < size; ++i) {
         float noise = Random::GetFloat(random_state) - 0.5f;
         ONE_POLE(noise_state, noise, noise_filter_)
       }

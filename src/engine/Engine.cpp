@@ -1,4 +1,7 @@
 #include "engine/Engine.h"
+#ifdef TWILL_VITA_NEON
+#include "engine/Neon.h"
+#endif
 #ifdef TWILL_VITA_DEV
 #include "platform/vita/Dev.h"
 #endif
@@ -850,8 +853,13 @@ void Engine::render_sampler_run(Voice& v, float* l, float* r, int n) {
   constexpr float kScale = 1.0f / 32767.0f;
   double pos = v.pos;
   const double inc = v.inc;
+  int i = 0;
+#ifdef TWILL_VITA_NEON
+  i = s.channels == 1 ? neon::sample<false>(pcm, pos, inc, l, r, n)
+                      : neon::sample<true>(pcm, pos, inc, l, r, n);
+#endif
   if (s.channels == 1) {
-    for (int i = 0; i < n; ++i) {
+    for (; i < n; ++i) {
       const int i0 = int(pos);
       const float t = float(pos - i0);
       const int16_t* p = pcm + (i0 - 1);
@@ -859,7 +867,7 @@ void Engine::render_sampler_run(Voice& v, float* l, float* r, int n) {
       pos += inc;
     }
   } else {
-    for (int i = 0; i < n; ++i) {
+    for (; i < n; ++i) {
       const int i0 = int(pos);
       const float t = float(pos - i0);
       const int16_t* p = pcm + 2 * (i0 - 1);
@@ -1032,7 +1040,109 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t) {
   }
 }
 
-void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step) {
+#ifdef TWILL_VITA_NEON
+void Engine::pack_groups() {
+  int indices[kGroupSlots], count = 0;
+  bool used[kGroupSlots]{};
+  for (int i = 0; i < n_jobs_; ++i) {
+    auto& v = *voices_[jobs_[i]];
+    if (v.instrument != InstrumentType::Macro || v.cut_left || v.note.num_locks ||
+        v.glide_note != v.pitch_target || v.fade_per_block < 1 || !v.synth.aligned()) continue;
+    const auto& t = snap_->tracks[v.track];
+    if (t.macro.engine == 13 && t.macro.output == MacroOutput::Main && t.tone.amp_mode == 0 &&
+        t.tone.filter == FilterType::Off && t.tone.drive <= 0.001f) indices[count++] = i;
+  }
+  if (count < 3) return;
+  for (int k = 0; count - k >= 3;) {
+    auto& group = groups_[grouped_++];
+    group.count = count - k == 6 ? 3 : std::min(4, count - k);
+    for (int i = 0; i < group.count; ++i) {
+      group.first[i] = indices[k++];
+      used[group.first[i]] = true;
+    }
+  }
+  for (int i = 0; i < n_jobs_; ++i) {
+    if (used[i]) continue;
+    auto& group = groups_[grouped_++];
+    group.count = 1;
+    group.first[0] = i;
+  }
+}
+
+#endif
+
+void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
+#ifndef TWILL_VITA_NEON
+  render_span(k, n, gs, ge, glide);
+#else
+  if (!grouped_) return render_span(k, n, gs, ge, glide);
+  const auto& group = groups_[k];
+  if (group.count == 1) return render_span(group.first[0], n, gs, ge, glide);
+  Voice* active[4];
+  PlaitsVoice* synth[4];
+  MacroParams* params[4];
+  float gl[4], gr[4], peak[4], *left[4], *right[4];
+  for (int i = 0; i < group.count; ++i) {
+    auto& v = *voices_[jobs_[group.first[i]]];
+    active[i] = &v;
+    synth[i] = &v.synth;
+    params[i] = &v.params;
+    const auto& t = snap_->tracks[v.track];
+    v.tone.set(t.tone, float(kSampleRate));
+    v.params = macro_params_for(t.macro, t.tone, v.glide_note);
+    v.params.level = v.params.envelope = 1;
+    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(t.macro.arp_rate)));
+    gl[i] = std::cos((t.pan + 1) * 0.785398f) * (t.level * v.gain);
+    gr[i] = std::sin((t.pan + 1) * 0.785398f) * (t.level * v.gain);
+  }
+  int j = 0;
+  for (; j < batch_size_; ++j) {
+    for (int i = 0; i < group.count; ++i) {
+      auto& o = job_out_[group.first[i] * batch_size_ + j];
+      left[i] = o.l;
+      right[i] = o.r;
+    }
+    PlaitsVoice::render_group(synth, params, group.count, gl, gr, left, right, peak);
+    bool retired = false;
+    for (int i = 0; i < group.count; ++i) {
+      auto& v = *active[i];
+      auto& o = job_out_[group.first[i] * batch_size_ + j];
+      const auto& t = snap_->tracks[v.track];
+      o.tl = v.track < kMaxTracks ? v.track : 0;
+      o.send_c = std::min(1.0f, t.send_chorus + v.send_add[0]);
+      o.send_d = std::min(1.0f, t.send_delay + v.send_add[1]);
+      o.send_r = std::min(1.0f, t.send_reverb + v.send_add[2]);
+      o.sends = o.send_c || o.send_d || o.send_r;
+      o.meter = std::max(std::fabs(peak[i] * gl[i]), std::fabs(peak[i] * gr[i]));
+      v.last_peak = std::max(peak[i], v.block_peak);
+      v.block_peak = 0;
+      uint64_t at = clock_ + uint64_t(j * n);
+      if (v.gate > 0) {
+        v.gate -= n;
+        if (v.gate <= 0) release(v, at);
+      } else {
+        v.quiet = v.last_peak < kQuietLevel ? v.quiet + 1 : 0;
+        if (v.quiet > kQuietBlocksToFree || at - v.started > uint64_t(kMaxRingSamples)) {
+          v.track = -1;
+          retired = true;
+        }
+      }
+    }
+    if (retired) {
+      ++j;
+      break;
+    }
+  }
+  if (j == batch_size_) return;
+  for (int i = 0; i < group.count; ++i) {
+    int index = group.first[i];
+    if (active[i]->track >= 0) render_span(index, n, gs, ge, glide, j);
+    else for (int h = j; h < batch_size_; ++h) job_out_[index * batch_size_ + h].tl = -1;
+  }
+#endif
+}
+
+void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start) {
   Voice& v = *voices_[size_t(jobs_[k])];
   float main[kSubBlock], aux[kSubBlock], vl[kSubBlock], vr[kSubBlock];
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
@@ -1088,7 +1198,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     v.params.level = 1;
     v.params.envelope = 1;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
-    for (int j = 0; j < batch_size_; ++j) {
+    for (int j = start; j < batch_size_; ++j) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
       if (v.track < 0) {
         out.tl = -1;
@@ -1096,11 +1206,15 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       }
       v.synth.render_main(v.params, main);
       float peak = 0;
+#ifdef TWILL_VITA_NEON
+      neon::pan<true>(main, main, gl, gr, out.l, out.r, kSubBlock, peak);
+#else
       for (int i = 0; i < kSubBlock; ++i) {
         out.l[i] = main[i] * gl;
         out.r[i] = main[i] * gr;
         peak = std::max(peak, std::fabs(main[i]));
       }
+#endif
       out.tl = tl;
       out.sends = send_c != 0 || send_d != 0 || send_r != 0;
       out.send_c = send_c, out.send_d = send_d, out.send_r = send_r;
@@ -1118,7 +1232,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     }
     return;
   }
-  for (int j = 0; j < batch_size_; ++j) {
+  for (int j = start; j < batch_size_; ++j) {
     VoiceOut& out = job_out_[k * batch_size_ + j];
     if (v.track < 0) {
       out.tl = -1;
@@ -1163,6 +1277,9 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       v.inc = v.base_inc * (pitch_offset != 0 ? std::exp2(pitch_offset / 12.0) : 1.0);
       render_sampler(v, vl, vr, n);
       // The envelope, ramped across the block.
+#ifdef TWILL_VITA_NEON
+      neon::scale(vl, vr, n, env_from, env_to);
+#else
       if (env_from == env_to) {
         for (int i = 0; i < n; ++i) vl[i] *= env_to, vr[i] *= env_to;
       } else {
@@ -1173,6 +1290,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
           vr[i] *= e;
         }
       }
+#endif
     }
     v.tone.process(vl, vr, n);
     bool cut_done = false;
@@ -1191,6 +1309,9 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     out.tl = tl;
     out.sends = send_c != 0 || send_d != 0 || send_r != 0;
     out.send_c = send_c, out.send_d = send_d, out.send_r = send_r;
+#ifdef TWILL_VITA_NEON
+    meter = neon::pan<false>(vl, vr, gl, gr, out.l, out.r, n, peak);
+#else
     for (int i = 0; i < n; ++i) {
       const float l = vl[i] * gl, r = vr[i] * gr;
       out.l[i] = l;
@@ -1198,6 +1319,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       peak = std::max(peak, std::max(std::fabs(vl[i]), std::fabs(vr[i])));
       meter = std::max(meter, std::max(std::fabs(l), std::fabs(r)));
     }
+#endif
     out.meter = meter;
 
     if (v.gate > 0) {
@@ -1346,7 +1468,7 @@ void Engine::claim_jobs() {
     const bool gs = job_grid_start_.load(std::memory_order_relaxed), ge = job_grid_end_.load(std::memory_order_relaxed);
     const float glide = job_glide_.load(std::memory_order_relaxed);
     if (!job_state_.compare_exchange_weak(s, s + 1, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
-    render_span(next, n, gs, ge, glide);
+    render_task(next, n, gs, ge, glide);
     job_done_.fetch_add(1, std::memory_order_release);
   }
 }
@@ -1355,13 +1477,14 @@ void Engine::claim_jobs() {
 void Engine::render_jobs() {
   job_done_.store(0, std::memory_order_relaxed);
   const uint64_t block = (job_state_.load(std::memory_order_relaxed) >> 32) + 1;
-  job_state_.store(block << 32 | uint64_t(n_jobs_) << 16, std::memory_order_release);
+  const int tasks = task_count();
+  job_state_.store(block << 32 | uint64_t(tasks) << 16, std::memory_order_release);
   wake_sleepers();
   claim_jobs();
   // Waiting for helpers still rendering. If one isn't done after a while it may have been taken off
   // its core (by a thread of higher priority, or this one on the same core): sleep a little, so it
   // can finish, rather than spin on.
-  for (int spins = 0; job_done_.load(std::memory_order_acquire) < n_jobs_; ++spins) {
+  for (int spins = 0; job_done_.load(std::memory_order_acquire) < tasks; ++spins) {
     if (spins < 4000) cpu_relax();
     else std::this_thread::sleep_for(std::chrono::microseconds(20));
   }
@@ -1440,6 +1563,10 @@ void Engine::prepare_voices(bool grid_start) {
 }
 
 void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
+#ifdef TWILL_VITA_NEON
+  grouped_ = 0;
+  if (batchable_ && grid_start && grid_end && n_jobs_ <= kGroupSlots && batch_size_ >= 4) pack_groups();
+#endif
   if (in_callback_.load(std::memory_order_relaxed) && n_jobs_ > 1 && (!batch_voices_ || batch_size_ >= 4)) {
     job_n_.store(n, std::memory_order_relaxed);
     job_grid_start_.store(grid_start, std::memory_order_relaxed);
@@ -1447,7 +1574,7 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
     job_glide_.store(glide_step, std::memory_order_relaxed);
     render_jobs();
   } else {
-    for (int k = 0; k < n_jobs_; ++k) render_span(k, n, grid_start, grid_end, glide_step);
+    for (int k = 0; k < task_count(); ++k) render_task(k, n, grid_start, grid_end, glide_step);
   }
 }
 
@@ -1615,6 +1742,10 @@ void Engine::render_block(float* out, int frames) {
       const VoiceOut& vo = job_out_[k * batch_size_ + batch_at];
       if (vo.tl < 0) continue;
       float* o = out + 2 * pos;
+#ifdef TWILL_VITA_NEON
+      auto mix = vo.sends ? neon::mix<true> : neon::mix<false>;
+      mix(vo.l, vo.r, n, o, bus_chorus, bus_delay, bus_reverb, vo.send_c, vo.send_d, vo.send_r);
+#else
       for (int i = 0; i < n; ++i) {
         const float l = vo.l[i], r = vo.r[i];
         o[2 * i] += l;
@@ -1625,6 +1756,7 @@ void Engine::render_block(float* out, int frames) {
           bus_reverb[2 * i] += l * vo.send_r, bus_reverb[2 * i + 1] += r * vo.send_r;
         }
       }
+#endif
       peaks[vo.tl] = std::max(peaks[vo.tl], vo.meter);
       ++active;
     }

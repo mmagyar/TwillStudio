@@ -45,6 +45,7 @@
 #include "model/Edit.h"
 #include "model/ProjectFile.h"
 #include "platform/null/NullPlatform.h"
+#include "plaits/dsp/engine/wavetable_engine.h"
 
 namespace {
 
@@ -4457,6 +4458,18 @@ void test_chiptune_arpeggio() {
   CHECK_MSG(near(freq(out, 3 * 4800 + 600, 3 * 4800 + 4400), root), "held: %.1f Hz", freq(out, 3 * 4800 + 600, 3 * 4800 + 4400));
 }
 
+void test_wavetable_storage() {
+  alignas(16) uint8_t memory[4096] = {};
+  stmlib::BufferAllocator allocator(memory, sizeof memory);
+  plaits::WavetableEngine engine;
+  engine.Init(&allocator);
+  const size_t remaining = allocator.free();
+  auto* next = allocator.Allocate<uint8_t>(remaining);
+  std::fill_n(next, remaining, 0x5a);
+  engine.LoadUserData(nullptr);
+  CHECK(std::all_of(next, next + remaining, [](uint8_t x) { return x == 0x5a; }));
+}
+
 void test_main_output_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -6500,6 +6513,7 @@ int main(int argc, char** argv) {
       {"audio_load", test_audio_load},
       {"keep_awake", test_keep_awake},
       {"audio_buffer_setting", test_audio_buffer_setting},
+      {"wavetable_storage", test_wavetable_storage},
       {"main_output_continuity", test_main_output_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},

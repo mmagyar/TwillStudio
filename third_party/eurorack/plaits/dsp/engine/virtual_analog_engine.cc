@@ -27,6 +27,9 @@
 // 2 variable shape oscillators with sync, FM and crossfading.
 
 #include "plaits/dsp/engine/virtual_analog_engine.h"
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 #include <algorithm>
 
@@ -188,9 +191,14 @@ void VirtualAnalogEngine::Render(
   // Render monster sync to AUX.
   primary_.Render(primary_f, primary_sync_f, pw, shape, out, size);
   auxiliary_.Render(auxiliary_f, auxiliary_sync_f, pw, shape, aux, size);
-  for (size_t i = 0; i < size; ++i) {
-    aux[i] = (aux[i] - out[i]) * 0.5f;
+  size_t i = 0;
+#ifdef TWILL_VITA_NEON
+  for (; i + 4 <= size; i += 4) {
+    auto difference = vsubq_f32(vld1q_f32(aux + i), vld1q_f32(out + i));
+    vst1q_f32(aux + i, vmulq_n_f32(difference, 0.5f));
   }
+#endif
+  for (; i < size; ++i) aux[i] = (aux[i] - out[i]) * 0.5f;
   
   // Render double varishape to OUT.
   float square_pw = 1.3f * parameters.timbre - 0.15f;
@@ -233,7 +241,19 @@ void VirtualAnalogEngine::Render(
       saw_gain * 0.5f * norm,
       size);
   
-  for (size_t i = 0; i < size; ++i) {
+  i = 0;
+#ifdef TWILL_VITA_NEON
+  for (; i + 4 <= size; i += 4) {
+    float32x4_t saw, square;
+    for (int k = 0; k < 4; ++k) {
+      saw[k] = saw_gain_modulation.Next();
+      square[k] = square_gain_modulation.Next();
+    }
+    auto mix = vmlaq_f32(vmulq_f32(vld1q_f32(out + i), saw), square, vld1q_f32(temp_buffer_ + i));
+    vst1q_f32(out + i, mix);
+  }
+#endif
+  for (; i < size; ++i) {
     out[i] = out[i] * saw_gain_modulation.Next() + \
         square_gain_modulation.Next() * temp_buffer_[i];
   }

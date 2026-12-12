@@ -71,6 +71,7 @@ const int kMaxTriggerDelay = 8;
 const int kTriggerDelay = 5;
 
 class ChannelPostProcessor {
+  friend struct WaveGroup;
  public:
   ChannelPostProcessor() { }
   ~ChannelPostProcessor() { }
@@ -162,7 +163,13 @@ struct Modulations {
 // char (*__foo)[sizeof(HiHatEngine)] = 1;
 
 
+struct WaveInput {
+  EngineParameters params;
+  float attack, decay, tail, colour;
+};
+
 class Voice {
+  friend struct WaveGroup;
  public:
   Voice() { }
   ~Voice() { }
@@ -183,7 +190,7 @@ class Voice {
       const Patch& patch,
       const Modulations& modulations,
       Frame* frames,
-      size_t size, uint32_t* direct = nullptr);
+      size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr);
   inline int active_engine() const { return previous_engine_index_; }
     
  private:

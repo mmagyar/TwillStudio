@@ -39,6 +39,7 @@
 namespace plaits {
 
 class Differentiator {
+  friend struct WaveGroup;
  public:
   Differentiator() { }
   ~Differentiator() { }

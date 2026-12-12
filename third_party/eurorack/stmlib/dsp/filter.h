@@ -36,6 +36,10 @@
 #include <cstring>
 #include <algorithm>
 
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
+
 namespace stmlib {
 
 enum FilterMode {
@@ -474,6 +478,10 @@ class Svf {
     state_2_ = state_2;
   }
   
+#ifdef TWILL_VITA_NEON
+  float& low_state() { return state_2_; }
+  float& band_state() { return state_1_; }
+#endif
   inline float g() const { return g_; }
   inline float r() const { return r_; }
   inline float h() const { return h_; }
@@ -488,6 +496,40 @@ class Svf {
   
   DISALLOW_COPY_AND_ASSIGN(Svf);
 };
+
+#ifdef TWILL_VITA_NEON
+class SvfPair {
+ public:
+  SvfPair(Svf& a, Svf& b)
+      : first_(a), second_(b), g_{a.g(), b.g()}, r_{a.r(), b.r()}, h_{a.h(), b.h()},
+        band_{a.band_state(), b.band_state()}, low_{a.low_state(), b.low_state()} {}
+
+  ~SvfPair() {
+    first_.band_state() = band_[0];
+    second_.band_state() = band_[1];
+    first_.low_state() = low_[0];
+    second_.low_state() = low_[1];
+  }
+
+  template<FilterMode mode>
+  float32x2_t Process(float32x2_t in) {
+    auto high = vmul_f32(vsub_f32(vmls_f32(vmls_f32(in, r_, band_), g_, band_), low_), h_);
+    auto band = vmla_f32(band_, g_, high);
+    band_ = vmla_f32(band, g_, high);
+    auto low = vmla_f32(low_, g_, band);
+    low_ = vmla_f32(low, g_, band);
+    if (mode == FILTER_MODE_HIGH_PASS) return high;
+    if (mode == FILTER_MODE_BAND_PASS_NORMALIZED) return vmul_f32(band, r_);
+    return low;
+  }
+
+ private:
+  Svf& first_;
+  Svf& second_;
+  float32x2_t g_, r_, h_, band_, low_;
+  DISALLOW_COPY_AND_ASSIGN(SvfPair);
+};
+#endif
 
 
 
@@ -540,6 +582,26 @@ class NaiveSvf {
     }
   }
   
+#ifdef TWILL_VITA_NEON
+  static void LowPassPair(NaiveSvf* pair, float* left, float* right, size_t size) {
+    auto& a = pair[0];
+    auto& b = pair[1];
+    float32x2_t f = {a.f_, b.f_}, damp = {a.damp_, b.damp_};
+    float32x2_t lp = {a.lp_, b.lp_}, bp = {a.bp_, b.bp_};
+    for (size_t i = 0; i < size; ++i) {
+      auto notch = vmls_f32(float32x2_t{left[i], right[i]}, bp, damp);
+      lp = vmla_f32(lp, f, bp);
+      bp = vmla_f32(bp, f, vsub_f32(notch, lp));
+      left[i] = lp[0];
+      right[i] = lp[1];
+    }
+    a.lp_ = lp[0];
+    b.lp_ = lp[1];
+    a.bp_ = bp[0];
+    b.bp_ = bp[1];
+  }
+#endif
+
   inline float lp() const { return lp_; }
   inline float bp() const { return bp_; }
   
