@@ -228,6 +228,25 @@ The combined trial was 3.73× faster than the original in that comparison. NEON 
 
 Five live pairs produced 24 versus 8 empty callbacks. The first pair alone accounted for 23 versus 7. Both paths had one empty callback across the remaining four runs. This does not establish a sustained improvement. Local evidence is in `.tmp/vita/up/vector-pairs.log`, `.tmp/vita3k/vector-off1.1vhSDN` and `.tmp/vita3k/vector-off3.kdzIpW`.
 
+### Vita NEON audio paths
+
+`b1efc15` uses ARM NEON for groups of three or four compatible wavetable voices, including interpolation, envelopes, both low-pass gates, panning and peak measurement. The fourth lane of a three-voice group repeats the last calculation without writing or mixing a fourth voice. The mixer keeps the original addition order. Partial blocks, controls that prevent batching and unmatched voices retain the individual render path. The default song exercised 131,501 three-voice groups and 861 four-voice groups per pass in the instrumented prototype.
+
+Other NEON paths cover the four oscillators in the string machine, virtual analog blending, string excitation, sampler interpolation, stereo filters, gain, sends, chorus, delay, reverb return, equalization and output conversion. Scalar code handles dependencies such as string feedback, individual oscillator transitions, exact division and block tails. The four-wave coefficient table above is absent. Both render paths reserve the full wavetable pointer map and bound the upper interpolation neighbors.
+
+A separate Vita3K diagnostic compiled the original engine independently and compared every stereo block with the new engine. It alternated execution order each block and pass. The second fixture added a fourth chord note, three sends, track filters, master equalization and compression. All 9,000 block comparisons and all 24 oscillator checks were byte-identical. The table uses the same five-pass aggregation as the four-wave trial.
+
+| Original → `b1efc15` | Seconds | P50 ms | P95 ms | P99 ms | Maximum ms | Late |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default song | 173.103 → 45.908 | 25.42 → 6.31 | 70.06 → 17.27 | 106.98 → 27.95 | 255.38 → 95.37 | 3,182 → 321 |
+| Four-note chords and effects | 175.872 → 49.967 | 31.39 → 9.26 | 69.92 → 24.64 | 97.03 → 38.67 | 373.90 → 177.99 | 3,221 → 477 |
+
+The default-song ratio of 3.77× includes the earlier engine and worker changes. Host load varied during the comparison, including concurrent builds. Vita3K does not establish a NEON-only gain or predict performance on a 333 MHz Vita. The offline benchmark has no output queue, so late blocks do not count audible gaps.
+
+Five further alternating pairs rendered the default song without helper threads. Host CPU time summed over emulator threads present at both boundaries was 96.64 seconds for the original engine and 48.08 seconds for the candidate. All ten renders and five master-output checks matched the reference. The normal `TWIL00001` package contains NEON instructions and no Dev controller. Its SHA-256 is `816e665fc16cc5625498df11d7feb673135c7a24a8ea56ac98df9fb218d69f01`.
+
+A 60-second ordinary playback trial of that package in Vita3K opened Safe at 48 kHz with three primed 1,024-frame slots and three render threads. It logged 229 late renders and 14 empty callbacks out of 2,805 (299 ms of empty output). The isolated host capture had 18 interior quiet intervals of at least 1 ms, totaling 219 ms over the 59.15 seconds between the first and last audible samples. These are separate observations. This run failed the uninterrupted playback target.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
