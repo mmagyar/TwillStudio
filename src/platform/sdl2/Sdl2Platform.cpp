@@ -713,6 +713,7 @@ void Sdl2Platform::audio_close() {
   if (render_ready_) SDL_DestroySemaphore(render_ready_);
   render_space_ = render_ready_ = nullptr;
   render_pcm_.reset();
+  audio_info_ = {};
 #endif
   audio_dev_ = 0;
   audio_real_time_.store(false, std::memory_order_relaxed);  // no audio thread: the helpers needn't be

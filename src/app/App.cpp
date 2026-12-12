@@ -91,12 +91,20 @@ bool App::open_audio() {
   const bool ok = p_.audio_open(Engine::kSampleRate, safe_audio() ? 1024 : 256, [](void* user, float* out, int frames) {
     App* app = static_cast<App*>(user);
     const int rate = app->p_.audio_info().sample_rate;
+    auto render = [](void* u, float* buffer, int n) {
+      auto& app = *static_cast<App*>(u);
+#ifdef __vita__
+      app.engine_->render(buffer, n, app.p_.audio_info().queued_frames > 0);
+#else
+      app.engine_->render(buffer, n);
+#endif
+    };
     if (rate <= 0 || rate == Engine::kSampleRate) {
-      app->engine_->render(out, frames);
+      render(app, out, frames);
       return;
     }
     if (app->out_rs_.out_rate() != rate) app->out_rs_.reset(Engine::kSampleRate, rate);
-    app->out_rs_.process(out, frames, [](void* u, float* buf, int n) { static_cast<App*>(u)->engine_->render(buf, n); }, app);
+    app->out_rs_.process(out, frames, render, app);
   }, this);
   AudioInfo ai = p_.audio_info();
   if (p_.system_sets_audio_buffer())
@@ -128,7 +136,7 @@ void App::set_safe_audio(bool on) {
     audio_change_pending_ = false;
     return;
   }
-  if (p_.audio_info().queued_frames && engine_->playing()) {
+  if (p_.audio_info().queued_frames && engine_->transport_active()) {
     audio_change_pending_ = true;
     return;
   }
@@ -1826,7 +1834,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   const uint64_t now = p_.micros();
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
-  if (audio_change_pending_ && !engine_->playing() && !quit_) {
+  if (audio_change_pending_ && !engine_->transport_active() && !quit_) {
     audio_change_pending_ = false;
     p_.audio_close();
     open_audio();

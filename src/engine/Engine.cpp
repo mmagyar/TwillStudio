@@ -131,8 +131,12 @@ void Engine::collect_garbage() {
   while (outgoing_.pop(s)) delete s;
 }
 
-void Engine::play() { commands_.push(Command{Command::Play, 0, 0, 0, nullptr}); }
-void Engine::stop() { commands_.push(Command{Command::Stop, 0, 0, 0, nullptr}); }
+void Engine::play() {
+  if (commands_.push(Command{Command::Play, 0, 0, 0, nullptr})) play_requested_ = true;
+}
+void Engine::stop() {
+  if (commands_.push(Command{Command::Stop, 0, 0, 0, nullptr})) play_requested_ = false;
+}
 void Engine::set_tempo_override(double bpm) { commands_.push(Command{Command::Tempo, 0, 0, bpm, nullptr}); }
 void Engine::locate(Tick t) { commands_.push(Command{Command::Locate, 0, 0, double(t), nullptr}); }
 void Engine::audition(int track, uint8_t pitch, float seconds) {
@@ -1247,10 +1251,14 @@ void Engine::render_jobs() {
   }
 }
 
-void Engine::render(float* out, int frames) {
+void Engine::render(float* out, int frames, bool allow_workers) {
   // Timed as a whole, so the load counts everything the callback does.
   const auto t0 = std::chrono::steady_clock::now();
-  if (!workers_.empty()) {
+#if TWILL_PLUGINS
+  allow_workers = true;
+#endif
+  const bool parallel = !workers_.empty() && allow_workers;
+  if (parallel) {
     {
       std::lock_guard<std::mutex> lock(wake_mutex_);
       in_callback_.store(true, std::memory_order_release);
@@ -1258,7 +1266,7 @@ void Engine::render(float* out, int frames) {
     wake_.notify_all();
   }
   render_block(out, frames);
-  if (!workers_.empty()) in_callback_.store(false, std::memory_order_release);
+  if (parallel) in_callback_.store(false, std::memory_order_release);
   if (frames <= 0) return;
   const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   const float load = float(took * kSampleRate / frames);
@@ -1323,7 +1331,7 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
   }
   // Each renders on its own (render_voice), then they're added up in voice order, so the sum is
   // the same however the work was shared out.
-  if (!workers_.empty() && n_jobs_ > 1 && (batch_limit_ == 1 || batch_size_ >= 4)) {
+  if (in_callback_.load(std::memory_order_relaxed) && n_jobs_ > 1 && (batch_limit_ == 1 || batch_size_ >= 4)) {
     job_n_.store(n, std::memory_order_relaxed);
     job_grid_start_.store(grid_start, std::memory_order_relaxed);
     job_grid_end_.store(grid_end, std::memory_order_relaxed);

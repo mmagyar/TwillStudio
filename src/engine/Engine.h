@@ -73,6 +73,7 @@ class Engine {
   // keeping in step with an external clock.
   double elapsed_ticks() const { return elapsed_ticks_.load(std::memory_order_relaxed); }
   bool playing() const { return playing_.load(); }
+  bool transport_active() const { return play_requested_ || playing(); }
   Tick position() const { return position_.load(); }
   // The revision of the snapshot playing. Once it reaches a snapshot's, no voice uses a sample that
   // snapshot doesn't (voices on samples a new snapshot drops are stopped when it arrives).
@@ -124,7 +125,7 @@ class Engine {
   void set_output_boost_db(float db) { output_boost_.store(std::pow(10.0f, db / 20.0f)); }
 
   // Audio thread. Interleaved stereo.
-  void render(float* out, int frames);
+  void render(float* out, int frames, bool allow_workers = true);
 
  private:
   struct Command {
@@ -274,6 +275,7 @@ class Engine {
   SpscQueue<Snapshot*, 16> outgoing_;
   SpscQueue<Command, 64> commands_;
   SpscQueue<MidiEvent, 1024> midi_out_;
+  bool play_requested_ = false;
   std::atomic<bool> playing_{false};
   std::atomic<Tick> position_{0};
   std::atomic<uint64_t> revision_{0};

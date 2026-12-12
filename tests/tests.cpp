@@ -4358,6 +4358,11 @@ void test_audio_buffer_setting() {
   const int initial = queued.platform.opened_block;
   queued.platform.queued_frames = initial;
   queued.app.engine().play();
+  queued.app.set_safe_audio(false);
+  CHECK(queued.platform.opened_block == initial);
+  queued.app.frame({}, queued.canvas);
+  CHECK(queued.platform.opened_block == initial);
+  queued.app.set_safe_audio(true);
   float audio[512];
   queued.app.engine().render(audio, 256);
   CHECK(queued.app.engine().playing());
