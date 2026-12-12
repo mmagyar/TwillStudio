@@ -69,7 +69,7 @@ void String::Process(
     float damping,
     const float* in,
     float* out,
-    size_t size, bool unexcited) {
+    size_t size, bool unexcited, uint32_t* random) {
   if (unexcited && f0 == 0.0f) {
     for (size_t i = 0; i < size; ++i) out[i] += 0.0f;
     return;
@@ -81,10 +81,10 @@ void String::Process(
   }
   if (non_linearity_amount <= 0.0f) {
     ProcessInternal<STRING_NON_LINEARITY_CURVED_BRIDGE>(
-        in, out, size, unexcited);
+        in, out, size, unexcited, random);
   } else {
     ProcessInternal<STRING_NON_LINEARITY_DISPERSION>(
-        in, out, size, unexcited);
+        in, out, size, unexcited, random);
   }
 }
 
@@ -139,7 +139,7 @@ template<StringNonLinearity non_linearity>
 void String::ProcessInternal(
     const float* in,
     float* out,
-    size_t size, bool unexcited) {
+    size_t size, bool unexcited, uint32_t* random) {
   ParameterInterpolator delay_modulation(&delay_, target_delay_, size);
   auto store = [&](float s) {
     s += *in;
@@ -157,7 +157,7 @@ void String::ProcessInternal(
     float s = 0.0f;
 
     if (non_linearity == STRING_NON_LINEARITY_DISPERSION) {
-      float noise = Random::GetFloat() - 0.5f;
+      float noise = (random ? Random::GetFloat(*random) : Random::GetFloat()) - 0.5f;
       ONE_POLE(dispersion_noise_, noise, noise_filter_)
       delay *= 1.0f + dispersion_noise_ * noise_amount_;
     } else {
@@ -189,13 +189,14 @@ void String::ProcessInternal(
     src_phase_ = 1.0f;
     if (non_linearity == STRING_NON_LINEARITY_DISPERSION &&
         noise_amount_ == 0.0f && delay_modulation.subsample(1.0f) == delay_) {
-      uint32_t random_state = Random::state();
+      uint32_t random_state = random ? *random : Random::state();
       float noise_state = dispersion_noise_;
       for (size_t i = 0; i < size; ++i) {
         float noise = Random::GetFloat(random_state) - 0.5f;
         ONE_POLE(noise_state, noise, noise_filter_)
       }
-      Random::Seed(random_state);
+      if (random) *random = random_state;
+      else Random::Seed(random_state);
       dispersion_noise_ = noise_state;
       const float delay = delay_;
       const float ap_delay = delay * stretch_point_;

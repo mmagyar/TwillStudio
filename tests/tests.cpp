@@ -4457,6 +4457,39 @@ void test_chiptune_arpeggio() {
   CHECK_MSG(near(freq(out, 3 * 4800 + 600, 3 * 4800 + 4400), root), "held: %.1f Hz", freq(out, 3 * 4800 + 600, 3 * 4800 + 4400));
 }
 
+void test_main_output_continuity() {
+  twill::PlaitsVoice reference, candidate;
+  twill::MacroParams p;
+  p.note = 53.75f;
+  p.timbre_amount = 0.37f;
+  p.morph_amount = -0.21f;
+  p.fm_amount = 0.14f;
+  constexpr int n = twill::PlaitsVoice::kBlockSize;
+  float main[n], aux[n], actual[n], other[n];
+  for (int model : {19, 13, 6, 8, 11, 19}) {
+    p.engine = model;
+    for (int i = 0; i < 256; ++i) {
+      if (i == 0 || i == 77 || i == 200) {
+        reference.note_on();
+        candidate.note_on();
+      }
+      if (i == 121) {
+        reference.note_off();
+        candidate.note_off();
+      }
+      reference.render(p, main, aux, n);
+      if (i < 210) {
+        candidate.render_main(p, actual);
+      } else {
+        candidate.render(p, actual, other, 5);
+        candidate.render(p, actual + 5, other + 5, n - 5);
+        CHECK(std::memcmp(aux, other, sizeof aux) == 0);
+      }
+      CHECK(std::memcmp(main, actual, sizeof main) == 0);
+    }
+  }
+}
+
 // With the ADSR as the amplifier, the FM, timbre and morph amounts follow the ADSR, not the
 // internal decay envelope: Decay changes nothing, and the ADSR's level does.
 void test_adsr_drives_modulation_amounts() {
@@ -6467,6 +6500,7 @@ int main(int argc, char** argv) {
       {"audio_load", test_audio_load},
       {"keep_awake", test_keep_awake},
       {"audio_buffer_setting", test_audio_buffer_setting},
+      {"main_output_continuity", test_main_output_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},
       {"ui_roll_fine_nudge", test_ui_roll_fine_nudge},

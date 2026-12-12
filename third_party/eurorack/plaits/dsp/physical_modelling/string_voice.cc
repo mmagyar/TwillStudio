@@ -62,7 +62,7 @@ void StringVoice::Render(
     float* temp,
     float* out,
     float* aux,
-    size_t size) {
+    size_t size, uint32_t* random) {
   const float density = brightness * brightness;
 
   brightness += 0.25f * accent * (1.0f - brightness);
@@ -93,7 +93,7 @@ void StringVoice::Render(
     size_t tail = size - noise_samples;
     float* start = temp;
     while (noise_samples--) {
-      *start++ = 2.0f * Random::GetFloat() - 1.0f;
+      *start++ = 2.0f * (random ? Random::GetFloat(*random) : Random::GetFloat()) - 1.0f;
     }
     while (tail--) {
       *start++ = 0.0f;
@@ -111,7 +111,7 @@ void StringVoice::Render(
   float non_linearity = structure < 0.24f
       ? (structure - 0.24f) * 4.166f
       : (structure > 0.26f ? (structure - 0.26f) * 1.35135f : 0.0f);
-  string_.Process(f0, non_linearity, brightness, damping, temp, out, size, unexcited_);
+  string_.Process(f0, non_linearity, brightness, damping, temp, out, size, unexcited_, random);
 }
 
 }  // namespace plaits

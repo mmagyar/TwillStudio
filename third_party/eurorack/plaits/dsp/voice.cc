@@ -91,7 +91,7 @@ void Voice::Render(
     const Patch& patch,
     const Modulations& modulations,
     Frame* frames,
-    size_t size) {
+    size_t size, uint32_t* direct) {
   // Trigger, LPG, internal envelope.
       
   // Delay trigger by 1ms to deal with sequencers or MIDI interfaces whose
@@ -139,6 +139,7 @@ void Voice::Render(
     reload_user_data_ = false;
   }
   EngineParameters p;
+  p.random = direct;
 
   bool rising_edge = trigger_state_ && !previous_trigger_state;
   float note = (modulations.note + previous_note_) * 0.5f;
@@ -246,6 +247,12 @@ void Voice::Render(
     lpg_envelope_.Init();
   }
   
+  if (direct && !lpg_bypass && pp_s.out_gain >= 0 && pp_s.aux_gain >= 0) {
+    out_post_processor_.ProcessMain(aux_post_processor_, pp_s.out_gain, pp_s.aux_gain,
+        lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
+        out_buffer_, aux_buffer_, &frames->out, size);
+    return;
+  }
   out_post_processor_.Process(
       pp_s.out_gain,
       lpg_bypass,
@@ -257,6 +264,7 @@ void Voice::Render(
       size,
       2);
 
+  if (direct && engine_index == 19) return;
   aux_post_processor_.Process(
       pp_s.aux_gain,
       lpg_bypass,

@@ -48,6 +48,33 @@ PlaitsVoice::~PlaitsVoice() {
   ::operator delete(voice_);
 }
 
+void PlaitsVoice::render_main(const MacroParams& p, float* out) {
+  plaits::Patch patch = {};
+  patch.note = p.note - kTuningCorrection;
+  patch.harmonics = p.harmonics;
+  patch.timbre = p.timbre;
+  patch.morph = p.morph;
+  patch.frequency_modulation_amount = p.fm_amount;
+  patch.timbre_modulation_amount = p.timbre_amount;
+  patch.morph_modulation_amount = p.morph_amount;
+  patch.engine = p.engine;
+  patch.decay = p.decay;
+  patch.lpg_colour = p.lpg_colour;
+  if (restart_arp_) {
+    voice_->chiptune_engine().restart_arpeggio();
+    restart_arp_ = false;
+  }
+  plaits::Modulations mod = {};
+  mod.trigger_patched = true;
+  rendered_high_ = gate_ && !retrigger_;
+  mod.trigger = rendered_high_ ? 1.0f : 0.0f;
+  retrigger_ = false;
+  mod.level = 1;
+  plaits::Voice::Frame frames[kBlockSize];
+  voice_->Render(patch, mod, frames, kBlockSize, &rng_);
+  for (int i = 0; i < kBlockSize; ++i) out[i] = frames[i].out * (1.0f / 32768.0f);
+}
+
 void PlaitsVoice::render_block(const MacroParams& p) {
   plaits::Patch patch = {};
   patch.note = p.note - kTuningCorrection;

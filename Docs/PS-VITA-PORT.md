@@ -188,6 +188,30 @@ Assigning each telemetry interval to the half containing its playback midpoint p
 
 Local evidence is in `.tmp/vita/sched66/hardware-8d7b718.NcL223` and `.tmp/vita/hw8/physical-four{1,2}.log`. Recompute the estimates with `bun .tmp/vita/hw8/halves.ts .tmp/vita/hw8/physical-four{1,2}.log`. These measurements do not establish the overhead of Dev instrumentation or the speedup over the original engine on hardware.
 
+#### Direct synthesis on the physical Vita
+
+The direct path reduced empty Safe callbacks from 391 to 10 across five paired Demo runs. Each run rendered 921,600 frames. The Dev package (`dd5778b3851fbed99a25bde430142242e6319d31bd6dbf6cec279ac557d84ddf`) alternated the order of the two paths at 333 MHz. Both used the same two helpers and three queued blocks. The control was the previous batched path in the same binary.
+
+| Measurement | Control | Direct |
+| --- | ---: | ---: |
+| Total render time for five runs | 95.932 s | 82.277 s |
+| Median time per run | 19.179 s | 16.421 s |
+| Mean block in bars 5–8 | 24.536 ms | 21.160 ms |
+| Median of run P50 values | 21.721 ms | 18.909 ms |
+| Median of run P95 values | 28.924 ms | 24.316 ms |
+| Median of run P99 values | 30.201 ms | 25.483 ms |
+| Slowest block | 32.025 ms | 27.708 ms |
+| Late renders | 2,401 | 1,443 |
+| Silence from empty callbacks | 8.341 s | 0.213 s |
+
+The dense half had only 0.17 ms of mean headroom. All five direct runs still had empty callbacks. The percentiles cover 900 timed renders per run. Late and empty counters include the surrounding polling interval. The timers measure elapsed time. They do not measure CPU cycles.
+
+In a separate instrumented control run, voice dispatch occupied 86.2% of rendering time. Waiting for the last helper accounted for 4.9% of the total. Chords took 33.8% of accumulated voice-job time, Pluck 27.3% and Pad 24.7%. Those jobs overlap. The Chords track uses wavetable synthesis. Each sample can require eight cubic waveform interpolations. Each active macro voice also processes 4,000 twelve-frame blocks per second.
+
+The direct path prepares stable parameters once per span and passes random state directly to the string model. It skips unused output conversion while preserving the state needed for auxiliary output. Partial blocks and unsupported settings keep the general path. The native Demo, editing and 64-voice fixtures matched the original samples and state. These checks do not establish device CPU savings or an engine-wide speed limit.
+
+A second five-pair experiment scheduled expensive voices first. Total elapsed time changed by less than 0.2% and empty callbacks rose from 12 to 23. The direct path keeps the original job order. Local evidence is in `.tmp/vita/up/physical-a.log` and `.tmp/vita/up/physical-order.log`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.

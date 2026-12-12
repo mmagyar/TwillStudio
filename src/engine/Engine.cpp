@@ -1077,6 +1077,47 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   }
   gl *= track_level * v.gain;
   gr *= track_level * v.gain;
+  const int model = set.macro.engine;
+  if (grid_start && grid_end && v.instrument == InstrumentType::Macro && v.synth.aligned() &&
+      set.macro.output == MacroOutput::Main && set.tone.amp_mode == 0 &&
+      set.tone.filter == FilterType::Off && set.tone.drive <= 0.001f &&
+      !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
+      (model == 6 || model == 8 || model == 11 || model == 13 || model == 19)) {
+    v.tone.set(set.tone, float(kSampleRate));
+    v.params = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
+    v.params.level = 1;
+    v.params.envelope = 1;
+    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
+    for (int j = 0; j < batch_size_; ++j) {
+      VoiceOut& out = job_out_[k * batch_size_ + j];
+      if (v.track < 0) {
+        out.tl = -1;
+        continue;
+      }
+      v.synth.render_main(v.params, main);
+      float peak = 0;
+      for (int i = 0; i < kSubBlock; ++i) {
+        out.l[i] = main[i] * gl;
+        out.r[i] = main[i] * gr;
+        peak = std::max(peak, std::fabs(main[i]));
+      }
+      out.tl = tl;
+      out.sends = send_c != 0 || send_d != 0 || send_r != 0;
+      out.send_c = send_c, out.send_d = send_d, out.send_r = send_r;
+      out.meter = std::max(std::fabs(peak * gl), std::fabs(peak * gr));
+      v.last_peak = std::max(peak, v.block_peak);
+      v.block_peak = 0;
+      const uint64_t voice_clock = clock_ + uint64_t(j * n);
+      if (v.gate > 0) {
+        v.gate -= n;
+        if (v.gate <= 0) release(v, voice_clock);
+      } else {
+        v.quiet = v.last_peak < kQuietLevel ? v.quiet + 1 : 0;
+        if (v.quiet > kQuietBlocksToFree || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;
+      }
+    }
+    return;
+  }
   for (int j = 0; j < batch_size_; ++j) {
     VoiceOut& out = job_out_[k * batch_size_ + j];
     if (v.track < 0) {

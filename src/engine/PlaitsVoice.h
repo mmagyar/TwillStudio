@@ -68,6 +68,8 @@ class PlaitsVoice {
 
   // Renders `frames` samples of the main and auxiliary outputs, as floats in -1..1. Either output
   // pointer may be null. Any frame count works; partial blocks are carried over between calls.
+  bool aligned() const { return block_pos_ == kBlockSize; }
+  void render_main(const MacroParams& p, float* out);
   void render(const MacroParams& p, float* out, float* aux, int frames);
 
  private:

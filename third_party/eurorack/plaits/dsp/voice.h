@@ -84,6 +84,12 @@ class ChannelPostProcessor {
     limiter_.Init();
   }
   
+  void ProcessMain(ChannelPostProcessor& other, float gain, float aux_gain, float level, float frequency,
+                   float bleed, const float* in, const float* aux, short* out, size_t size) {
+    lpg_.ProcessMain(other.lpg_, gain * -32767.0f * level, aux_gain * -32767.0f * level,
+                     frequency, bleed, in, aux, out, size);
+  }
+
   void Process(
       float gain,
       bool bypass_lpg,
@@ -177,7 +183,7 @@ class Voice {
       const Patch& patch,
       const Modulations& modulations,
       Frame* frames,
-      size_t size);
+      size_t size, uint32_t* direct = nullptr);
   inline int active_engine() const { return previous_engine_index_; }
     
  private:

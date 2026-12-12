@@ -54,7 +54,7 @@ class StringVoice {
       float* temp,
       float* out,
       float* aux,
-      size_t size);
+      size_t size, uint32_t* random = nullptr);
   
  private:
   stmlib::Svf excitation_filter_;
