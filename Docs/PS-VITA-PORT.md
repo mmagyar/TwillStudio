@@ -131,6 +131,16 @@ Reusing settings and pan gains within a voice batch reduced elapsed time in ten 
 
 Local logs are in `.tmp/vita3k/{profile797.1zCLYf,deep797.rZBI7X,span797.9klxRk,span-repeat.CU2VKa}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt`. The two engines shared oscillator code and used the same compiler optimizations and worker counts. Each block reversed the order of the engines. Each pass reversed their starting order.
 
+### Pluck excitation filter
+
+Reusing the filter output when one silent sample leaves both state values bitwise unchanged cut whole-song elapsed time in all ten paired Vita3K passes against `e4f0aec`. The first five passes took 97.948 → 91.563 seconds (6.5% less). The repeat took 22.800 → 21.039 seconds (7.7% less). Both engines used two helpers. Peak block time rose in four passes. Host load varied substantially, so compare engines within each run.
+
+Against the original `cdeb598` engine, the same candidate rendered five passes in 63.465 seconds versus 154.333 seconds (2.43×). A second run took 18.100 seconds versus 63.257 seconds (3.49×). That repeat had 4 late blocks versus 355 out of 4,500. All four runs matched their controls byte for byte across 18,000 song blocks and all 24 oscillator checks per run. These are offline emulator measurements. No physical Vita speedup follows from them.
+
+On Linux, five alternating single-threaded runs with tiny values flushed to zero reduced median CPU time from 439 to 407 ms for Pluck alone and from 1,584 to 1,522 ms for the song. Separate checks compared 4.8 million filter samples with ordinary filtering, including empty and partial calls, retriggers and both floating-point underflow modes. Model switches preserved output, random state and sampled shared memory.
+
+Local logs are in `.tmp/vita3k/{pluck-steady.XJcnGD,pluck-repeat.RDpFFV,pluck-stock.3zMi7N,pluck-total.nYH35a}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt` and `.tmp/vita/pluck-e4/{cpu,check}.log`. A separate delay-line read experiment timed out after four complete passes with mixed results. It remains outside the production engine.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.

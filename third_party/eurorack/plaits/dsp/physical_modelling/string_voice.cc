@@ -99,8 +99,8 @@ void StringVoice::Render(
       *start++ = 0.0f;
     }
   } else {
-    fill(&temp[0], &temp[size], 0.0f);
-    filter_excitation = !excitation_filter_.at_rest();
+    excitation_filter_.LowPassSilence(temp, size);
+    filter_excitation = false;
   }
   
   if (filter_excitation) excitation_filter_.Process<FILTER_MODE_LOW_PASS>(temp, temp, size);

@@ -189,10 +189,19 @@ class Svf {
     state_1_ = state_2_ = 0.0f;
   }
   
-  inline bool at_rest() const {
-    const float zero = 0.0f;
-    return std::memcmp(&state_1_, &zero, sizeof zero) == 0 &&
-        std::memcmp(&state_2_, &zero, sizeof zero) == 0;
+  inline void LowPassSilence(float* out, size_t size) {
+    if (!size) return;
+    const float s1 = state_1_;
+    const float s2 = state_2_;
+    const float first = Process<FILTER_MODE_LOW_PASS>(0.0f);
+    if (std::memcmp(&state_1_, &s1, sizeof s1) == 0 &&
+        std::memcmp(&state_2_, &s2, sizeof s2) == 0) {
+      std::fill(out, out + size, first);
+    } else {
+      out[0] = first;
+      std::fill(out + 1, out + size, 0.0f);
+      Process<FILTER_MODE_LOW_PASS>(out + 1, out + 1, size - 1);
+    }
   }
 
   // Copy settings from another filter.
