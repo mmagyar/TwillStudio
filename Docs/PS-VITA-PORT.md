@@ -11,7 +11,7 @@ The initial release VPK from `194f9ba` passed clean install and update smoke tes
 [ADR 0005](adr/0005-use-vita-heap-and-standard-voice-pool.md) removes the Vita-only voice, frame-rate, audio-buffer, and memory quotas. The initial benchmark does not qualify playback with the new capacity.
 See [ADR 0001](adr/0001-use-vitasdk-and-sdl2.md) for the toolchain choice and thread probe and [ADR 0003](adr/0003-use-native-vita-renderer.md) for the startup fix.
 [ADR 0002](adr/0002-recover-vita-save-replacements.md) records the save recovery protocol.
-Vita3K is the acceptance environment. The requester waived physical-hardware checks. Real-device operation and power-loss durability remain outside the verified scope.
+Vita3K remains the acceptance environment for the initial port. Later [physical Vita measurements](#physical-vita-default-song-playback) cover the default song and Dev control connection. Power-loss durability remains unverified.
 
 Check off an item only when its result has been observed.
 Record the step ID, commit, command or device procedure, result, and log or artifact reference in the verification log below.
@@ -170,6 +170,23 @@ A separate diagnostic build saved every sixteenth stereo frame copied into the S
 Five paired default-song passes against `cdeb598` took 123.119 → 44.312 seconds (2.78×) on the shared Vita3K host. All 4,500 blocks matched. Late renders fell from 2,997 to 109. The release VPK SHA-256 is `5afa2fb7c488cf561d690078972cd9ce1c28043230967dfef7d55c842d4ad53f`. The diagnostic recorder is absent from that package.
 
 Local logs are in `.tmp/vita3k/{sched-stock.rly1Te,live-audit-8d7b718-long.dTKl0X,live-audit-8d7b718-tap.z5Kd8c}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt`. Run `bun .tmp/vita/sched66/compare-tap.ts .tmp/vita/sched66/one.f32 .tmp/vita3k/live-audit-8d7b718-tap.z5Kd8c/data/Vita3K/Vita3K/ux0/data/TwillStudio/tap.f32 .tmp/vita3k/audit-8d7b718-tap.f32` for the callback comparison.
+
+### Physical Vita default-song playback
+
+The second half of Demo exceeded the Safe buffer deadline on the physical Vita. The user heard choppy playback with `8d7b718`. Its final Safe session logged 61 empty blocks in 2,537 requests. That log did not record song position.
+
+The isolated `ce5a999` Dev build (`TWLD00001`, VPK SHA-256 `ea2b4dd2c8addc120b6541a4fd4ced1867c853a6721846dcff4923854661caac`) accepted paired commands over Wi-Fi. Two `four` requests each played 3,686,400 frames of the default Arrangement and stopped automatically. Both used two helpers, three queued blocks and 1,024-frame stereo output at 48 kHz. Every CPU clock reading was 333 MHz.
+
+| Four-loop run | Late renders | Empty output blocks | Silence from empty blocks |
+| --- | ---: | ---: | ---: |
+| 1 | 1,802 | 226 | 4.82 s |
+| 2 | 1,892 | 250 | 5.33 s |
+
+The counters span the request through the first observed completion. A late render can still reach the device on time. An empty callback supplies 1,024 frames of silence. Adjacent empty callbacks can form one interruption.
+
+Assigning each telemetry interval to the half containing its playback midpoint puts 432 of 476 empty blocks in bars 5–8. The first half averaged 18.55 ms per block and about 14 active voices. The second averaged 23.84 ms and about 18 voices. The deadline was 21.33 ms. The second half needs about 10.5% less elapsed rendering time just to meet the deadline on average. Individual blocks can take longer. These estimates include boundary intervals and release tails. The roughly half-second sampling interval cannot resolve individual block percentiles.
+
+Local evidence is in `.tmp/vita/sched66/hardware-8d7b718.NcL223` and `.tmp/vita/hw8/physical-four{1,2}.log`. Recompute the estimates with `bun .tmp/vita/hw8/halves.ts .tmp/vita/hw8/physical-four{1,2}.log`. These measurements do not establish the overhead of Dev instrumentation or the speedup over the original engine on hardware.
 
 ### Earlier single-thread experiments
 
