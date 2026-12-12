@@ -1017,7 +1017,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   gl *= track_level * v.gain;
   gr *= track_level * v.gain;
   for (int j = 0; j < batch_size_; ++j) {
-    VoiceOut& out = job_out_[k * batch_limit_ + j];
+    VoiceOut& out = job_out_[k * batch_size_ + j];
     if (v.track < 0) {
       out.tl = -1;
       continue;
@@ -1129,7 +1129,7 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
     if (batch_voices && count > 0) {
       constexpr int span = 48;
       job_out_.resize(voices_.size() * span);
-      batch_limit_ = span;
+      batch_voices_ = true;
     }
 #else
     (void)batch_voices;
@@ -1138,9 +1138,9 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
       workers_.emplace_back([this, set_priority, follow] { worker_main(set_priority, follow); });
 #ifdef __vita__
   } catch (const std::bad_alloc&) {
-    if (workers_.empty()) batch_limit_ = 1;
+    if (workers_.empty()) batch_voices_ = false;
   } catch (const std::system_error&) {
-    if (workers_.empty()) batch_limit_ = 1;
+    if (workers_.empty()) batch_voices_ = false;
   }
 #endif
 #else
@@ -1182,6 +1182,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
     }
 #endif
     claim_jobs();
+#ifndef __vita__
     // Nothing left to take: spin a little for the next grid block's voices (they come microseconds
     // apart while a callback renders), then sleep until there is work. A helper never holds its core
     // while the audio thread does something else (a plugin, the effects): other threads, such as a
@@ -1195,6 +1196,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       cpu_relax();
     }
     if (work || !in_callback_.load(std::memory_order_acquire)) continue;
+#endif
     sleepers_.fetch_add(1, std::memory_order_seq_cst);
     {
       std::unique_lock<std::mutex> lock(wake_mutex_);
@@ -1285,7 +1287,8 @@ void Engine::render(float* out, int frames, bool allow_workers) {
 }
 
 int Engine::span_length(int frames, bool playing, double tps) {
-  const int cap = std::min(batch_limit_, frames / kSubBlock);
+  const int capacity = int(job_out_.size() / size_t(std::max(1, n_jobs_)));
+  const int cap = std::min(capacity, frames / kSubBlock);
   if (!playing) return cap;
   double from = tick_;
   bool note = false;
@@ -1303,7 +1306,7 @@ int Engine::span_length(int frames, bool playing, double tps) {
   return grids;
 }
 
-void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
+void Engine::prepare_voices(bool grid_start) {
   // The voices that sound in this grid block, in order. Their modulators are updated here, one
   // after another: the random LFOs share one generator.
   n_jobs_ = 0;
@@ -1326,7 +1329,10 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
     if (grid_start) update_modulators(v, t);
     jobs_[n_jobs_++] = int(vi);
   }
-  if (in_callback_.load(std::memory_order_relaxed) && n_jobs_ > 1 && (batch_limit_ == 1 || batch_size_ >= 4)) {
+}
+
+void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
+  if (in_callback_.load(std::memory_order_relaxed) && n_jobs_ > 1 && (!batch_voices_ || batch_size_ >= 4)) {
     job_n_.store(n, std::memory_order_relaxed);
     job_grid_start_.store(grid_start, std::memory_order_relaxed);
     job_grid_end_.store(grid_end, std::memory_order_relaxed);
@@ -1362,7 +1368,7 @@ void Engine::render_block(float* out, int frames) {
       anchor_clock_ = clock_;
     }
     snap_ = s;
-    batchable_ = batch_limit_ > 1;
+    batchable_ = batch_voices_;
     if (batchable_) {
       for (const auto& clip : s->clips)
         if (!clip.lanes.empty()) batchable_ = false;
@@ -1488,11 +1494,12 @@ void Engine::render_block(float* out, int frames) {
     std::fill(bus_delay, bus_delay + 2 * n, 0.0f);
     std::fill(bus_reverb, bus_reverb + 2 * n, 0.0f);
     if (!batch_at) {
+      prepare_voices(grid_start);
       batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
       render_voices(n, grid_start, grid_end, glide_step);
     }
     for (int k = 0; k < n_jobs_; ++k) {
-      const VoiceOut& vo = job_out_[k * batch_limit_ + batch_at];
+      const VoiceOut& vo = job_out_[k * batch_size_ + batch_at];
       if (vo.tl < 0) continue;
       float* o = out + 2 * pos;
       for (int i = 0; i < n; ++i) {

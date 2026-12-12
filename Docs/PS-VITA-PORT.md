@@ -151,6 +151,16 @@ Run `bun .tmp/vita/quiet.ts .tmp/vita3k/audit-{pluck-before,66ade94,66ade94-long
 
 The Chords and Pad trials remain outside `66ade94`. Reusing steady wavetable controls saved 3.0% and 1.5% elapsed time in two sets of five passes, but late counts rose from 8 to 9 and from 41 to 46. Two identical engines differed by 1.4% in aggregate. A precomputed wavetable used another 128 KiB for 3.5% lower elapsed time in one set. Skipping unchanged Pad oscillator updates increased elapsed time by 0.1%. Local comparisons are in `.tmp/vita/chord66/{plane-test,plane-repeat,null-test,lookup-test}.log` and `.tmp/vita/pad66/prefix-test.log`.
 
+### Worker scheduling and batch storage
+
+Dividing existing output storage among the active voices let the engine process up to 85 complete 12-frame grids in a Safe callback. Note starts, loop boundaries and partial grids still split batches. With every slot occupied, the same storage holds 48 grids per voice. Vita helpers now sleep after claiming the available work. The queue depth and device block size stay unchanged.
+
+An instrumented sweep counted 1,862 parallel dispatches per song with the old layout and 978 with the packed layout. Both used 380,160 bytes for voice outputs. Simply reserving 85 grids for every slot would have taken 673,200 bytes. Shortening the render thread's wait before sleeping raised late blocks from 126 to 165 in a separate five-pass trial. That change was discarded.
+
+Against `66ade94`, two sets of five uninstrumented Vita3K passes took 18.181 → 17.307 seconds and 21.406 → 19.844 seconds. All ten passes were faster. The 99th percentile improved in nine. Late blocks fell from 26 to 11 across 9,000 blocks, all byte-identical. One pass had a higher maximum block time. These comparisons measure elapsed rendering time. Native Linux CPU timings varied and did not establish CPU savings.
+
+Native comparisons covered 64 simultaneous voices, odd callback lengths, automation, loop changes and transport edits. Output, position, voice counts and measured peaks matched the previous engine. Address and undefined behavior sanitizers passed for the renderer and sample decoder on those fixtures. Local logs are under `.tmp/vita3k/{sched-sweep.TsDeda,sched-packed.ovTW0v,sched-full.rCRKkY,sched-full2.3URkSM}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt` and `.tmp/vita/sched66/{full-pressure,full-edits,timings,failures}.log`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.

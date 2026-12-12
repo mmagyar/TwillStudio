@@ -201,10 +201,12 @@ class Engine {
     int tl = 0;
     float meter = 0;
   };
-  int batch_limit_ = 1, batch_size_ = 1;
+  int batch_size_ = 1;
+  bool batch_voices_ = false;
   bool batchable_ = false;
   bool* note_probe_ = nullptr;
   int span_length(int frames, bool playing, double tps);
+  void prepare_voices(bool grid_start);
   void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step);
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
