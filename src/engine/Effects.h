@@ -52,6 +52,7 @@ class Effects {
   float lim_hold_[kLimiterDelay] = {};       // the held-and-released gain, for the averaging
   float lim_window_min_ = 1;
   float lim_hold_sum_ = kLimiterDelay;
+  bool unity_history_ = true;
   float lim_release_ = 1;                  // the gain before averaging
   int lim_pos_ = 0, lim_need_pos_ = 0;
   float comp_env_ = 0;    // the peak envelope it follows

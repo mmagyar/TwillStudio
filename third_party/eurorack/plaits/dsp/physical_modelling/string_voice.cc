@@ -112,12 +112,14 @@ void StringVoice::Render(
   }
   
   if (filter_excitation) excitation_filter_.Process<FILTER_MODE_LOW_PASS>(temp, temp, size);
-  size_t i = 0;
+  if (aux) {
+    size_t i = 0;
 #ifdef TWILL_VITA_NEON
-  for (; i + 4 <= size; i += 4)
-    vst1q_f32(aux + i, vaddq_f32(vld1q_f32(aux + i), vld1q_f32(temp + i)));
+    for (; i + 4 <= size; i += 4)
+      vst1q_f32(aux + i, vaddq_f32(vld1q_f32(aux + i), vld1q_f32(temp + i)));
 #endif
-  for (; i < size; ++i) aux[i] += temp[i];
+    for (; i < size; ++i) aux[i] += temp[i];
+  }
   
   float non_linearity = structure < 0.24f
       ? (structure - 0.24f) * 4.166f

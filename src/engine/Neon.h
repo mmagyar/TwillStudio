@@ -117,39 +117,51 @@ inline float pan(const float* l, const float* r, float gl, float gr, float* left
   return meter;
 }
 
-template <bool Sends>
-inline void mix(const float* l, const float* r, int n, float* out, float* chorus, float* delay, float* reverb,
-                float c, float d, float rev) {
-  int i = 0;
-  for (; i + 4 <= n; i += 4) {
-    const auto stereo = vzipq_f32(vld1q_f32(l + i), vld1q_f32(r + i));
-    for (int h = 0; h < 2; ++h) {
-      int pos = 2 * i + 4 * h;
-      auto samples = stereo.val[h];
-      vst1q_f32(out + pos, vaddq_f32(vld1q_f32(out + pos), samples));
-      if (Sends) {
+template <int Frames>
+class Mixer {
+  static_assert(Frames % 4 == 0);
+  float32x4_t left_[Frames / 4]{}, right_[Frames / 4]{};
+
+ public:
+  template <typename Voice>
+  void add(const Voice& voice, int n, float* chorus, float* delay, float* reverb) {
+    for (int i = 0; i < Frames / 4; ++i) {
+      if (i * 4 >= n) break;
+      auto load = [&](const float* samples) {
+        if (i * 4 + 4 <= n) return vld1q_f32(samples + i * 4);
+        auto tail = vdupq_n_f32(0);
+        for (int j = 0; j < n - i * 4; ++j) tail[j] = samples[i * 4 + j];
+        return tail;
+      };
+      auto l = load(voice.l), r = load(voice.r);
+      left_[i] = vaddq_f32(left_[i], l);
+      right_[i] = vaddq_f32(right_[i], r);
+      if (!voice.sends) continue;
+      auto pair = vzipq_f32(l, r);
+      for (int h = 0; h < 2; ++h) {
         auto send = [&](float* bus, float gain) {
-          vst1q_f32(bus + pos, vmlaq_n_f32(vld1q_f32(bus + pos), samples, gain));
+          auto* p = bus + i * 8 + h * 4;
+          vst1q_f32(p, vmlaq_n_f32(vld1q_f32(p), pair.val[h], gain));
         };
-        send(chorus, c);
-        send(delay, d);
-        send(reverb, rev);
+        send(chorus, voice.send_c);
+        send(delay, voice.send_d);
+        send(reverb, voice.send_r);
       }
     }
   }
-  for (; i < n; ++i) {
-    out[2 * i] += l[i];
-    out[2 * i + 1] += r[i];
-    if (Sends) {
-      chorus[2 * i] += l[i] * c;
-      chorus[2 * i + 1] += r[i] * c;
-      delay[2 * i] += l[i] * d;
-      delay[2 * i + 1] += r[i] * d;
-      reverb[2 * i] += l[i] * rev;
-      reverb[2 * i + 1] += r[i] * rev;
+
+  void write(float* out, int n) const {
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+      float32x4x2_t pair = {left_[i / 4], right_[i / 4]};
+      vst2q_f32(out + 2 * i, pair);
+    }
+    for (; i < n; ++i) {
+      out[2 * i] = left_[i / 4][i % 4];
+      out[2 * i + 1] = right_[i / 4][i % 4];
     }
   }
-}
+};
 
 template <typename Frame>
 inline void unpack(const Frame* frames, float* out, float* aux, int n) {

@@ -191,10 +191,12 @@ class Voice {
       const Modulations& modulations,
       Frame* frames,
       size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr);
+  void ContinueMain(float trigger, Frame* frames, WaveInput* pending);
   inline int active_engine() const { return previous_engine_index_; }
     
  private:
-  void ComputeDecayParameters(const Patch& settings);
+  WaveInput held_;
+  bool AdvanceTrigger(const Modulations& modulations);
   
   inline float ApplyModulations(
       float base_value,

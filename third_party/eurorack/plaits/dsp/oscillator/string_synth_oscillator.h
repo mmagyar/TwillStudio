@@ -67,9 +67,19 @@ class StringSynthOscillator {
   }
   
 #ifdef TWILL_VITA_NEON
+  struct StaticRegistration {
+    float32x4_t target[5];
+    size_t size = 0;
+  };
+
   static bool RenderFour(StringSynthOscillator* voices, const float* freq, const float* reg,
-                         float* out, float* aux, size_t size) {
-    for (int i = 0; i < 4; ++i) if (freq[i] * 8.0f > 0.5f) return false;
+                         float* out, float* aux, size_t size, StaticRegistration& cache) {
+    for (int i = 0; i < 4; ++i) {
+      if (freq[i] * 8.0f > 0.5f) {
+        cache.size = 0;
+        return false;
+      }
+    }
     auto read = [&](float StringSynthOscillator::*field) {
       return float32x4_t{voices[0].*field, voices[1].*field, voices[2].*field, voices[3].*field};
     };
@@ -84,12 +94,25 @@ class StringSynthOscillator {
                           vdupq_n_f32((reg[2] - reg[1] + 2.0f * reg[3]) * 0.25f),
                           vdupq_n_f32((reg[4] - reg[3] + 2.0f * reg[5]) * 0.25f),
                           vdupq_n_f32((reg[6] - reg[5]) * 0.25f)};
-    for (int i = 0; i < 5; ++i)
-      for (int k = 0; k < 4; ++k) step[i][k] = (step[i][k] - value[i][k]) / float(size);
+    bool settled = cache.size == size;
+    for (int i = 0; settled && i < 5; ++i) {
+      auto match = vreinterpretq_u64_u32(vceqq_f32(step[i], cache.target[i]));
+      settled = (match[0] & match[1]) == UINT64_MAX;
+    }
+    if (!settled) {
+      cache.size = size;
+      for (int i = 0; i < 5; ++i) {
+        cache.target[i] = step[i];
+        for (int k = 0; k < 4; ++k) {
+          step[i][k] = (step[i][k] - value[i][k]) / float(size);
+          if (value[i][k] + step[i][k] != value[i][k]) cache.size = 0;
+        }
+      }
+    }
     for (size_t j = 0; j < size; ++j) {
       auto current = next;
       next = vdupq_n_f32(0);
-      for (int i = 0; i < 5; ++i) value[i] = vaddq_f32(value[i], step[i]);
+      if (!settled) for (int i = 0; i < 5; ++i) value[i] = vaddq_f32(value[i], step[i]);
       phase = vaddq_f32(phase, value[0]);
       auto upcoming = vcvtq_s32_f32(phase);
       auto equal = vreinterpretq_u64_u32(vceqq_s32(upcoming, segment));

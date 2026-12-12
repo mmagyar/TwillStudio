@@ -96,7 +96,7 @@ struct WaveGroup {
                    fixed(lx, lx + lp * (x - lx)) && fixed(ly, ly + lp * (y - ly)) &&
                    fixed(lz, lz + lp * (z - lz));
     F fx, fy, fz;
-    int base[4], second[4], across[4], down[4];
+    const int16_t* corners[8][4];
     bool same;
     F samples[kBlockSize];
     for (size_t j = 0; j < kBlockSize; ++j) {
@@ -117,32 +117,35 @@ struct WaveGroup {
         fy = ly - iy;
         fz = lz - iz;
         same = true;
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < count; ++k) {
           int bank = int(iz[k]);
           int a = bank < 4 ? bank : 7 - bank;
           int b = bank < 3 ? bank + 1 : std::max(0, 6 - bank);
-          across[k] = ix[k] < 7 ? 1 : 0;
-          down[k] = iy[k] < 7 ? 8 : 0;
-          base[k] = int(ix[k]) + 8 * int(iy[k]) + 64 * a;
-          second[k] = base[k] + 64 * (b - a);
+          const int across = ix[k] < 7 ? 1 : 0;
+          const int down = iy[k] < 7 ? 8 : 0;
+          const auto* map = engine[k]->wave_map_ + int(ix[k]) + 8 * int(iy[k]);
+          for (int plane = 0; plane < 2; ++plane) {
+            const auto* cell = map + 64 * (plane ? b : a);
+            corners[plane * 4][k] = cell[0];
+            corners[plane * 4 + 1][k] = cell[across];
+            corners[plane * 4 + 2][k] = cell[down];
+            corners[plane * 4 + 3][k] = cell[across + down];
+          }
           same &= a == b;
         }
       }
-      auto plane = [&](const int* offsets) {
+      auto plane = [&](int offset) {
         auto wave = [&](int n) {
-          auto ptr = [&](int k) {
-            int offset = offsets[k] + (n & 1 ? across[k] : 0) + (n & 8 ? down[k] : 0);
-            return engine[k]->wave_map_[offset] + int(index[k]);
-          };
+          auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
           return twill::neon::cubic<false>(vld1_s16(ptr(0)), vld1_s16(ptr(1)), vld1_s16(ptr(2)),
                                            vld1_s16(ptr(last)), f);
         };
-        F a = wave(0), b = wave(1), c = wave(8), d = wave(9);
+        F a = wave(0), b = wave(1), c = wave(2), d = wave(3);
         F u = a + (b - a) * fx, v = c + (d - c) * fx;
         return u + (v - u) * fy;
       };
-      F a = plane(base), b = same ? a : plane(second);
-      F mix = a + (b - a) * fz;
+      F mix = plane(0);
+      if (!same) mix = mix + (plane(4) - mix) * fz;
       if (!steady) {
         wave_gain = gains();
         cutoff = cutoffs();

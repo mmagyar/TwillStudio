@@ -165,6 +165,36 @@ void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
   const float level_glide = 1 - std::exp(-1.0f / (0.005f * kRate));  // 5 ms
   const float target = m.master * boost;
   if (master_gain_ < 0) master_gain_ = target;
+  if (unity_history_ && master_gain_ == 1 && target == 1 && m.limiter && n <= L) {
+    int i = 0;
+#ifdef TWILL_VITA_NEON
+    auto peak = vdupq_n_f32(0);
+    for (; i + 4 <= 2 * n; i += 4) peak = vmaxq_f32(peak, vabsq_f32(vld1q_f32(io + i)));
+    if (neon::maximum(peak) > kCeiling) i = -1;
+#endif
+    while (i >= 0 && i < 2 * n && std::fabs(io[i]) <= kCeiling) ++i;
+    if (i == 2 * n) {
+      auto exchange = [&](int pos, int count) {
+        float* delay = lim_audio_ + 2 * lim_pos_;
+        float* samples = io + 2 * pos;
+        int j = 0;
+#ifdef TWILL_VITA_NEON
+        for (; j + 4 <= 2 * count; j += 4) {
+          auto next = vld1q_f32(samples + j);
+          vst1q_f32(samples + j, vld1q_f32(delay + j));
+          vst1q_f32(delay + j, next);
+        }
+#endif
+        for (; j < 2 * count; ++j) std::swap(samples[j], delay[j]);
+        lim_pos_ = (lim_pos_ + count) % L;
+      };
+      int first = std::min(n, L - lim_pos_);
+      exchange(0, first);
+      if (first < n) exchange(first, n - first);
+      lim_need_pos_ = (lim_need_pos_ + n) % (L + 1);
+      return;
+    }
+  }
   for (int i = 0; i < n; ++i) {
     master_gain_ += (target - master_gain_) * level_glide;
     const float l = io[2 * i] * master_gain_, r = io[2 * i + 1] * master_gain_;
@@ -172,6 +202,7 @@ void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
     const float peak = std::max(std::fabs(l), std::fabs(r));
     const float expired = lim_need_[lim_need_pos_];
     const float added = peak > kCeiling ? kCeiling / peak : 1.0f;
+    if (added < 1) unity_history_ = false;
     lim_need_[lim_need_pos_] = added;
     lim_need_pos_ = (lim_need_pos_ + 1) % (L + 1);
     if (added <= lim_window_min_) lim_window_min_ = added;

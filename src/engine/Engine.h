@@ -359,6 +359,7 @@ class Engine {
     int64_t samples = 0;
   };
   PendingOff pending_offs_[64] = {};
+  int pending_count_ = 0;
 #if TWILL_PLUGINS
   // Plugin tracks (audio thread): each one's notes for the block being gathered, and what it played
   // for the last, which sounds over this one. A plugin moved to another track keeps all of it.

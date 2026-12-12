@@ -50,6 +50,9 @@ void StringMachineEngine::Init(BufferAllocator* allocator) {
 }
 
 void StringMachineEngine::Reset() {
+#ifdef TWILL_VITA_NEON
+  registration_.size = 0;
+#endif
   chords_.Reset();
   ensemble_.Reset();
 }
@@ -106,7 +109,7 @@ void StringMachineEngine::Render(
   static_assert(kChordNumNotes == 4);
   float tones[4];
   for (int i = 0; i < 4; ++i) tones[i] = f0 * chords_.ratio(i);
-  if (!StringSynthOscillator::RenderFour(divide_down_voice_, tones, harmonics, out, aux, size))
+  if (!StringSynthOscillator::RenderFour(divide_down_voice_, tones, harmonics, out, aux, size, registration_))
 #endif
   for (int note = 0; note < kChordNumNotes; ++note) {
     const float note_f0 = f0 * chords_.ratio(note);

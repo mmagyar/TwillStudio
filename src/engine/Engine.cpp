@@ -186,6 +186,7 @@ void Engine::midi_note(const SnapTrack& t, uint8_t pitch, uint8_t velocity, int6
   for (PendingOff& p : pending_offs_)
     if (p.samples <= 0) {
       p = PendingOff{uint8_t(0x80 | ch), pitch, gate};
+      ++pending_count_;
       return;
     }
   midi_out(MidiMessage{uint8_t(0x80 | ch), pitch, 0}, clock_);  // no room to wait: end it now
@@ -220,6 +221,7 @@ void Engine::reset_midi_cc() {
 }
 
 void Engine::flush_midi_notes() {
+  pending_count_ = 0;
   for (PendingOff& p : pending_offs_)
     if (p.samples > 0) {
       midi_out(MidiMessage{p.status, p.pitch, 0}, clock_);
@@ -1102,7 +1104,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       left[i] = o.l;
       right[i] = o.r;
     }
-    PlaitsVoice::render_group(synth, params, group.count, gl, gr, left, right, peak);
+    PlaitsVoice::render_group(synth, params, group.count, gl, gr, left, right, peak, j != 0);
     bool retired = false;
     for (int i = 0; i < group.count; ++i) {
       auto& v = *active[i];
@@ -1204,7 +1206,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         out.tl = -1;
         continue;
       }
-      v.synth.render_main(v.params, main);
+      v.synth.render_span(v.params, main, nullptr, j != start);
       float peak = 0;
 #ifdef TWILL_VITA_NEON
       neon::pan<true>(main, main, gl, gr, out.l, out.r, kSubBlock, peak);
@@ -1689,13 +1691,18 @@ void Engine::render_block(float* out, int frames) {
       elapsed_ += kSubBlock * tps;
     }
     // MIDI Out notes due to end.
-    for (PendingOff& p : pending_offs_)
-      if (p.samples > 0 && p.samples <= n) {
-        midi_out(MidiMessage{p.status, p.pitch, 0}, clock_ + uint64_t(p.samples));
-        p.samples = 0;
-      } else if (p.samples > 0) {
-        p.samples -= n;
+    if (pending_count_) {
+      for (PendingOff& p : pending_offs_) {
+        if (p.samples <= 0) continue;
+        if (p.samples <= n) {
+          midi_out(MidiMessage{p.status, p.pitch, 0}, clock_ + uint64_t(p.samples));
+          p.samples = 0;
+          if (!--pending_count_) break;
+        } else {
+          p.samples -= n;
+        }
       }
+    }
 #if TWILL_PLUGINS
     // Plugin notes due to end.
     for (PluginOff& p : plugin_offs_)
@@ -1715,7 +1722,12 @@ void Engine::render_block(float* out, int frames) {
         next_midi_clock_ += every;
       }
     }
-    if (grid_start) {
+    if (grid_start && batchable_) {
+      if (!batch_at) {
+        std::fill(std::begin(lane_counts_), std::end(lane_counts_), 0);
+        mix_ = snap_->mix;
+      }
+    } else if (grid_start) {
       if (playing) {
         update_lanes(tick_);
         update_midi_cc();
@@ -1730,22 +1742,24 @@ void Engine::render_block(float* out, int frames) {
           if (lane_values_[ti][li].id >= 300) mix_.set(lane_values_[ti][li].id, lane_values_[ti][li].value);
     }
 
-    std::fill(bus_chorus, bus_chorus + 2 * n, 0.0f);
-    std::fill(bus_delay, bus_delay + 2 * n, 0.0f);
-    std::fill(bus_reverb, bus_reverb + 2 * n, 0.0f);
+    std::fill_n(bus_chorus, 2 * kSubBlock, 0.0f);
+    std::fill_n(bus_delay, 2 * kSubBlock, 0.0f);
+    std::fill_n(bus_reverb, 2 * kSubBlock, 0.0f);
     if (!batch_at) {
       prepare_voices(grid_start);
       batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
       render_voices(n, grid_start, grid_end, glide_step);
     }
+#ifdef TWILL_VITA_NEON
+    neon::Mixer<kSubBlock> mixer;
+#endif
     for (int k = 0; k < n_jobs_; ++k) {
       const VoiceOut& vo = job_out_[k * batch_size_ + batch_at];
       if (vo.tl < 0) continue;
-      float* o = out + 2 * pos;
 #ifdef TWILL_VITA_NEON
-      auto mix = vo.sends ? neon::mix<true> : neon::mix<false>;
-      mix(vo.l, vo.r, n, o, bus_chorus, bus_delay, bus_reverb, vo.send_c, vo.send_d, vo.send_r);
+      mixer.add(vo, n, bus_chorus, bus_delay, bus_reverb);
 #else
+      float* o = out + 2 * pos;
       for (int i = 0; i < n; ++i) {
         const float l = vo.l[i], r = vo.r[i];
         o[2 * i] += l;
@@ -1760,6 +1774,9 @@ void Engine::render_block(float* out, int frames) {
       peaks[vo.tl] = std::max(peaks[vo.tl], vo.meter);
       ++active;
     }
+#ifdef TWILL_VITA_NEON
+    mixer.write(out + 2 * pos, n);
+#endif
 
 #if TWILL_PLUGINS
     // Plugin tracks: what each played for the last plugin block, through the track's level, pan

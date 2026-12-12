@@ -59,6 +59,9 @@ class StringMachineEngine : public Engine {
   StringSynthOscillator divide_down_voice_[kChordNumNotes];
   stmlib::NaiveSvf svf_[2];
   
+#ifdef TWILL_VITA_NEON
+  StringSynthOscillator::StaticRegistration registration_;
+#endif
   float morph_lp_;
   float timbre_lp_;
   

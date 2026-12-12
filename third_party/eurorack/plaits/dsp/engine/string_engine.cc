@@ -70,7 +70,7 @@ void StringEngine::Render(
   f0_delay_.Write(f0);
   
   fill(&out[0], &out[size], 0.0f);
-  fill(&aux[0], &aux[size], 0.0f);
+  if (aux) fill(aux, aux + size, 0.0f);
   
   for (int i = 0; i < kNumStrings; ++i) {
     voice_[i].Render(

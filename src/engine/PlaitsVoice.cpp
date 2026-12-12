@@ -54,41 +54,46 @@ PlaitsVoice::~PlaitsVoice() {
 
 #ifdef TWILL_VITA_NEON
 void PlaitsVoice::render_group(PlaitsVoice** voices, MacroParams** params, int count, float* gl, float* gr,
-                               float** left, float** right, float* peak) {
+                               float** left, float** right, float* peak, bool repeat) {
   plaits::WaveInput pending[4];
   plaits::Voice* active[4];
   for (int i = 0; i < count; ++i) {
-    voices[i]->render_main(*params[i], nullptr, &pending[i]);
+    voices[i]->render_span(*params[i], nullptr, &pending[i], repeat);
     active[i] = voices[i]->voice_;
   }
   plaits::WaveGroup::render(active, pending, count, gl, gr, left, right, peak);
 }
 #endif
 
-void PlaitsVoice::render_main(const MacroParams& p, float* out, plaits::WaveInput* pending) {
-  plaits::Patch patch = {};
-  patch.note = p.note - kTuningCorrection;
-  patch.harmonics = p.harmonics;
-  patch.timbre = p.timbre;
-  patch.morph = p.morph;
-  patch.frequency_modulation_amount = p.fm_amount;
-  patch.timbre_modulation_amount = p.timbre_amount;
-  patch.morph_modulation_amount = p.morph_amount;
-  patch.engine = p.engine;
-  patch.decay = p.decay;
-  patch.lpg_colour = p.lpg_colour;
-  if (restart_arp_) {
-    voice_->chiptune_engine().restart_arpeggio();
-    restart_arp_ = false;
-  }
-  plaits::Modulations mod = {};
-  mod.trigger_patched = true;
+void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat) {
   rendered_high_ = gate_ && !retrigger_;
-  mod.trigger = rendered_high_ ? 1.0f : 0.0f;
   retrigger_ = false;
-  mod.level = 1;
+  const float trigger = rendered_high_ ? 1.0f : 0.0f;
   plaits::Voice::Frame frames[kBlockSize];
-  voice_->Render(patch, mod, frames, kBlockSize, &rng_, pending);
+  if (repeat && p.fm_amount == 0 && p.timbre_amount == 0 && p.morph_amount == 0) {
+    voice_->ContinueMain(trigger, frames, pending);
+  } else {
+    plaits::Patch patch = {};
+    patch.note = p.note - kTuningCorrection;
+    patch.harmonics = p.harmonics;
+    patch.timbre = p.timbre;
+    patch.morph = p.morph;
+    patch.frequency_modulation_amount = p.fm_amount;
+    patch.timbre_modulation_amount = p.timbre_amount;
+    patch.morph_modulation_amount = p.morph_amount;
+    patch.engine = p.engine;
+    patch.decay = p.decay;
+    patch.lpg_colour = p.lpg_colour;
+    if (restart_arp_) {
+      voice_->chiptune_engine().restart_arpeggio();
+      restart_arp_ = false;
+    }
+    plaits::Modulations mod = {};
+    mod.trigger_patched = true;
+    mod.trigger = trigger;
+    mod.level = 1;
+    voice_->Render(patch, mod, frames, kBlockSize, &rng_, pending);
+  }
   if (pending) return;
 #ifdef TWILL_VITA_NEON
   neon::unpack(frames, out, nullptr, kBlockSize);
