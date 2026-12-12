@@ -247,6 +247,31 @@ Five further alternating pairs rendered the default song without helper threads.
 
 A 60-second ordinary playback trial of that package in Vita3K opened Safe at 48 kHz with three primed 1,024-frame slots and three render threads. It logged 229 late renders and 14 empty callbacks out of 2,805 (299 ms of empty output). The isolated host capture had 18 interior quiet intervals of at least 1 ms, totaling 219 ms over the 59.15 seconds between the first and last audible samples. These are separate observations. This run failed the uninterrupted playback target.
 
+### Reusing settled controls and mixing stereo blocks
+
+The next comparison used `b1efc15` as the control. Both engines used NEON, Cortex-A9 optimization, link-time optimization and two helpers. The candidate reused unmodulated controls within a voice batch while advancing triggers and envelopes. It reused wavetable addresses and settled string-machine settings, processed stereo ensemble taps together and skipped unused string excitation output. It also kept stereo sums in registers and exchanged delayed samples directly while limiter history and gain were at unity and the input stayed below the ceiling.
+
+Two Vita3K runs each alternated the engines over five passes of the default song. The table shows total elapsed seconds, median pass seconds, medians of the per-pass block percentiles in milliseconds, the worst block in milliseconds and total blocks over 21.33 ms.
+
+| Run | Engine | Total | Median pass | P50 | P95 | P99 | Max | Late |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Control | 59.262 | 12.755 | 12.48 | 27.82 | 35.49 | 227.07 | 610 |
+| 1 | Candidate | 52.681 | 11.207 | 10.89 | 25.12 | 34.79 | 209.85 | 417 |
+| 2 | Control | 35.136 | 6.535 | 6.05 | 15.06 | 25.61 | 72.89 | 144 |
+| 2 | Candidate | 31.215 | 5.602 | 5.10 | 13.30 | 20.33 | 99.73 | 112 |
+
+All ten passes took less time, saving 11.1% overall. Six had a higher maximum. Separate whole-song runs with two helpers used 76.15 versus 64.53 seconds of host process CPU time across ten pairs, measured from Linux process counters at benchmark markers. Concurrent builds and host load varied. These measurements do not predict physical Vita speed.
+
+All 9,000 paired blocks, 24 oscillator models, 20 whole-song CPU renders and ten master comparisons matched byte for byte. A separate ARM comparison matched 1,640 callbacks with uneven block lengths, instrument edits, sends, filter and limiter changes, modulation and a 64-note pressure fixture.
+
+Across five instrumented candidate passes, voice dispatch took 75.0% of elapsed time, including 11.4% waiting for helpers. Setup took 7.2%, mixing 6.7%, effects 4.1% and master processing 3.2%. Pluck, Pad and Chords accounted for 31.9%, 27.5% and 23.5% of summed, overlapping job times. Eliminating dispatch entirely would leave 4.49 of 17.95 seconds under those timings. That limits a dispatch-only change to about 4× relative to this instrumented candidate. It does not bound changes to the rest of the engine.
+
+The normal `a928f8f` package has SHA-256 `760597509c7c0656e22190f620cdd814d6ab28599c304b218c4602aab1ff8cfb`. Two 60-second Safe runs logged 7 and 24 late renders and 3/2,952 and 4/2,938 empty callbacks. The counts cover the entire session, including startup. Between the first and last audible samples, comparison with phase-aligned references found one silent 256-frame chunk and five skipped chunks in the first capture, then no silent chunks and two skipped chunks in the repeat. Every other complete chunk matched within 0.000060. Neither capture demonstrated uninterrupted output.
+
+A separate diagnostic recorded the indices of empty callbacks and slow renders, then logged them after closing audio. It found three empty callbacks out of 2,940. Callbacks 139 and 140 preceded the first detected sound at 141. Render 139 took 85.71 ms. Callback 2,634 was empty during playback, after renders 2,628–2,631 took 45.44, 26.42, 27.80 and 23.11 ms. Startup alone cannot explain the missed deadlines. The capture had 18 silent and 20 skipped 256-frame chunks. The diagnostic was absent from the normal package.
+
+A further scheduler experiment probed a whole span for notes before scanning individual grids. Five native Linux pairs matched PCM and state. Combined elapsed time changed from 3.353 to 3.333 seconds and CPU time from 4.384 to 4.370 seconds. The change stayed experimental because the difference was below 1%.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
