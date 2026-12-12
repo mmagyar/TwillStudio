@@ -311,6 +311,14 @@ No complete 12-frame or 1,024-frame block in the 32-loop reference matched the s
 
 The release failed the uninterrupted-playback target. The Vita3K results do not establish physical Vita playback quality. Logs and captures use the labels `audit-span-4743c21` and `audit-span-long-4743c21` under `.tmp/vita3k/`.
 
+### First-block deadlines
+
+An isolated build timestamped Safe callback requests, render starts and finishes, voice dispatch and helper waits. It retained the measurements in memory and logged them after closing audio. In a 60-second run, all five empty callbacks (zero-based indices 112–116) waited for the same first audible block. That render began 60 microseconds after the callback freed a slot. It took 156.164 ms, including 135.319 ms dispatching voices and 30.299 ms waiting inside that dispatch. It finished 86.869 ms after its first deadline. No further callback was empty. This trace isolates a cold first render in that run. It does not explain every mid-song miss.
+
+Two experiments each alternated five fresh launches per variant in Vita3K. A separate 16-voice engine rendered two discarded blocks with synthetic silent sample data before live engine creation. Median first audible render time fell from 99.249 to 89.777 ms, but total empty callbacks rose from 11 to 16. The median startup cost was 267.803 ms. Moving the experiment to the render thread with a stopped block before playback took 289–377 ms. All five launches exceeded the 250 ms priming wait and opened with zero slots ready. Total empties rose from 19 to 25, including 22 before the first sound. Both experiments were rejected. The normal package retains the original queue, startup and playback behavior.
+
+The diagnostic logs are `.tmp/vita/span-neon/live23.log`, `open24.log` and `open25.log` in the same directory. Detailed timing records are in the corresponding isolated Vita3K profiles.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
