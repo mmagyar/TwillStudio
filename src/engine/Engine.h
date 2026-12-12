@@ -193,7 +193,7 @@ class Engine {
   void render_sampler_run(Voice& v, float* l, float* r, int n);  // no edges in reach
   void update_modulators(Voice& v, const SnapTrack& t);
   // A voice's grid block, ready to be added up: its samples after the track's level and pan, its
-  // sends and its meter's track. See render_voice.
+  // sends and its meter's track.
   struct VoiceOut {
     float l[kSubBlock], r[kSubBlock];
     float send_c = 0, send_d = 0, send_r = 0;
@@ -207,7 +207,6 @@ class Engine {
   int span_length(int frames, bool playing, double tps);
   void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step);
-  void render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start, bool grid_end, float glide_step, VoiceOut& out);
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
   std::vector<int> jobs_;
   std::vector<VoiceOut> job_out_;

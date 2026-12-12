@@ -971,10 +971,8 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t) {
   }
 }
 
-// One voice's grid block (n samples): its sound after the track's level and pan, and its sends,
-// into `out`, for render_block to add up in voice order. Touches only the voice and `out`, and
-// reads what render_block set up for the block, so voices can render on several threads at once.
-void Engine::render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start, bool grid_end, float glide_step, VoiceOut& out) {
+void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step) {
+  Voice& v = *voices_[size_t(jobs_[k])];
   float main[kSubBlock], aux[kSubBlock], vl[kSubBlock], vr[kSubBlock];
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const int tl = v.track < kMaxTracks ? v.track : 0;
@@ -1005,67 +1003,6 @@ void Engine::render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start
       set_param(set, mod.dest, get_param(set, mod.dest) + amount * (info->max - info->min));
     }
   }
-  if (grid_start) v.tone.set(set.tone, float(kSampleRate));
-  float env_from = 1, env_to = 1;
-  const bool use_adsr = v.instrument == InstrumentType::Sampler || set.tone.amp_mode == 1;
-  if (use_adsr && grid_start) {
-    env_from = v.env.advance(set.tone, kSubBlock, float(kSampleRate));
-    env_to = v.env.level();
-  } else if (use_adsr) {
-    env_from = env_to = v.env.level();
-  }
-  if (v.fade_per_block < 1) {  // a kit slot's decay, on top of the envelope
-    env_from *= v.fade;
-    if (grid_start) v.fade *= v.fade_per_block;
-    env_to *= v.fade;
-    if (v.fade < 0.001f) v.done = true;  // faded out: free it at the end of the grid block
-  }
-
-  if (v.instrument == InstrumentType::Macro) {
-    if (grid_start) v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
-    MacroParams p = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
-    // With the ADSR in charge the low-pass gate stays open and the envelope is applied here, as
-    // a plain amplifier: the gate's own slow closing would otherwise smooth the envelope away
-    // (a retriggered note's attack, for one, would be inaudible).
-    p.level = 1;
-    p.envelope = env_to;  // what the FM, timbre and morph amounts follow
-    p.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
-    v.params = p;
-    v.synth.render(p, main, aux, n);
-    for (int i = 0; i < n; ++i) {
-      const float x = set.macro.output == MacroOutput::Main ? main[i]
-                      : set.macro.output == MacroOutput::Aux ? aux[i]
-                                                             : 0.5f * (main[i] + aux[i]);
-      const float e = use_adsr ? env_from + (env_to - env_from) * float(i + 1) / float(n) : 1.0f;
-      vl[i] = vr[i] = x * e;
-    }
-  } else {
-    v.inc = v.base_inc * (pitch_offset != 0 ? std::exp2(pitch_offset / 12.0) : 1.0);
-    render_sampler(v, vl, vr, n);
-    // The envelope, ramped across the block.
-    if (env_from == env_to) {
-      for (int i = 0; i < n; ++i) vl[i] *= env_to, vr[i] *= env_to;
-    } else {
-      const float step = (env_to - env_from) / float(n);
-      for (int i = 0; i < n; ++i) {
-        const float e = env_from + step * float(i + 1);
-        vl[i] *= e;
-        vr[i] *= e;
-      }
-    }
-  }
-  v.tone.process(vl, vr, n);
-  bool cut_done = false;
-  if (v.cut_left > 0) {  // cut off for a new note: a straight fade to silence
-    for (int i = 0; i < n; ++i) {
-      const float g = float(std::max(0, v.cut_left - i - 1)) / float(kCutSamples);
-      vl[i] *= g;
-      vr[i] *= g;
-    }
-    v.cut_left = std::max(0, v.cut_left - n);
-    cut_done = v.cut_left == 0;
-  }
-
   // Mix. The macro oscillator is mono: equal-power pan. Samples are stereo: balance, plus
   // the kit slot's own pan.
   float gl, gr;
@@ -1079,37 +1016,106 @@ void Engine::render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start
   }
   gl *= track_level * v.gain;
   gr *= track_level * v.gain;
-  float& peak = v.block_peak;
-  float meter = 0;
-  out.tl = tl;
-  out.sends = send_c != 0 || send_d != 0 || send_r != 0;
-  out.send_c = send_c, out.send_d = send_d, out.send_r = send_r;
-  for (int i = 0; i < n; ++i) {
-    const float l = vl[i] * gl, r = vr[i] * gr;
-    out.l[i] = l;
-    out.r[i] = r;
-    peak = std::max(peak, std::max(std::fabs(vl[i]), std::fabs(vr[i])));
-    meter = std::max(meter, std::max(std::fabs(l), std::fabs(r)));
-  }
-  out.meter = meter;
+  for (int j = 0; j < batch_size_; ++j) {
+    VoiceOut& out = job_out_[k * batch_limit_ + j];
+    if (v.track < 0) {
+      out.tl = -1;
+      continue;
+    }
+    const uint64_t voice_clock = clock_ + uint64_t(j * n);
+    if (grid_start) v.tone.set(set.tone, float(kSampleRate));
+    float env_from = 1, env_to = 1;
+    const bool use_adsr = v.instrument == InstrumentType::Sampler || set.tone.amp_mode == 1;
+    if (use_adsr && grid_start) {
+      env_from = v.env.advance(set.tone, kSubBlock, float(kSampleRate));
+      env_to = v.env.level();
+    } else if (use_adsr) {
+      env_from = env_to = v.env.level();
+    }
+    if (v.fade_per_block < 1) {  // a kit slot's decay, on top of the envelope
+      env_from *= v.fade;
+      if (grid_start) v.fade *= v.fade_per_block;
+      env_to *= v.fade;
+      if (v.fade < 0.001f) v.done = true;  // faded out: free it at the end of the grid block
+    }
 
-  if (v.gate > 0) {
-    v.gate -= n;
-    if (v.gate <= 0) release(v, voice_clock);
-    else if (v.one_shot && grid_end && v.env.idle()) v.track = -1;  // choked or hit again: free
-  } else if (grid_end) {
-    v.quiet = peak < kQuietLevel ? v.quiet + 1 : 0;
-    bool finished;
-    if (v.instrument == InstrumentType::Sampler) finished = v.done || v.env.idle();
-    else if (use_adsr) finished = v.env.idle();
-    else finished = v.quiet > kQuietBlocksToFree;
-    if (finished || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;  // free
-  }
-  if (v.instrument == InstrumentType::Sampler && v.done && grid_end) v.track = -1;
-  if (cut_done) v.track = -1;  // faded out after a cut: free
-  if (grid_end) {
-    v.last_peak = peak;
-    peak = 0;
+    if (v.instrument == InstrumentType::Macro) {
+      if (grid_start) v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
+      MacroParams p = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
+      // With the ADSR in charge the low-pass gate stays open and the envelope is applied here, as
+      // a plain amplifier: the gate's own slow closing would otherwise smooth the envelope away
+      // (a retriggered note's attack, for one, would be inaudible).
+      p.level = 1;
+      p.envelope = env_to;  // what the FM, timbre and morph amounts follow
+      p.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
+      v.params = p;
+      v.synth.render(p, main, aux, n);
+      for (int i = 0; i < n; ++i) {
+        const float x = set.macro.output == MacroOutput::Main ? main[i]
+                        : set.macro.output == MacroOutput::Aux ? aux[i]
+                                                               : 0.5f * (main[i] + aux[i]);
+        const float e = use_adsr ? env_from + (env_to - env_from) * float(i + 1) / float(n) : 1.0f;
+        vl[i] = vr[i] = x * e;
+      }
+    } else {
+      v.inc = v.base_inc * (pitch_offset != 0 ? std::exp2(pitch_offset / 12.0) : 1.0);
+      render_sampler(v, vl, vr, n);
+      // The envelope, ramped across the block.
+      if (env_from == env_to) {
+        for (int i = 0; i < n; ++i) vl[i] *= env_to, vr[i] *= env_to;
+      } else {
+        const float step = (env_to - env_from) / float(n);
+        for (int i = 0; i < n; ++i) {
+          const float e = env_from + step * float(i + 1);
+          vl[i] *= e;
+          vr[i] *= e;
+        }
+      }
+    }
+    v.tone.process(vl, vr, n);
+    bool cut_done = false;
+    if (v.cut_left > 0) {  // cut off for a new note: a straight fade to silence
+      for (int i = 0; i < n; ++i) {
+        const float g = float(std::max(0, v.cut_left - i - 1)) / float(kCutSamples);
+        vl[i] *= g;
+        vr[i] *= g;
+      }
+      v.cut_left = std::max(0, v.cut_left - n);
+      cut_done = v.cut_left == 0;
+    }
+
+    float& peak = v.block_peak;
+    float meter = 0;
+    out.tl = tl;
+    out.sends = send_c != 0 || send_d != 0 || send_r != 0;
+    out.send_c = send_c, out.send_d = send_d, out.send_r = send_r;
+    for (int i = 0; i < n; ++i) {
+      const float l = vl[i] * gl, r = vr[i] * gr;
+      out.l[i] = l;
+      out.r[i] = r;
+      peak = std::max(peak, std::max(std::fabs(vl[i]), std::fabs(vr[i])));
+      meter = std::max(meter, std::max(std::fabs(l), std::fabs(r)));
+    }
+    out.meter = meter;
+
+    if (v.gate > 0) {
+      v.gate -= n;
+      if (v.gate <= 0) release(v, voice_clock);
+      else if (v.one_shot && grid_end && v.env.idle()) v.track = -1;  // choked or hit again: free
+    } else if (grid_end) {
+      v.quiet = peak < kQuietLevel ? v.quiet + 1 : 0;
+      bool finished;
+      if (v.instrument == InstrumentType::Sampler) finished = v.done || v.env.idle();
+      else if (use_adsr) finished = v.env.idle();
+      else finished = v.quiet > kQuietBlocksToFree;
+      if (finished || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;  // free
+    }
+    if (v.instrument == InstrumentType::Sampler && v.done && grid_end) v.track = -1;
+    if (cut_done) v.track = -1;  // faded out after a cut: free
+    if (grid_end) {
+      v.last_peak = peak;
+      peak = 0;
+    }
   }
 }
 
@@ -1297,15 +1303,6 @@ int Engine::span_length(int frames, bool playing, double tps) {
   return grids;
 }
 
-void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step) {
-  Voice& v = *voices_[size_t(jobs_[k])];
-  for (int j = 0; j < batch_size_; ++j) {
-    VoiceOut& vo = job_out_[k * batch_limit_ + j];
-    if (v.track < 0) vo.tl = -1;
-    else render_voice(v, clock_ + uint64_t(j * n), n, grid_start, grid_end, glide_step, vo);
-  }
-}
-
 void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
   // The voices that sound in this grid block, in order. Their modulators are updated here, one
   // after another: the random LFOs share one generator.
@@ -1329,8 +1326,6 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
     if (grid_start) update_modulators(v, t);
     jobs_[n_jobs_++] = int(vi);
   }
-  // Each renders on its own (render_voice), then they're added up in voice order, so the sum is
-  // the same however the work was shared out.
   if (in_callback_.load(std::memory_order_relaxed) && n_jobs_ > 1 && (batch_limit_ == 1 || batch_size_ >= 4)) {
     job_n_.store(n, std::memory_order_relaxed);
     job_grid_start_.store(grid_start, std::memory_order_relaxed);

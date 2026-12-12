@@ -110,6 +110,27 @@ The 100× target remains unproven. In a separate instrumented pair the serial wo
 
 The local paired fixture is `.tmp/vita/paired/src/engine/Paired.h`. The timing logs are under `.tmp/vita3k/paired-79763e4.w0miAY` and `.tmp/vita3k/paired-serial.4W69QP`. The two live logs are under `.tmp/vita3k/live-audit-final-79763e4.RA2anB` and `.tmp/vita3k/live-audit-repeat-79763e4.DVrA8i`. Run `bun .tmp/vita/quiet.ts .tmp/vita3k/audit-{final,repeat}-79763e4.f32` and `bun .tmp/vita/align.ts .tmp/vita3k/audit-{final,repeat}-79763e4.f32` to inspect the saved captures.
 
+### Where the optimized engine spends time
+
+Voice rendering and dispatch took 83.2% of elapsed time in five instrumented Vita3K passes of `79763e4`. The render thread spent 11.2% of total elapsed time waiting for helpers within that interval. Other setup and scheduling took 6.4%, mixing 3.1%, effects 3.0% and master processing with metering 3.1%. The intervals covered 98.7% before rounding. Instrumentation increased total time from 24.552 to 25.729 seconds (4.8%) against the same engine without timers.
+
+Each column below divides time spent inside voice jobs by the sum of those job durations across three threads. Jobs overlap and can include descheduling. These shares do not measure CPU cycles or elapsed song time.
+
+| Track  | First quarter | Second | Third | Fourth | Whole song |
+| ------ | ------------- | ------ | ----- | ------ | ---------- |
+| Pluck  |          0.0% |  43.5% | 48.1% |  52.0% |      42.0% |
+| Chords |         41.9% |  27.3% | 21.9% |  20.3% |      25.3% |
+| Pad    |         38.8% |  20.4% | 16.6% |  15.7% |      20.1% |
+| Bass   |         12.3% |   6.0% |  4.9% |   4.6% |       6.0% |
+| Lead   |          0.0% |   0.0% |  5.9% |   5.3% |       3.5% |
+| Drums  |          7.1% |   2.8% |  2.7% |   2.1% |       3.1% |
+
+A separate run sampled every 37th voice call on each thread. Synthesis was the largest measured interval for Pluck, Chords and Pad. The extra probes raised total time by 14.7%, so use that run only to rank candidates. Both profiling runs matched every reference block.
+
+Reusing settings and pan gains within a voice batch reduced elapsed time in ten paired passes against `79763e4`. The two groups of five took 42.399 → 40.004 s and 33.054 → 31.182 s, a combined 5.7% reduction. All 9,000 blocks matched byte for byte. Late blocks fell from 274 to 219 in aggregate, but two passes had more late blocks. These offline comparisons leave live output and hardware timing open.
+
+Local logs are in `.tmp/vita3k/{profile797.1zCLYf,deep797.rZBI7X,span797.9klxRk,span-repeat.CU2VKa}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt`. The two engines shared oscillator code and used the same compiler optimizations and worker counts. Each block reversed the order of the engines. Each pass reversed their starting order.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
