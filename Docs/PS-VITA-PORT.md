@@ -86,7 +86,33 @@ Follow [the Vita build instructions](../BUILDING.md#building-twill-studio) to ru
 
 ## Default-song render timings
 
-The tested changes did not produce a repeatable whole-song speedup. The production engine remains at `d8b819a` for this comparison.
+The `79763e4` engine rendered the eight-bar default song **2.95× faster** in both paired Vita3K passes. No physical Vita result is available for this build.
+
+### Optimized engine and playback
+
+The paired fixture compiled the original engine from `cdeb598` and the optimized engine into the same diagnostic VPK. It alternated which engine ran first on each 1,024-frame block and reversed that order on the second pass. Each pass started from a fresh engine and rendered all 13 factory sample files used by the song at 48 kHz. All 1,800 stereo blocks matched byte for byte. All 24 oscillator comparisons also matched with mixed full and partial calls. The table shows elapsed render times, including worker scheduling. These measurements do not measure energy use or total CPU across cores.
+
+| Vita3K measurement           | Original pass 1 | Optimized pass 1 | Original pass 2 | Optimized pass 2 |
+| ---------------------------- | --------------- | ---------------- | --------------- | ---------------- |
+| Whole song, 19.2 s of audio  | 13.776 s        | 4.664 s          | 13.627 s        | 4.624 s          |
+| Median block                 | 16.17 ms        | 5.03 ms          | 16.12 ms        | 5.02 ms          |
+| 99th percentile              | 28.34 ms        | 11.30 ms         | 27.34 ms        | 10.74 ms         |
+| Maximum                      | 45.09 ms        | 38.08 ms         | 33.31 ms        | 23.97 ms         |
+| Over 21.33 ms per 900 blocks | 169             | 1                | 113             | 1                |
+
+Safe queues three 1,024-frame blocks, up to 64 ms of extra latency. Two helpers can split independent voices across cores between note starts. Scheduling stops a batch at loop and callback boundaries. Automation and active modulators keep the single-grid schedule. Low uses the direct 512-frame callback. Changing from queued Safe to Low during playback takes effect on Stop. The emulator handled simultaneous Start and Right on the setting and subsequently reopened Low and Safe. Injected host failures allocating a batch or creating the first or second helper left zero, zero and one helper respectively. All three rendered the same first-block peak.
+
+The release VPK SHA-256 is `23c9d815fa7e671145766726a6a9d0fcaa5ed93c35655e997d3eb7eb11ff379c`. Two separate 60-second default-song runs on Vita3K OpenGL had 3 and 13 late render blocks. The output queue reported zero empty blocks out of 2,973 and 2,974 device requests respectively. A dedicated PipeWire sink recorded only the matching Vita3K process. Neither recording contained an interior interval of at least 1 ms with both channels at or below 0.00001 in absolute amplitude. A separate stock Safe capture contained 402 such intervals totaling 4.064 s. Host contention varied between runs.
+
+A second check aligned the left channel in 100 ms windows against a three-loop native reference. The first capture shifted by 256 frames (5.33 ms) near 16.8 s. The source of that discrepancy is unknown. The repeat had no shift across all 576 windows and minimum normalized correlation above 0.99999. A zero empty-block count alone cannot establish uninterrupted speaker output.
+
+The 100× target remains unproven. In a separate instrumented pair the serial work after voice dispatch took 0.821 and 0.760 s against stock times of 26.465 and 27.524 s. At those measured costs, making voice work free while leaving this serial work unchanged would cap the improvement at roughly 32× and 36×. This conditional bound includes timer and scheduling overhead. It is not a hardware limit or proof against a redesigned mixer. The final master stage alone took 68–74 ms in five isolated passes, each producing exact output.
+
+The local paired fixture is `.tmp/vita/paired/src/engine/Paired.h`. The timing logs are under `.tmp/vita3k/paired-79763e4.w0miAY` and `.tmp/vita3k/paired-serial.4W69QP`. The two live logs are under `.tmp/vita3k/live-audit-final-79763e4.RA2anB` and `.tmp/vita3k/live-audit-repeat-79763e4.DVrA8i`. Run `bun .tmp/vita/quiet.ts .tmp/vita3k/audit-{final,repeat}-79763e4.f32` and `bun .tmp/vita/align.ts .tmp/vita3k/audit-{final,repeat}-79763e4.f32` to inspect the saved captures.
+
+### Earlier single-thread experiments
+
+The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
 
 The Vita3K offline fixture rendered the eight-bar default song, including 13 resolved factory sample files, from the first frame. Each pass produced 921,600 stereo frames in 900 blocks of 1,024 at 48 kHz. Render timings exclude project setup, sample decoding, output comparison and disk writes. Each block has a 21.33 ms live deadline. This offline experiment measures rendering without the UI or SDL audio device.
 
