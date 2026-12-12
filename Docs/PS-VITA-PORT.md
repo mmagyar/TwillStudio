@@ -272,6 +272,45 @@ A separate diagnostic recorded the indices of empty callbacks and slow renders, 
 
 A further scheduler experiment probed a whole span for notes before scanning individual grids. Five native Linux pairs matched PCM and state. Combined elapsed time changed from 3.353 to 3.333 seconds and CPU time from 4.384 to 4.370 seconds. The change stayed experimental because the difference was below 1%.
 
+### What voice optimization can save
+
+A separate Vita3K comparison timed the original `cdeb598` engine against `a928f8f` with two helpers. Five alternating pairs took 91.108 versus 19.685 seconds (4.63×). The median pass took 14.455 versus 2.817 seconds. Median block P50/P95/P99 fell from 16.87/25.80/30.02 ms to 2.75/5.50/9.66 ms. The worst block rose from 118.91 to 213.51 ms. Late blocks fell from 1,518 to 22. Five additional pairs used 74.97 versus 26.59 seconds of host process CPU time. All 4,500 blocks, 24 oscillator comparisons, ten CPU renders and five master checks matched.
+
+The candidate timed each call to `render_voices`, including worker waits. Subtracting these calls left 1.159, 0.758, 0.574, 0.542 and 0.565 seconds per pass. The corresponding 100× budgets were 309, 176, 145, 139 and 142 ms. Even eliminating the entire measured dispatch cost leaves 3.598 seconds against a combined target of 0.911 seconds. At fixed remaining costs that bounds a voice-only change to 25.3× over the original engine. The remaining work would itself need to run at least 3.95× faster. These elapsed times include timer and scheduling overhead. They do not prove a universal limit or a physical Vita speedup.
+
+### Worker, synthesis and dry-mix comparisons
+
+Each row compares a separate build of `a928f8f` with one candidate in the same Vita3K process. Both engines used NEON and two helpers. Five default-song passes alternated order by callback and pass. Five further pairs measured Linux process CPU time across the emulator process tree. CPU time includes the emulator's other threads. The timing columns give totals in seconds, median pass in seconds, median per-pass block percentiles in milliseconds and maximum block in milliseconds. Late counts use the 21.33 ms deadline. Wins count passes with lower elapsed time. Host load varied between experiments, so compare only within a row.
+
+| Change | Elapsed | CPU | Pass | P50 | P95 | P99 | Max | Late | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wake on work, count completions together | 46.338 → 45.438 | 35.51 → 34.45 | 9.948 → 9.643 | 9.75 → 9.81 | 20.43 → 20.10 | 31.33 → 32.01 | 306.28 → 263.56 | 236 → 242 | 4 |
+| Pad and Pluck | 45.556 → 44.854 | 36.54 → 34.54 | 9.276 → 9.271 | 9.46 → 9.38 | 21.59 → 21.16 | 32.03 → 27.61 | 171.06 → 100.26 | 228 → 191 | 3 |
+| Packed wave coefficients | 21.913 → 21.862 | 31.96 → 31.86 | 4.455 → 4.471 | 4.24 → 4.21 | 9.22 → 9.78 | 16.31 → 18.01 | 70.60 → 90.46 | 29 → 22 | 2 |
+| 32-bit job claims | 20.301 → 20.023 | 32.71 → 34.26 | 2.981 → 3.003 | 2.88 → 2.86 | 7.01 → 6.88 | 12.82 → 13.24 | 169.06 → 150.35 | 32 → 26 | 4 |
+| Dry buses and metering | 47.517 → 46.177 | 35.31 → 34.04 | 9.715 → 9.491 | 9.33 → 9.54 | 20.84 → 18.92 | 29.61 → 28.39 | 178.80 → 165.00 | 184 → 138 | 5 |
+| Dry buses and metering repeat | 13.836 → 13.368 | 27.29 → 27.34 | 2.820 → 2.743 | 2.81 → 2.80 | 5.78 → 5.53 | 9.47 → 8.89 | 50.92 → 44.34 | 5 → 5 | 5 |
+| Direct float output | 16.614 → 17.033 | 33.04 → 33.05 | 3.492 → 3.523 | 3.02 → 3.13 | 8.26 → 7.70 | 13.01 → 12.96 | 65.16 → 58.74 | 8 → 14 | 0 |
+| Pad, Pluck and direct float | 12.065 → 12.205 | 28.76 → 30.28 | 2.343 → 2.346 | 2.45 → 2.47 | 3.92 → 3.92 | 7.54 → 7.07 | 45.49 → 44.38 | 1 → 1 | 1 |
+| Dry buses, Pad and Pluck | 24.506 → 22.947 | 29.59 → 28.70 | 4.203 → 3.934 | 4.05 → 3.80 | 9.80 → 8.99 | 14.40 → 13.78 | 75.73 → 86.93 | 43 → 36 | 5 |
+| Dry buses, Pad and Pluck repeat | 19.674 → 18.856 | 29.14 → 28.02 | 3.980 → 3.805 | 3.84 → 3.67 | 8.43 → 8.01 | 13.29 → 12.93 | 66.27 → 52.71 | 17 → 11 | 5 |
+
+The final combination took less time on all ten passes. Total elapsed time fell 5.4% from 44.180 to 41.803 seconds, host CPU time fell 3.4% from 58.73 to 56.72 seconds and late blocks fell from 60 to 47. The first run's maximum rose. These offline tests have no output queue. Each row matched all 4,500 blocks, 24 oscillators, ten CPU renders and five master checks. The final combination also matched 1,640 callbacks with uneven lengths, edits, modulation, effects, model switches and a 64-note pressure fixture.
+
+The mixer clears send buses only when needed and uses NEON to measure stereo peaks. A new delay advances through its empty ring without reading silence when its time has settled. Effects tails still run. Four native tests with delayed first input, tempo changes and varying block sizes produced 4.4 million stereo frames byte-identical to the control. Pad reuses oscillator offsets until the segment changes and mixes both channels during filtering. Pluck skips filtering zero excitation on strings that have never been excited.
+
+Neither scheduling trial established a repeatable gain. The 192 KiB coefficient array saved less than 1% and the direct float conversion lost all five pairs. These changes stayed experimental. The paired harnesses and logs are under `.tmp/vita/span-neon/`. Runs 20 and 22 used the final combination, 21 checked edits and pressure, and 17 measured the original engine against `a928f8f`.
+
+### Live verification of 4743c21
+
+The normal `TWIL00001` release has SHA-256 `bcbe1fd537b3f19d91c4d60a940ac83a5b1abe9b9c18381a33f8f3808f74422f`. The archive and embedded revision passed verification. The executable contained NEON instructions. The build omitted the Dev controller and network libraries. Both host test targets passed, including 159 application tests. Native PCM and engine state matched for the default song, live edits and voice pressure.
+
+Both Vita3K runs used Safe at 48 kHz, three primed 1,024-frame slots and three render threads. The 60-second run logged 12 late renders and 2 empty callbacks out of 2,956. Its isolated capture contained two silent and three skipped 256-frame chunks. The ten-minute run logged 77 late renders and 3 empty callbacks out of 28,209, equivalent to 64 ms of empty output. The host capture contained 17 interior quiet intervals totaling 144 ms. The longest lasted 42.67 ms near 575.13 seconds. Comparison against the phase-aligned reference found 112,289 matching chunks, 27 silent chunks, 49 skipped chunks and no unclassified chunks. The maximum absolute difference on matched samples was below 0.000060. Queue counts span the session, while capture counts exclude leading and trailing silence. The queue misses cannot explain all captured gaps.
+
+No complete 12-frame or 1,024-frame block in the 32-loop reference matched the same position in the previous loop (0/2,380,800 and 0/27,900). Reusing the previous loop's final mix would change the audio. This comparison does not rule out sharing intermediate calculations.
+
+The release failed the uninterrupted-playback target. The Vita3K results do not establish physical Vita playback quality. Logs and captures use the labels `audit-span-4743c21` and `audit-span-long-4743c21` under `.tmp/vita3k/`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
