@@ -161,6 +161,16 @@ Against `66ade94`, two sets of five uninstrumented Vita3K passes took 18.181 →
 
 Native comparisons covered 64 simultaneous voices, odd callback lengths, automation, loop changes and transport edits. Output, position, voice counts and measured peaks matched the previous engine. Address and undefined behavior sanitizers passed for the renderer and sample decoder on those fixtures. Local logs are under `.tmp/vita3k/{sched-sweep.TsDeda,sched-packed.ovTW0v,sched-full.rCRKkY,sched-full2.3URkSM}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt` and `.tmp/vita/sched66/{full-pressure,full-edits,timings,failures}.log`.
 
+### Separating Twill output from the host recording
+
+The `8d7b718` VPK still missed the ten-minute continuity target. In 602.708 seconds of Safe playback, Twill logged 837 late renders and 17 empty blocks in 28,345 device requests. Those empty blocks represent 363 ms of silence. The recording contained 84 quiet runs totaling 827 ms, with a maximum of 32 ms. Host load differed from the earlier `66ade94` run, so the change from 45 empty blocks to 17 does not isolate a scheduler effect.
+
+A separate diagnostic build saved every sixteenth stereo frame copied into the SDL output buffer, then wrote those samples to disk after device shutdown. In a 125-second run, Twill reported zero empty blocks in 5,992 requests. Every one of the 751,488 sampled channel values from playback onward matched a native reference with one stopped callback before Play. The host recording still contained seven silent 256-frame chunks and skipped eight other 256-frame chunks. All 23,470 non-silent chunks matched the sampled callback sequence after accounting for these shifts, within 0.000065 absolute amplitude. This locates those discontinuities downstream of Twill's callback. It does not identify which emulator, host audio or recording component introduced them.
+
+Five paired default-song passes against `cdeb598` took 123.119 → 44.312 seconds (2.78×) on the shared Vita3K host. All 4,500 blocks matched. Late renders fell from 2,997 to 109. The release VPK SHA-256 is `5afa2fb7c488cf561d690078972cd9ce1c28043230967dfef7d55c842d4ad53f`. The diagnostic recorder is absent from that package.
+
+Local logs are in `.tmp/vita3k/{sched-stock.rly1Te,live-audit-8d7b718-long.dTKl0X,live-audit-8d7b718-tap.z5Kd8c}/data/Vita3K/Vita3K/ux0/data/TwillStudio/log.txt`. Run `bun .tmp/vita/sched66/compare-tap.ts .tmp/vita/sched66/one.f32 .tmp/vita3k/live-audit-8d7b718-tap.z5Kd8c/data/Vita3K/Vita3K/ux0/data/TwillStudio/tap.f32 .tmp/vita3k/audit-8d7b718-tap.f32` for the callback comparison.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
