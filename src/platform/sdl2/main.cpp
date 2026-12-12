@@ -11,6 +11,9 @@
 #endif
 
 #include "app/App.h"
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
 #include "app/Splash.h"
 #include "gfx/Canvas.h"
 #include "platform/sdl2/Sdl2Platform.h"
@@ -42,6 +45,9 @@ struct Loop {
   twill::Canvas& canvas;
   const char* screenshot;
   twill::InputState input;
+#ifdef TWILL_VITA_DEV
+  twill::dev::Controller* controller = nullptr;
+#endif
   int frames = 0, frames_shown = 0, idle_frames = 0;
 
   // False once the app has quit.
@@ -52,6 +58,9 @@ struct Loop {
     }();
     const uint64_t t0 = platform.micros();
     platform.poll_input(input);
+#ifdef TWILL_VITA_DEV
+    controller->filter(input);
+#endif
     const bool clicked = !input.pointer.empty();
     const uint64_t t1 = platform.micros();
     twill::Size size = platform.display_size();
@@ -164,11 +173,20 @@ int main(int, char**) {
   if (const char* v = std::getenv("TWILL_VIEW"))
     if (std::string(v) == "roll") app.show(twill::App::View::PianoRoll);
 
+#ifdef TWILL_VITA_DEV
+  twill::dev::Controller controller(app);
+#endif
   Loop loop(platform, app, canvas, screenshot);
+#ifdef TWILL_VITA_DEV
+  loop.controller = &controller;
+#endif
   for (;;) {
     platform.wait_while_asleep();
     const uint64_t t0 = platform.micros();
     if (!loop.step()) break;
+#ifdef TWILL_VITA_DEV
+    controller.poll();
+#endif
     const uint64_t spent = platform.micros() - t0;
     if (spent < 15000) SDL_Delay(Uint32((16667 - spent) / 1000));
   }

@@ -1,4 +1,7 @@
 #include "engine/Engine.h"
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -107,6 +110,9 @@ Engine::~Engine() {
   }
   Snapshot* s;
   while (incoming_.pop(s)) delete s;
+#ifdef TWILL_VITA_DEV
+  deferred_.reset();
+#endif
   collect_garbage();
   for (Snapshot* p : pending_free_) delete p;
   delete snap_;
@@ -121,18 +127,33 @@ void Engine::sounding_zones(int track, std::vector<int>& out) const {
 }
 
 void Engine::submit(std::unique_ptr<Snapshot> snapshot) {
+#ifdef TWILL_VITA_DEV
+  deferred_ = std::move(snapshot);
+  collect_garbage();
+#else
   collect_garbage();
   Snapshot* s = snapshot.release();
-  if (!incoming_.push(s)) delete s;  // the audio thread is far behind; drop this one
+  if (!incoming_.push(s)) delete s;
+#endif
 }
 
 void Engine::collect_garbage() {
   Snapshot* s;
   while (outgoing_.pop(s)) delete s;
+#ifdef TWILL_VITA_DEV
+  if (deferred_ && incoming_.push(deferred_.get())) deferred_.release();
+#endif
 }
 
 void Engine::play() {
-  if (commands_.push(Command{Command::Play, 0, 0, 0, nullptr})) play_requested_ = true;
+#ifdef TWILL_VITA_DEV
+  ready_after_ = callbacks() + 2;
+  const auto limit = next_limit_;
+  next_limit_ = 0;
+#else
+  constexpr unsigned limit = 0;
+#endif
+  if (commands_.push(Command{Command::Play, 0, 0, double(limit), nullptr})) play_requested_ = true;
 }
 void Engine::stop() {
   if (commands_.push(Command{Command::Stop, 0, 0, 0, nullptr})) play_requested_ = false;
@@ -141,9 +162,15 @@ void Engine::set_tempo_override(double bpm) { commands_.push(Command{Command::Te
 void Engine::locate(Tick t) { commands_.push(Command{Command::Locate, 0, 0, double(t), nullptr}); }
 void Engine::audition(int track, uint8_t pitch, float seconds) {
   commands_.push(Command{Command::Audition, track, pitch, double(seconds), nullptr});
+#ifdef TWILL_VITA_DEV
+  ready_after_ = callbacks() + 2;
+#endif
 }
 void Engine::live_note(int track, uint8_t pitch, uint8_t velocity) {
   commands_.push(Command{velocity ? Command::LiveOn : Command::LiveOff, track, pitch, double(velocity), nullptr});
+#ifdef TWILL_VITA_DEV
+  ready_after_ = callbacks() + 2;
+#endif
 }
 
 void Engine::midi_note(const SnapTrack& t, uint8_t pitch, uint8_t velocity, int64_t gate) {
@@ -199,11 +226,39 @@ void Engine::flush_midi_notes() {
 
 void Engine::preview(const SampleData* sample) {
   commands_.push(Command{Command::Preview, 0, 0, 0, sample});
+#ifdef TWILL_VITA_DEV
+  ready_after_ = preview_fence_ = callbacks() + 2;
+#endif
 }
+
+#ifdef TWILL_VITA_DEV
+void Engine::finish_dev_block(unsigned frames) {
+  active_preview_ = preview_;
+  if (!playing()) {
+    const bool silent = !preview_ && std::none_of(voices_.begin(), voices_.end(),
+                                                 [](const auto& voice) { return voice->track >= 0; });
+    quiet_callback_ = silent ? callbacks() : 0;
+  } else {
+    quiet_callback_ = 0;
+  }
+  if (!remaining_) return;
+  if (remaining_ > frames) {
+    remaining_ -= frames;
+    return;
+  }
+  play_requested_ = false;
+  apply_command(Command{Command::Stop, 0, 0, 0, nullptr});
+  benchmark_done_ = true;
+}
+#endif
 
 void Engine::apply_command(const Command& c) {
   switch (c.kind) {
     case Command::Play:
+#ifdef TWILL_VITA_DEV
+      remaining_ = unsigned(c.value);
+      if (remaining_) grid_origin_ = clock_;
+#endif
       reset_midi_cc();  // lanes send their values again from here
       if (!playing_.load() && snap_ && snap_->midi_clock_out) {
         midi_out(MidiMessage{0xFA, 0, 0}, clock_);  // start; the first clock goes with it
@@ -229,6 +284,9 @@ void Engine::apply_command(const Command& c) {
       anchor_clock_ = clock_;
       break;
     case Command::Stop:
+#ifdef TWILL_VITA_DEV
+      remaining_ = 0;
+#endif
       if (playing_.load() && snap_ && snap_->midi_clock_out) midi_out(MidiMessage{0xFC, 0, 0}, clock_);
       playing_.store(false);
       release_all();
@@ -276,6 +334,9 @@ void Engine::apply_command(const Command& c) {
       break;
     case Command::Preview:
       preview_ = c.sample;
+#ifdef TWILL_VITA_DEV
+      active_preview_ = preview_;
+#endif
       preview_pos_ = 0;
       break;
     case Command::LiveOn:
@@ -1181,7 +1242,13 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       }
     }
 #endif
+#ifdef TWILL_VITA_DEV
+    auto begin = dev::now();
+#endif
     claim_jobs();
+#ifdef TWILL_VITA_DEV
+    dev::helper_us.fetch_add(dev::now() - begin, std::memory_order_relaxed);
+#endif
 #ifndef __vita__
     // Nothing left to take: spin a little for the next grid block's voices (they come microseconds
     // apart while a callback renders), then sleep until there is work. A helper never holds its core
@@ -1421,9 +1488,14 @@ void Engine::render_block(float* out, int frames) {
     // A callback can end partway through a grid block; the rest of it comes next callback. Work
     // that happens once per block runs at its start (grid_start) or end (grid_end) only, so a
     // split block behaves exactly like a whole one.
-    const int n = std::min(int(kSubBlock - clock_ % kSubBlock), frames - pos);
-    const bool grid_start = clock_ % kSubBlock == 0;
-    const bool grid_end = (clock_ + uint64_t(n)) % kSubBlock == 0;
+#ifdef TWILL_VITA_DEV
+    const auto grid_clock = clock_ - grid_origin_;
+#else
+    const auto grid_clock = clock_;
+#endif
+    const int n = std::min(int(kSubBlock - grid_clock % kSubBlock), frames - pos);
+    const bool grid_start = grid_clock % kSubBlock == 0;
+    const bool grid_end = (grid_clock + uint64_t(n)) % kSubBlock == 0;
 #if TWILL_PLUGINS
     // A plugin block ends here: each plugin plays it, and it sounds over the one starting.
     if (clock_ % kPluginBlock == 0) run_plugins();

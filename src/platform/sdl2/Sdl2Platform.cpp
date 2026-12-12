@@ -5,6 +5,9 @@
 #include "platform/sdl2/SystemMidi.h"
 #ifdef __vita__
 #include "platform/vita/Storage.h"
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
 #include <malloc.h>
 #include <psp2/io/stat.h>
 
@@ -189,7 +192,11 @@ Sdl2Platform::~Sdl2Platform() {
 
 bool Sdl2Platform::init() {
 #ifdef __vita__
+#ifdef TWILL_VITA_DEV
+  data_dir_ = "ux0:/data/TwillDev/";
+#else
   data_dir_ = "ux0:/data/TwillStudio/";
+#endif
   if (!make_dir(data_dir_.c_str())) return false;
   log_file_ = std::fopen((data_dir_ + "log.txt").c_str(), "w");
 #endif
@@ -1150,6 +1157,9 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
     if (frames != self->audio_info_.block_frames || SDL_SemTryWait(self->render_ready_) != 0) {
       std::memset(stream, 0, len);
       ++self->render_empty_;
+#ifdef TWILL_VITA_DEV
+      ++dev::empty;
+#endif
       return;
     }
     const float* samples = self->render_pcm_.get() + self->render_read_ * frames * 2;

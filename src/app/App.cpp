@@ -1,4 +1,7 @@
 #include "app/App.h"
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -94,7 +97,14 @@ bool App::open_audio() {
     auto render = [](void* u, float* buffer, int n) {
       auto& app = *static_cast<App*>(u);
 #ifdef __vita__
+#ifdef TWILL_VITA_DEV
+      auto begin = dev::now();
+#endif
       app.engine_->render(buffer, n, app.p_.audio_info().queued_frames > 0);
+#ifdef TWILL_VITA_DEV
+      dev::record(begin, n, app.engine_->playing());
+      app.engine_->finish_dev_block(n);
+#endif
 #else
       app.engine_->render(buffer, n);
 #endif
@@ -127,6 +137,14 @@ bool App::open_audio() {
 }
 
 void App::set_safe_audio(bool on) {
+#ifdef TWILL_VITA_DEV
+  if (!audio_ok_) {
+    audio_pref_ = on ? 1 : 0;
+    p_.audio_close();
+    if (open_audio()) save_settings();
+    return;
+  }
+#endif
   if (on == safe_audio() && audio_pref_ >= 0) return;
   const bool reopen = on != safe_audio();
   audio_pref_ = on ? 1 : 0;
@@ -136,7 +154,11 @@ void App::set_safe_audio(bool on) {
     audio_change_pending_ = false;
     return;
   }
+#ifdef TWILL_VITA_DEV
+  if (engine_->transport_active()) {
+#else
   if (p_.audio_info().queued_frames && engine_->transport_active()) {
+#endif
     audio_change_pending_ = true;
     return;
   }
@@ -373,6 +395,19 @@ void App::pump_loads() {
   }
 }
 
+#ifdef TWILL_VITA_DEV
+bool App::dev_idle() const {
+  const bool retiring = std::any_of(unused_samples_.begin(), unused_samples_.end(), [this](const auto& entry) {
+    auto it = samples_.find(entry.first);
+    return it != samples_.end() && it->second.use_count() == 1;
+  });
+  return !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
+         loader_->idle() && load_queue_.empty() && pick_.path.empty() &&
+         (!audio_ok_ || (!retiring && synced_loads_ == loads_done_ &&
+                         engine_->playing_revision() == snapshot_counter_));
+}
+#endif
+
 void App::finish_loading() {
   while (!loader_->idle() || !load_queue_.empty()) {
     loader_->wait();
@@ -498,6 +533,10 @@ void App::free_unused_samples() {
     } else if (it->second.use_count() > 1) {  // held elsewhere (a preview, the waveform)
       u->second.callbacks = callbacks;
       ++it;
+#ifdef TWILL_VITA_DEV
+    } else if (dev_benchmark || engine_->preview_may_read(it->second.get())) {
+      ++it;
+#endif
     } else if (engine_->playing_revision() >= u->second.snapshot && callbacks >= u->second.callbacks + 2) {
       unused_samples_.erase(u);
       it = samples_.erase(it);
@@ -1610,7 +1649,7 @@ const char* App::sound_name(const Track& t) {
   return "?";
 }
 
-void App::step_sound(int track, int step) {
+void App::step_sound(int track, int step, bool preview) {
   if (track < 0 || track >= int(project_.tracks.size())) return;
   Track t = project_.tracks[size_t(track)];
   int i = (sound_index(t) + step + kNumSounds) % kNumSounds;
@@ -1635,7 +1674,7 @@ void App::step_sound(int track, int step) {
 #endif
   }
   history_.change_track(track, t);
-  if (t.instrument == InstrumentType::MidiOut) return;
+  if (!preview || t.instrument == InstrumentType::MidiOut) return;
   // A kit's first drum (the kick), else middle C.
   audition(track, t.instrument == InstrumentType::Sampler && t.sampler.mode == SamplerMode::Kit ? kKitFirstNote : 60);
 }
@@ -1797,6 +1836,9 @@ void App::play_from(Tick position) {
 void App::sync_engine() {
   if (history_.revision() == synced_revision_ && transport_changes_ == synced_transport_ && loads_done_ == synced_loads_)
     return;
+#ifdef TWILL_VITA_DEV
+  unused_checked_us_ = 0;
+#endif
   synced_revision_ = history_.revision();
   synced_transport_ = transport_changes_;
   synced_loads_ = loads_done_;

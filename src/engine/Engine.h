@@ -65,6 +65,15 @@ class Engine {
   void submit(std::unique_ptr<Snapshot> snapshot);  // the audio thread switches to it at once
   void collect_garbage();                            // frees snapshots the audio thread let go of
   void play();
+#ifdef TWILL_VITA_DEV
+  void limit_next_play(unsigned frames) { next_limit_ = frames; }
+  bool benchmark_ready() const { return quiet_callback_.load() >= ready_after_; }
+  bool preview_may_read(const SampleData* sample) const {
+    return callbacks() < preview_fence_ || active_preview_.load() == sample;
+  }
+  void finish_dev_block(unsigned frames);
+  bool benchmark_done() { return benchmark_done_.exchange(false); }
+#endif
   void stop();                                       // stops and silences
   void locate(Tick position);
   // Plays at this tempo instead of the project's (following an external MIDI clock); 0 goes back.
@@ -272,11 +281,23 @@ class Engine {
   void reset_midi_cc();
 
   // Shared.
+#ifdef TWILL_VITA_DEV
+  std::unique_ptr<Snapshot> deferred_;
+#endif
   SpscQueue<Snapshot*, 16> incoming_;
   SpscQueue<Snapshot*, 16> outgoing_;
   SpscQueue<Command, 64> commands_;
   SpscQueue<MidiEvent, 1024> midi_out_;
+#ifdef TWILL_VITA_DEV
+  unsigned next_limit_ = 0, remaining_ = 0;
+  uint64_t ready_after_ = 1, preview_fence_ = 0, grid_origin_ = 0;
+  std::atomic<const SampleData*> active_preview_{nullptr};
+  std::atomic<uint64_t> quiet_callback_{0};
+  std::atomic<bool> benchmark_done_{false};
+  std::atomic<bool> play_requested_{false};
+#else
   bool play_requested_ = false;
+#endif
   std::atomic<bool> playing_{false};
   std::atomic<Tick> position_{0};
   std::atomic<uint64_t> revision_{0};

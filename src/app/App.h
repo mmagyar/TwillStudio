@@ -173,7 +173,7 @@ class App {
 #endif
   static int sound_index(const Track& t);
   static const char* sound_name(const Track& t);
-  void step_sound(int track, int step);  // one undo step; plays a note to hear it
+  void step_sound(int track, int step, bool preview = true);  // one undo step; plays a note to hear it
   void invalidate(const Rect& r);
   void invalidate_all();
   Rect content_rect() const { return content_; }
@@ -207,6 +207,10 @@ class App {
   void message(const std::string& text, int seconds = 2);  // shown briefly in the hint bar
   const std::string& message_text() const { return message_; }  // the last, for tests
   bool audio_ok() const { return audio_ok_; }
+#ifdef TWILL_VITA_DEV
+  bool dev_idle() const;
+  bool dev_benchmark = false;
+#endif
   static constexpr const char* kNoSoundMessage = "No sound: the audio device didn't open (see log.txt)";
   // Adds the project file actions (save, load, new, render) to a settings panel's fields.
   // The settings menu's song, export and MIDI rows.
