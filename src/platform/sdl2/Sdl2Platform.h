@@ -149,7 +149,7 @@ class Sdl2Platform : public Platform {
   float ui_scale_ = 1;
 
 #ifdef __vita__
-  static constexpr unsigned kRenderSlots = 2;
+  static constexpr unsigned kRenderSlots = 3;
   static int render_ahead(void* platform);
   SDL_Thread* render_thread_ = nullptr;
   SDL_sem* render_space_ = nullptr;

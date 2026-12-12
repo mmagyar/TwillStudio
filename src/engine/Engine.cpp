@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <system_error>
 #include <cmath>
 
 namespace twill {
@@ -1111,16 +1112,27 @@ void Engine::render_voice(Voice& v, uint64_t voice_clock, int n, bool grid_start
 void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow,
                            bool batch_voices) {
 #ifndef __EMSCRIPTEN__
-#if !TWILL_PLUGINS
-  if (batch_voices && count > 0) {
-    batch_limit_ = 48;
-    job_out_.resize(voices_.size() * batch_limit_);
-  }
-#else
-  (void)batch_voices;
+#ifdef __vita__
+  try {
 #endif
-  for (int i = 0; i < count && workers_.size() < 7; ++i)
-    workers_.emplace_back([this, set_priority, follow] { worker_main(set_priority, follow); });
+#if !TWILL_PLUGINS
+    if (batch_voices && count > 0) {
+      constexpr int span = 48;
+      job_out_.resize(voices_.size() * span);
+      batch_limit_ = span;
+    }
+#else
+    (void)batch_voices;
+#endif
+    for (int i = 0; i < count && workers_.size() < 7; ++i)
+      workers_.emplace_back([this, set_priority, follow] { worker_main(set_priority, follow); });
+#ifdef __vita__
+  } catch (const std::bad_alloc&) {
+    if (workers_.empty()) batch_limit_ = 1;
+  } catch (const std::system_error&) {
+    if (workers_.empty()) batch_limit_ = 1;
+  }
+#endif
 #else
   (void)count, (void)set_priority, (void)follow, (void)batch_voices;
 #endif

@@ -4352,6 +4352,23 @@ void test_audio_buffer_setting() {
   fresh.set_safe_audio(false);  // chosen: Low stays Low
   CHECK(!fresh.safe_audio() && pw.opened_block == 256);
   fresh.stop();
+
+  UiDriver queued;
+  queued.app.set_safe_audio(true);
+  const int initial = queued.platform.opened_block;
+  queued.platform.queued_frames = initial;
+  queued.app.engine().play();
+  float audio[512];
+  queued.app.engine().render(audio, 256);
+  CHECK(queued.app.engine().playing());
+  queued.app.set_safe_audio(false);
+  CHECK(queued.platform.opened_block == initial);
+  queued.app.set_safe_audio(true);
+  queued.app.set_safe_audio(false);
+  queued.app.engine().stop();
+  queued.app.engine().render(audio, 256);
+  queued.app.frame({}, queued.canvas);
+  CHECK(queued.platform.opened_block < initial);
 }
 
 void test_ui_project_tempo() {

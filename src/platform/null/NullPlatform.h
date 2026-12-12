@@ -90,7 +90,8 @@ class NullPlatform : public Platform {
     monitor_channel = channel;
     monitor_gain = gain;
   }
-  AudioInfo audio_info() const override { return {audio_rate, 256}; }
+  int queued_frames = 0;
+  AudioInfo audio_info() const override { return {audio_rate, 256, queued_frames}; }
   void audio_close() override {}
   Size display_size() const override { return size_; }
   float ui_scale() const override { return scale_; }

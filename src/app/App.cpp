@@ -112,7 +112,7 @@ bool App::open_audio() {
   if (!ok) message(kNoSoundMessage, 8);
   // MIDI out leaves when the audio around it reaches the speaker: about two blocks after rendering
   // (plus the master limiter's look-ahead).
-  output_latency_ = 2 * ai.block_frames + Engine::kOutputDelay;
+  output_latency_ = 2 * ai.block_frames + ai.queued_frames + Engine::kOutputDelay;
   block_frames_ = std::max(1, ai.block_frames);
   midi_sender_->set_latency_us(int64_t(output_latency_) * 1000000 / std::max(1, ai.sample_rate));
   return ok;
@@ -124,13 +124,26 @@ void App::set_safe_audio(bool on) {
   audio_pref_ = on ? 1 : 0;
   save_settings();
   if (!reopen) return;
+  if (audio_change_pending_) {
+    audio_change_pending_ = false;
+    return;
+  }
+  if (p_.audio_info().queued_frames && engine_->playing()) {
+    audio_change_pending_ = true;
+    return;
+  }
   p_.audio_close();
   open_audio();
 }
 
 std::string App::audio_buffer_text() const {
+  if (audio_change_pending_) return safe_audio() ? "Safe on stop" : "Low on stop";
   const AudioInfo ai = p_.audio_info();
   char b[32];
+  if (ai.queued_frames && ai.sample_rate > 0) {
+    std::snprintf(b, sizeof b, "Safe, %d ms ahead", int(ai.queued_frames * 1000.0 / ai.sample_rate + 0.5));
+    return b;
+  }
   std::snprintf(b, sizeof b, "%s, %d ms", safe_audio() ? "Safe" : "Low",
                 ai.sample_rate > 0 ? int(ai.block_frames * 1000.0 / ai.sample_rate + 0.5) : 0);
   return b;
@@ -1813,6 +1826,12 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   const uint64_t now = p_.micros();
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
+  if (audio_change_pending_ && !engine_->playing() && !quit_) {
+    audio_change_pending_ = false;
+    p_.audio_close();
+    open_audio();
+    if (inspector_open()) invalidate(inspector_rect_);
+  }
   if (canvas.width() != size_.w || canvas.height() != size_.h) layout(canvas);
   // Twice a second: the audio load's peak into the last 3 s, and a live panel redrawn to show it.
   if (now - live_redraw_us_ >= 500000) {

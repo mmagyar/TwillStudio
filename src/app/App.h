@@ -363,6 +363,7 @@ class App {
   int output_latency_ = 0;     // frames from rendering to the speaker
   int block_frames_ = 256;
   int audio_pref_ = -1;  // the Audio buffer the user chose: 0 Low, 1 Safe, -1 not chosen
+  bool audio_change_pending_ = false;
   bool open_audio();  // with the buffer the setting asks for; logs what the device gave
   void load_settings();
   bool auto_names_ = true;

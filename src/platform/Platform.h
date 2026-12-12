@@ -62,6 +62,7 @@ using AudioCallback = void (*)(void* user, float* out, int frames);
 struct AudioInfo {
   int sample_rate = 0;
   int block_frames = 0;  // frames per callback, as granted by the device
+  int queued_frames = 0;
 };
 
 // The battery, as far as the system says. `present` is false where there's none (a desktop, the

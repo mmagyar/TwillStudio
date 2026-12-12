@@ -665,10 +665,18 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
     render_stop_.store(false);
     render_space_ = SDL_CreateSemaphore(kRenderSlots);
     render_ready_ = SDL_CreateSemaphore(0);
+    audio_info_.queued_frames = int(kRenderSlots) * have.samples;
     if (render_pcm_ && render_space_ && render_ready_)
       render_thread_ = SDL_CreateThread(render_ahead, "twill-render", this);
-    if (render_thread_) log("Safe audio: %u render slots, %d ms each", kRenderSlots, 1000 * have.samples / rate);
-    else log("Safe audio using direct callback: %s", SDL_GetError());
+    if (render_thread_) {
+      unsigned primed = 0;
+      while (primed < kRenderSlots && SDL_SemWaitTimeout(render_ready_, 250) == 0) ++primed;
+      for (unsigned i = 0; i < primed; ++i) SDL_SemPost(render_ready_);
+      log("Safe audio: %u render slots, %d ms each, %u primed", kRenderSlots, 1000 * have.samples / rate, primed);
+    } else {
+      audio_info_.queued_frames = 0;
+      log("Safe audio using direct callback: %s", SDL_GetError());
+    }
   }
 #endif
   SDL_PauseAudioDevice(audio_dev_, 0);
@@ -1138,9 +1146,7 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #ifdef __vita__
   if (self->render_thread_) {
     ++self->render_calls_;
-    const int rate = self->audio_info_.sample_rate;
-    if (frames != self->audio_info_.block_frames ||
-        SDL_SemWaitTimeout(self->render_ready_, Uint32(1000 * frames / rate)) != 0) {
+    if (frames != self->audio_info_.block_frames || SDL_SemTryWait(self->render_ready_) != 0) {
       std::memset(stream, 0, len);
       ++self->render_empty_;
       return;
