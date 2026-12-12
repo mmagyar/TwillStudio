@@ -103,6 +103,51 @@ Input files and sample decoding must fit in the available Vita heap. See [the Vi
 The port supports audio output. MIDI, microphone capture, and touch are disabled.
 Vita uses the standard SDL2 64-voice pool with no separate synth cap. Low requests 512 frames and Safe requests 1024 frames.
 
+### Vita Dev diagnostics
+
+Build `TwillDev.vpk` with `cmake --preset vita -DTWILL_VITA_DEV=ON` followed by `cmake --build --preset vita`.
+This separate title (`TWLD00001`) uses `ux0:/data/TwillDev/`. Set `-DTWILL_VITA_DEV=OFF` when returning to the normal build.
+Use Node.js 24 and a private LAN. Allow UDP port 42836 on the controller computer.
+Run one controller command at a time.
+
+1. For a first installation, replace the example address with the computer's LAN address.
+   Run `node tools/vita-dev.ts ~/.twill-vita-pair pair 192.168.1.10`.
+   Copy the resulting file to `ux0:/data/TwillDev/pair.bin` over a trusted connection.
+   Keep the same pair on updates.
+2. Install the Dev package in VitaShell and launch Dev. Run `node tools/vita-dev.ts ~/.twill-vita-pair watch 10` to check the connection.
+3. Run `node tools/vita-dev.ts ~/.twill-vita-pair follow ~/.twill-reports` to collect diagnostics while playback is stopped.
+   Leave the command running and reopen Dev after a crash. It reconnects automatically. Use `collect` for one download.
+
+On startup Dev saves up to the last 256 KiB of the previous log and retains the latest log without a clean exit marker.
+An interrupted session can also mean a forced exit.
+Dev looks in `ux0:/data/` for the newest supported completed `.psp2dmp` with its title ID in the process record.
+It skips temporary files, unrecognized formats and dumps over 32 MiB compressed or 64 MiB uncompressed.
+If archiving fails, Dev keeps the old log in place and serves its tail as the previous log. Free space and relaunch to resume logging.
+A dump can predate the latest session. The controller names files by content hash.
+Diagnostic transfers are encrypted. Keep the pairing file and downloaded dumps private because process memory can include credentials and project data.
+
+### Signed Dev updates in Vita3K
+
+Vita3K can start a signed Dev executable from a second slot and retain it across restarts.
+The physical Vita verified the transfer but could not open that slot for writing (`update=-8`).
+Use normal app permissions. These steps target a disposable Vita3K profile.
+
+1. Generate a separate signing key with `node tools/vita-release.ts ~/.twill-signing init`.
+   Keep the private key outside the repository. Copy only `~/.twill-signing.pub` to `update.pub` in the source root.
+2. Configure Dev with `-DTWILL_DEV_BUILD=0` and build the launcher VPK.
+   Install it in the emulator and pair it as described above. Keep the default Demo stopped.
+3. Reconfigure with `cmake --preset vita -DTWILL_VITA_DEV=ON -DTWILL_DEV_BUILD=1`.
+   Run `cmake --build --preset vita`. Sign the executable with
+   `node tools/vita-release.ts ~/.twill-signing build/vita/twill.self 1 ~/.twill-1.release`.
+4. Run `node tools/vita-dev.ts ~/.twill-vita-pair update ~/.twill-1.release`.
+   Wait for confirmation from the new executable. Use the same number for compilation and signing.
+   Increment it by one for each update so the executable slots alternate.
+
+Only sign trusted Dev builds. The signature authorizes executable code.
+The controller transfers the executable without changing the launcher, assets or pairing.
+If a Dev build fails to confirm startup, restart the emulator to return to the launcher or the last confirmed build.
+Remove the local `update.pub` and reconfigure with generation zero when returning to ordinary Dev builds.
+
 ## Test hooks
 
 - `TWILL_SCREENSHOT=frame.ppm` saves a frame after about a second and quits.

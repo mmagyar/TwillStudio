@@ -131,6 +131,9 @@ void web_frame(void* user) {
 }  // namespace
 
 int main(int, char**) {
+#ifdef TWILL_VITA_DEV
+  twill::dev::boot_update();
+#endif
 #ifdef __EMSCRIPTEN__
   Web* web = new Web;  // lives as long as the page
   if (!web->platform.init()) return 1;

@@ -8,6 +8,9 @@
 
 #include <atomic>
 #include <memory>
+#ifdef __vita__
+#include <thread>
+#endif
 
 #include "platform/FilePath.h"
 #include "platform/Platform.h"
@@ -151,7 +154,7 @@ class Sdl2Platform : public Platform {
 #ifdef __vita__
   static constexpr unsigned kRenderSlots = 3;
   static int render_ahead(void* platform);
-  SDL_Thread* render_thread_ = nullptr;
+  std::thread render_thread_;
   SDL_sem* render_space_ = nullptr;
   SDL_sem* render_ready_ = nullptr;
   std::atomic<bool> render_stop_{false};

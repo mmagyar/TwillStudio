@@ -4,6 +4,9 @@
 #include <chrono>
 #include <cstdint>
 
+#include "platform/vita/Diagnostics.h"
+#include "platform/vita/Update.h"
+
 namespace twill {
 class App;
 struct InputState;
@@ -27,9 +30,18 @@ class Controller {
   void filter(InputState& input);
 
  private:
+  bool connect_host();
   void invite();
   void send_status(const unsigned char* request, bool accepted);
   void receive();
+  void send_diagnostic(const unsigned char* request);
+
+  Diagnostics diagnostics_;
+  Update update_;
+  unsigned progress_ = 0;
+  bool confirmed_ = false;
+  unsigned char session_[16]{};
+  bool reconnect_ = false;
   bool apply(unsigned char command);
 
   App& app_;

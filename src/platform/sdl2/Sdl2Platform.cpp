@@ -185,6 +185,9 @@ Sdl2Platform::~Sdl2Platform() {
 #ifdef __vita__
   if (log_file_) {
     log("heap at exit: %lu KiB allocated", static_cast<unsigned long>(mallinfo().uordblks) >> 10);
+#ifdef TWILL_VITA_DEV
+    log("Dev session closed");
+#endif
     std::fclose(log_file_);
   }
 #endif
@@ -198,7 +201,11 @@ bool Sdl2Platform::init() {
   data_dir_ = "ux0:/data/TwillStudio/";
 #endif
   if (!make_dir(data_dir_.c_str())) return false;
+#ifdef TWILL_VITA_DEV
+  log_file_ = dev::start_log();
+#else
   log_file_ = std::fopen((data_dir_ + "log.txt").c_str(), "w");
+#endif
 #endif
 #ifndef TWILL_HANDHELD
   // Fingers come as fingers, not as a mouse as well (take_pointer).
@@ -673,9 +680,14 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
     render_space_ = SDL_CreateSemaphore(kRenderSlots);
     render_ready_ = SDL_CreateSemaphore(0);
     audio_info_.queued_frames = int(kRenderSlots) * have.samples;
-    if (render_pcm_ && render_space_ && render_ready_)
-      render_thread_ = SDL_CreateThread(render_ahead, "twill-render", this);
-    if (render_thread_) {
+    if (render_pcm_ && render_space_ && render_ready_) {
+      try {
+        render_thread_ = std::thread(render_ahead, this);
+      } catch (const std::exception& error) {
+        log("Safe render thread unavailable: %s", error.what());
+      }
+    }
+    if (render_thread_.joinable()) {
       unsigned primed = 0;
       while (primed < kRenderSlots && SDL_SemWaitTimeout(render_ready_, 250) == 0) ++primed;
       for (unsigned i = 0; i < primed; ++i) SDL_SemPost(render_ready_);
@@ -709,11 +721,10 @@ int Sdl2Platform::render_ahead(void* platform) {
 void Sdl2Platform::audio_close() {
   if (audio_dev_) SDL_CloseAudioDevice(audio_dev_);
 #ifdef __vita__
-  if (render_thread_) {
+  if (render_thread_.joinable()) {
     render_stop_.store(true);
     SDL_SemPost(render_space_);
-    SDL_WaitThread(render_thread_, nullptr);
-    render_thread_ = nullptr;
+    render_thread_.join();
     log("Safe audio: %u empty output blocks of %u", render_empty_, render_calls_);
   }
   if (render_space_) SDL_DestroySemaphore(render_space_);
@@ -1152,7 +1163,7 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #endif
   int frames = len / int(2 * sizeof(float));
 #ifdef __vita__
-  if (self->render_thread_) {
+  if (self->render_thread_.joinable()) {
     ++self->render_calls_;
     if (frames != self->audio_info_.block_frames || SDL_SemTryWait(self->render_ready_) != 0) {
       std::memset(stream, 0, len);
