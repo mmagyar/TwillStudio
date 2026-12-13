@@ -7,20 +7,36 @@
 #endif
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "app/App.h"
+#define private public
+#include "app/ArrangementView.h"
+#undef private
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "gfx/Canvas.h"
 #include "engine/PlaitsVoice.h"
+#include "model/ProjectFile.h"
 #include "platform/null/NullPlatform.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+double thread_cpu_us() {
+#if defined(__linux__) || defined(__APPLE__)
+  timespec ts{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+  return double(ts.tv_sec) * 1e6 + double(ts.tv_nsec) / 1e3;
+#else
+  return std::chrono::duration<double, std::micro>(Clock::now().time_since_epoch()).count();
+#endif
+}
 
 // TWILL_RT=1: real-time scheduling for the rendering thread and the helpers, as the app has on a
 // handheld (needs root, as the handhelds run apps).
@@ -47,6 +63,53 @@ void time(const char* what, int reps, F&& f) {
   for (int i = 0; i < reps; ++i) f(i);
   double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count() / reps;
   std::printf("%-34s %9.1f us\n", what, us);
+}
+
+// Moving a small selection on a long track: the track has almost all the placements and the other
+// two one each, so the selection is always three clips.
+void arrangement_moves() {
+  constexpr twill::Tick bar = 4 * twill::kTicksPerQuarter;
+  for (int placements : {100, 1000}) {
+    twill::NullPlatform platform(1024, 768, 2.0f);
+    twill::Project project;
+    project.loop = false;
+    for (int t = 0; t < 3; ++t) {
+      twill::Track track;
+      track.name = "Track " + std::to_string(t + 1);
+      project.tracks.push_back(track);
+      twill::Clip& clip = project.add_clip(t, bar);
+      const int count = t == 0 ? placements - 2 : 1;
+      for (int i = 0; i < count; ++i)
+        project.tracks[t].arrangement.push_back(twill::Placement{twill::Tick(i) * 2 * bar, clip.id, 0, bar});
+    }
+    platform.write_file(twill::App::kAutosaveName, twill::save_project(project));
+    twill::App app(platform);
+    app.start();
+    twill::ArrangementView& view = app.arrangement();
+    view.sel_ = {{0, 0}, {1, 0}, {2, 0}};
+    for (int warmup = 0; warmup < 3; ++warmup) {
+      view.move_selection(1);
+      view.move_selection(-1);
+    }
+    std::vector<double> times;
+    bool valid = view.selected_count() == 3;
+    for (int i = 0; i < 60; ++i) {
+      const double right_start = thread_cpu_us();
+      valid = view.move_selection(1) && valid;
+      times.push_back(thread_cpu_us() - right_start);
+      const double left_start = thread_cpu_us();
+      valid = view.move_selection(-1) && valid;
+      times.push_back(thread_cpu_us() - left_start);
+    }
+    valid = valid && app.project().tracks[0].arrangement.front().start == 0 &&
+            app.project().tracks[1].arrangement.front().start == 0 &&
+            app.project().tracks[2].arrangement.front().start == 0;
+    std::sort(times.begin(), times.end());
+    std::printf("arrangement move, %d placements, 3 selected: median %.1f us CPU, %.1f-%.1f us (%zu moves)%s\n",
+                placements, times[times.size() / 2], times.front(), times.back(), times.size(),
+                valid ? "" : ", move failed");
+    app.stop();
+  }
 }
 
 }  // namespace
@@ -94,6 +157,8 @@ int main(int argc, char** argv) {
   frame(0);
   time("full frame: piano roll", 20, [&](int i) { frame(i % 2 ? twill::kRight : 0); });
   app.stop();
+
+  arrangement_moves();
 
   // Each macro-oscillator engine alone: one held voice, 2 s of audio. Percent of one core.
   if (std::getenv("TWILL_ENGINES")) {
