@@ -2641,6 +2641,125 @@ void test_ui_roll_add_move_resize_delete_undo() {
   CHECK(!ui.app.history().can_undo());
 }
 
+void test_ui_roll_selection_highlights() {
+  UiDriver ui;
+  ui.tap(twill::kRight, twill::kSelect);
+  ui.step(0);
+  twill::PianoRollView& roll = ui.app.roll();
+  const std::vector<uint32_t> ids = [&] {
+    std::vector<uint32_t> out;
+    for (const twill::Note& n : ui.clip().notes) out.push_back(n.id);
+    return out;
+  }();
+  CHECK(ids.size() == 5);
+  if (ids.size() != 5) return;
+
+  auto note = [&](uint32_t id) -> const twill::Note* { return ui.clip().find(id); };
+  auto ink = [&](int track) { return ui.app.theme().track_ink(ui.app.project().tracks[size_t(track)].colour).argb & 0xffffff; };
+  auto highlighted = [&](const twill::Note& n, int track) {
+    const twill::Rect r = roll.cell_rect(n.start, n.pitch);
+    CHECK(!r.empty());
+    if (r.empty()) return false;
+    const size_t at = size_t(r.y + r.h / 2) * size_t(ui.canvas.stride()) + size_t(r.x + r.w / 2);
+    return (ui.canvas.pixels()[at] & 0xffffff) == ink(track);
+  };
+  auto redraw = [&] {
+    ui.app.invalidate_all();
+    ui.step(0);
+  };
+  auto all_highlighted = [&](bool on, int track) {
+    const twill::Clip* clip = ui.app.open_clip();
+    if (!clip) return false;
+    for (const twill::Note& n : clip->notes)
+      if (highlighted(n, track) != on) return false;
+    return true;
+  };
+
+  CHECK(roll.selection().empty());
+  redraw();
+  CHECK(all_highlighted(false, 0));
+
+  ui.step(twill::kY);
+  for (int i = 0; i < 5; ++i) {
+    ui.step(twill::kY | twill::kRight);
+    ui.step(twill::kY);
+  }
+  ui.step(0);
+  redraw();
+  CHECK(roll.selection().size() == 2);
+  CHECK(note(ids[0]) && note(ids[1]) && note(ids[2]) && note(ids[3]) && note(ids[4]));
+  if (!note(ids[0]) || !note(ids[1]) || !note(ids[2]) || !note(ids[3]) || !note(ids[4])) return;
+  CHECK(highlighted(*note(ids[0]), 0));
+  CHECK(highlighted(*note(ids[1]), 0));
+  CHECK(!highlighted(*note(ids[2]), 0));
+  CHECK(!highlighted(*note(ids[3]), 0));
+  CHECK(!highlighted(*note(ids[4]), 0));
+
+  ui.tap(twill::kLeft);
+  ui.tap(twill::kY);
+  redraw();
+  CHECK(highlighted(*note(ids[0]), 0));
+  CHECK(!highlighted(*note(ids[1]), 0));
+  ui.tap(twill::kY);
+  redraw();
+  CHECK(highlighted(*note(ids[1]), 0));
+
+  ui.tap(twill::kY, twill::kSelect);
+  ui.tap(twill::kRight);
+  ui.tap(twill::kRight);
+  ui.tap(twill::kR, twill::kSelect);
+  redraw();
+  CHECK(roll.selection().size() == 2);
+  const twill::Note* pasted0 = note(roll.selection()[0]);
+  const twill::Note* pasted1 = note(roll.selection()[1]);
+  CHECK(pasted0 && pasted1);
+  if (!pasted0 || !pasted1) return;
+  CHECK(pasted1->start - pasted0->start == note(ids[1])->start - note(ids[0])->start);
+  CHECK(highlighted(*pasted0, 0) && highlighted(*pasted1, 0));
+  CHECK(!highlighted(*note(ids[0]), 0) && !highlighted(*note(ids[1]), 0));
+  ui.tap(twill::kB, twill::kSelect);
+  redraw();
+  CHECK(ui.clip().notes.size() == ids.size());
+  CHECK(all_highlighted(false, 0));
+
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kA);
+  ui.step(twill::kY);
+  ui.step(0);
+  redraw();
+  CHECK(roll.selection().size() == ids.size());
+  CHECK(all_highlighted(true, 0));
+  ui.tap(twill::kB);
+  CHECK(ui.clip().notes.empty());
+  ui.tap(twill::kB, twill::kSelect);
+  redraw();
+  CHECK(ui.clip().notes.size() == ids.size());
+  CHECK(roll.selection().empty());
+  CHECK(all_highlighted(false, 0));
+  ui.tap(twill::kRight);
+  ui.tap(twill::kRight);
+  const size_t before_delete = ui.clip().notes.size();
+  ui.tap(twill::kB);
+  CHECK(ui.clip().notes.size() == before_delete - 1);
+  redraw();
+  CHECK(all_highlighted(false, 0));
+  ui.tap(twill::kB, twill::kSelect);
+
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kA);
+  ui.step(twill::kY);
+  ui.step(0);
+  const twill::Placement kick = ui.app.project().tracks[0].arrangement.front();
+  ui.app.open(1, ui.app.project().tracks[1].arrangement.front());
+  redraw();
+  CHECK(roll.selection().empty());
+  CHECK(all_highlighted(false, 1));
+  ui.app.open(0, kick);
+  redraw();
+  CHECK(roll.selection().empty());
+  CHECK(all_highlighted(false, 0));
+}
+
 void test_ui_rectangle_select_and_delete() {
   UiDriver ui;
   ui.tap(twill::kRight, twill::kSelect);
@@ -6734,6 +6853,7 @@ int main(int argc, char** argv) {
       {"ui_copy_paste", test_ui_copy_paste},
       {"ui_undo_paste_alone", test_ui_undo_paste_alone},
       {"ui_note_panel_start_length_snap", test_ui_note_panel_start_length_snap},
+      {"ui_roll_selection_highlights", test_ui_roll_selection_highlights},
       {"ui_rectangle_select_and_delete", test_ui_rectangle_select_and_delete},
       {"ui_arrangement_new_clip_and_undo", test_ui_arrangement_new_clip_and_undo},
       {"ui_time_signature", test_ui_time_signature},
