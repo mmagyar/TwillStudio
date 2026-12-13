@@ -155,6 +155,9 @@ class Sdl2Platform : public Platform {
   static constexpr unsigned kRenderSlots = 3;
   static int render_ahead(void* platform);
   std::thread render_thread_;
+#ifdef TWILL_VITA3K_WARMUP
+  bool warmed_ = false;
+#endif
   SDL_sem* render_space_ = nullptr;
   SDL_sem* render_ready_ = nullptr;
   std::atomic<bool> render_stop_{false};

@@ -37,6 +37,11 @@ endforeach()
 list(JOIN vita_version_parts "." vita_version)
 
 vita_create_self(twill.self twill)
+option(TWILL_VITA3K_WARMUP "Exercise the Safe renderer once at startup for Vita3K" OFF)
+if(TWILL_VITA3K_WARMUP)
+  target_compile_definitions(twill PRIVATE TWILL_VITA3K_WARMUP=1)
+endif()
+
 option(TWILL_VITA_DEV "Build the isolated Vita benchmark controller" OFF)
 if(TWILL_VITA_DEV)
   target_compile_definitions(twill_core PUBLIC TWILL_VITA_DEV=1)

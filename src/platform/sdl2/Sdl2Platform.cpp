@@ -5,6 +5,11 @@
 #include "platform/sdl2/SystemMidi.h"
 #ifdef __vita__
 #include "platform/vita/Storage.h"
+#ifdef TWILL_VITA3K_WARMUP
+#include <utility>
+#include "app/DemoSong.h"
+#include "engine/Engine.h"
+#endif
 #ifdef TWILL_VITA_DEV
 #include "platform/vita/Dev.h"
 #endif
@@ -41,6 +46,27 @@ extern "C" unsigned int _get_vita_heap_size();
 namespace twill {
 
 namespace {
+
+#ifdef TWILL_VITA3K_WARMUP
+struct AudioWarmup {
+  SampleData sample;
+  Engine engine{12};
+  float scratch[2048];
+
+  explicit AudioWarmup(int tracks) {
+    sample.frames = 4096;
+    sample.channels = 2;
+    sample.pcm.resize(sample.frames * sample.channels);
+    engine.start_workers(0, nullptr, nullptr, true);
+    engine.submit(build_snapshot(make_demo_song(), tracks, 1, [this](const std::string&) { return &sample; }));
+    engine.play();
+  }
+
+  void run() {
+    for (int i = 0; i < 3; ++i) engine.render(scratch, 1024);
+  }
+};
+#endif
 
 // The web build keeps its files in the browser's IndexedDB, mounted at /twill (web/pre.js). A
 // write lands in memory; this copies it to IndexedDB (web/pre.js runs one copy at a time).
@@ -681,8 +707,30 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
     render_ready_ = SDL_CreateSemaphore(0);
     audio_info_.queued_frames = int(kRenderSlots) * have.samples;
     if (render_pcm_ && render_space_ && render_ready_) {
+#ifdef TWILL_VITA3K_WARMUP
+      std::unique_ptr<AudioWarmup> warmup;
+      if (!warmed_ && have.samples == 1024) {
+        try {
+          warmup = std::make_unique<AudioWarmup>(max_tracks());
+        } catch (const std::bad_alloc&) {
+          log("Vita3K audio warmup skipped");
+        }
+      }
+#endif
       try {
+#ifdef TWILL_VITA3K_WARMUP
+        render_thread_ = std::thread([this, warmup = std::move(warmup)]() mutable {
+          if (warmup) {
+            SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+            warmup->run();
+            warmup.reset();
+          }
+          render_ahead(this);
+        });
+        warmed_ = true;
+#else
         render_thread_ = std::thread(render_ahead, this);
+#endif
       } catch (const std::exception& error) {
         log("Safe render thread unavailable: %s", error.what());
       }

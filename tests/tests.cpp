@@ -1789,6 +1789,8 @@ void test_worker_threads_same_output() {
       for (size_t i = 0; i < got.size(); ++i) diff += got[i] != alone[i];
       CHECK_MSG(diff == 0, "%d threads, %d-frame blocks: %zu samples differ", threads, block, diff);
     }
+  CHECK(render(0, 1024, true) == alone);
+  CHECK(render(0, 701, true) == alone);
   CHECK(render(2, 1024, true) == alone);
   CHECK(render(2, 701, true) == alone);
   const std::vector<float> again = render(0, 256);

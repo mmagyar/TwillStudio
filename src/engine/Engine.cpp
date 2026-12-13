@@ -1399,7 +1399,7 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
   try {
 #endif
 #if !TWILL_PLUGINS
-    if (batch_voices && count > 0) {
+    if (batch_voices && count >= 0) {
       constexpr int span = 48;
       job_out_.resize(voices_.size() * span);
       batch_voices_ = true;
