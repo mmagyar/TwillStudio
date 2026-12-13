@@ -930,11 +930,15 @@ void PianoRollView::draw(Canvas& c) {
   // Notes: the track's colour, paler for quieter notes, outlined in its deep shade on paper.
   // Selected notes are solid in the deep shade (pale in the dark).
   std::unordered_set<uint32_t> selected;
-  selected.reserve(selection_.size());
-  selected.insert(selection_.begin(), selection_.end());
+  bool selected_built = false;
   for (const Note& n : clip->notes) {
     Rect r = note_rect(n.start, n.length, n.pitch);
     if (r.empty() || r.right() < l.grid.x || r.x > l.grid.right()) continue;
+    if (!selected_built) {
+      selected.reserve(selection_.size());
+      selected.insert(selection_.begin(), selection_.end());
+      selected_built = true;
+    }
     const bool sel = selected.count(n.id) != 0;
     const Color fill = col.mix(th.tint_base, (127 - n.velocity) * 150 / 127);  // quieter: paler
     if (sel) {
