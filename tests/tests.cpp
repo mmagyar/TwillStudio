@@ -2661,6 +2661,14 @@ void test_ui_roll_pitch_rows() {
     }
     CHECK_MSG(false, "row %d never visible (top %d)", row, roll.top_row());
   };
+  auto reveal_pair = [&](int above, int below, int visible) {
+    reveal_row(0, visible);
+    for (int i = 0; i < 200; ++i) {
+      if (!cell(above).empty() && !cell(below).empty()) return;
+      reveal_row(roll.top_row() + visible, visible);
+    }
+    CHECK_MSG(false, "pitches %d and %d never visible together", above, below);
+  };
   auto set_fold = [&](bool on) {
     roll.open_clip_settings();
     CHECK(ui.go_to_row("Fold to scale"));
@@ -2686,6 +2694,8 @@ void test_ui_roll_pitch_rows() {
 
   reveal_row(0, visible);
   CHECK(roll.top_row() == 0);
+  CHECK(roll.cell_rect(roll.cursor(), 200).empty());
+  CHECK(roll.cell_rect(roll.cursor(), -1).empty());
   CHECK(!cell(127).empty());
   CHECK(!cell(126).empty());
   CHECK(cell(126).y - cell(127).y == row_h);
@@ -2698,28 +2708,13 @@ void test_ui_roll_pitch_rows() {
   CHECK(!unfolded_38.empty() && !unfolded_37.empty() && !unfolded_36.empty());
   CHECK(unfolded_37.y - unfolded_38.y == row_h);
   CHECK(unfolded_36.y - unfolded_37.y == row_h);
-  CHECK(roll.cell_rect(roll.cursor(), 200).empty());
-  CHECK(roll.cell_rect(roll.cursor(), -1).empty());
   const Rect hidden_key = cell(37);
   ui.click(keys.x + keys.w / 2, hidden_key.y + hidden_key.h / 2);
   CHECK(roll.cursor_pitch() == 37);
 
-  const twill::Project& p = ui.app.project();
-  auto folded_row = [&](int pitch) {
-    int row = 0;
-    for (int q = 127; q > pitch; --q) {
-      bool shown = twill::in_scale(q, p.key, p.scale);
-      if (!shown)
-        for (const twill::Note& n : ui.clip().notes)
-          if (n.pitch == q) shown = true;
-      if (shown) ++row;
-    }
-    return row;
-  };
-
   set_fold(true);
   CHECK(roll.cursor_pitch() == 36);
-  reveal_row(folded_row(38), visible);
+  reveal_pair(38, 36, visible);
   const Rect folded_38 = cell(38), folded_36 = cell(36);
   CHECK(!folded_38.empty() && !folded_36.empty());
   CHECK(cell(37).empty());
@@ -2755,7 +2750,7 @@ void test_ui_roll_pitch_rows() {
   ui.step(0);
   reveal_row(kit_row(37), visible);
   CHECK(cell(37).empty());
-  reveal_row(folded_row(38), visible);
+  reveal_pair(38, 36, visible);
   const Rect folded_again_38 = cell(38), folded_again_36 = cell(36);
   CHECK(!folded_again_38.empty() && !folded_again_36.empty());
   CHECK(cell(37).empty());
@@ -2787,7 +2782,7 @@ void test_ui_roll_pitch_rows() {
   for (const twill::Note& n : ui.clip().notes) added = added || n.pitch == 37;
   CHECK(added);
   set_fold(true);
-  reveal_row(folded_row(38), visible);
+  reveal_pair(38, 36, visible);
   const Rect folded_note_38 = cell(38), folded_note_37 = cell(37), folded_note_36 = cell(36);
   CHECK(!folded_note_38.empty() && !folded_note_37.empty() && !folded_note_36.empty());
   CHECK(folded_note_37.y - folded_note_38.y == row_h);
