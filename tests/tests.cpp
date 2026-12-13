@@ -4517,6 +4517,39 @@ void test_chiptune_arpeggio() {
   CHECK_MSG(near(freq(out, 3 * 4800 + 600, 3 * 4800 + 4400), root), "held: %.1f Hz", freq(out, 3 * 4800 + 600, 3 * 4800 + 4400));
 }
 
+void test_wavetable_batch_edits() {
+  twill::Project p = make_project();
+  p.tracks[0].voices = 4;
+  auto& m = p.tracks[0].macro;
+  m.engine = 13;
+  twill::Engine reference(16), candidate(16);
+  candidate.start_workers(2, nullptr, nullptr, true);
+  float a[4096], b[4096];
+  float maximum = 0;
+  for (int step = 0; step < 12; ++step) {
+    m.timbre = float(step % 3) * 0.5f;
+    m.harmonics = float(step % 5) * 0.25f;
+    m.morph = 1 - m.timbre;
+    m.fm_amount = step % 4 == 2 ? 0.2f : 0;
+    m.output = step % 4 == 3 ? twill::MacroOutput::Aux : twill::MacroOutput::Main;
+    for (auto* engine : {&reference, &candidate}) {
+      engine->submit(twill::build_snapshot(p, 16, step + 1));
+      if (step % 4 == 0)
+        for (int key : {48, 55, 60, 67}) engine->live_note(0, uint8_t(key), 103);
+      if (step % 4 == 3) engine->live_note(0, 67, 0);
+    }
+    for (int frames : {2048, 1024, 701, 13, 2048, 1024, 2048}) {
+      reference.render(a, frames);
+      candidate.render(b, frames);
+      CHECK(std::memcmp(a, b, 2 * frames * sizeof(float)) == 0);
+      CHECK(reference.active_voices() == candidate.active_voices());
+      CHECK(reference.take_track_peak(0) == candidate.take_track_peak(0));
+      for (int i = 0; i < frames * 2; ++i) maximum = std::max(maximum, std::fabs(a[i]));
+    }
+  }
+  CHECK(maximum > 0);
+}
+
 void test_factory_wave_coefficients() {
   constexpr int length = 128;
   constexpr int stride = length + 4;
@@ -6618,6 +6651,7 @@ int main(int argc, char** argv) {
       {"audio_load", test_audio_load},
       {"keep_awake", test_keep_awake},
       {"audio_buffer_setting", test_audio_buffer_setting},
+      {"wavetable_batch_edits", test_wavetable_batch_edits},
       {"factory_wave_coefficients", test_factory_wave_coefficients},
       {"wavetable_storage", test_wavetable_storage},
       {"main_output_continuity", test_main_output_continuity},

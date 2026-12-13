@@ -10,6 +10,7 @@
 namespace plaits {
 class Voice;
 struct WaveInput;
+struct WaveGroup;
 }
 
 namespace twill {
@@ -77,8 +78,9 @@ class PlaitsVoice {
   friend class Engine;
   void render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat);
 #ifdef TWILL_VITA_NEON
-  static void render_group(PlaitsVoice** voices, MacroParams** params, int count, float* gl, float* gr,
-                           float** left, float** right, float* peak, bool repeat);
+  static void render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
+                           int count, float* gl, float* gr, float** left, float** right,
+                           float* peak, bool repeat);
 #endif
   void render_block(const MacroParams& p);
 

@@ -18,8 +18,15 @@ struct WaveGroup {
     }
   };
 
-  static void render(Voice** voices, WaveInput* params, int count, const float* gl, const float* gr,
-                     float** left, float** right, float* peak) {
+  bool unmodulated = true;
+  bool cached = false;
+  F fx, fy, fz, held_gain, held_cutoff;
+  const int16_t* corners[8][4];
+  bool same;
+
+  void render(Voice** voices, WaveInput* params, int count, const float* gl, const float* gr,
+              float** left, float** right, float* peak) {
+    bool hold = unmodulated;
     const int last = count - 1;
     auto gather = [&](auto fn) { return F(fn(0), fn(1), fn(2), fn(last)); };
     for (int k = 0; k < count; ++k) {
@@ -49,7 +56,12 @@ struct WaveGroup {
     for (int k = 0; k < count; ++k) {
       auto& v = *voices[k];
       engine[k] = &v.wavetable_engine_;
-      target[k] = engine[k]->Prepare(params[k].params);
+      if (!cached) {
+        auto& e = *engine[k];
+        float x = e.x_pre_lp_, y = e.y_pre_lp_, z = e.z_pre_lp_;
+        target[k] = e.Prepare(params[k].params);
+        hold &= x == e.x_pre_lp_ && y == e.y_pre_lp_ && z == e.z_pre_lp_;
+      }
       main[k] = &v.out_post_processor_.lpg_;
       aux[k] = &v.aux_post_processor_.lpg_;
       auto& env = v.lpg_envelope_;
@@ -57,7 +69,8 @@ struct WaveGroup {
       env.frequency_ = frequency[k];
       env.hf_bleed_ = bleed[k];
       main[k]->filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(env.frequency(), 0.4f);
-      aux[k]->filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(env.frequency(), 0.4f);
+      const auto& filter = main[k]->filter_;
+      aux[k]->filter_.set_g_r_h(filter.g(), filter.r(), filter.h());
       const auto& gains = engine[k]->post_processing_settings;
       float gain = gains.out_gain * -32767.0f * env.gain();
       float aux_gain = gains.aux_gain * -32767.0f * env.gain();
@@ -68,17 +81,21 @@ struct WaveGroup {
     auto delta = [&](auto fn) { return gather([&](int i) { return fn(i) / float(kBlockSize); }); };
     F phase = gather([&](int i) { return engine[i]->phase_; });
     F freq = gather([&](int i) { return engine[i]->previous_f0_; });
-    F df = delta([&](int i) { return target[i].f - engine[i]->previous_f0_; });
-    F x = gather([&](int i) { return engine[i]->previous_x_; });
-    F y = gather([&](int i) { return engine[i]->previous_y_; });
-    F z = gather([&](int i) { return engine[i]->previous_z_; });
-    F dx = delta([&](int i) { return target[i].x - engine[i]->previous_x_; });
-    F dy = delta([&](int i) { return target[i].y - engine[i]->previous_y_; });
-    F dz = delta([&](int i) { return target[i].z - engine[i]->previous_z_; });
-    F lx = gather([&](int i) { return engine[i]->x_lp_; });
-    F ly = gather([&](int i) { return engine[i]->y_lp_; });
-    F lz = gather([&](int i) { return engine[i]->z_lp_; });
-    F lp = gather([&](int i) { return target[i].lp; });
+    F df = 0.0f;
+    F x, y, z, dx, dy, dz, lx, ly, lz, lp;
+    if (!cached) {
+      df = delta([&](int i) { return target[i].f - engine[i]->previous_f0_; });
+      x = gather([&](int i) { return engine[i]->previous_x_; });
+      y = gather([&](int i) { return engine[i]->previous_y_; });
+      z = gather([&](int i) { return engine[i]->previous_z_; });
+      dx = delta([&](int i) { return target[i].x - engine[i]->previous_x_; });
+      dy = delta([&](int i) { return target[i].y - engine[i]->previous_y_; });
+      dz = delta([&](int i) { return target[i].z - engine[i]->previous_z_; });
+      lx = gather([&](int i) { return engine[i]->x_lp_; });
+      ly = gather([&](int i) { return engine[i]->y_lp_; });
+      lz = gather([&](int i) { return engine[i]->z_lp_; });
+      lp = gather([&](int i) { return target[i].lp; });
+    }
     F prev = gather([&](int i) { return engine[i]->diff_out_.previous_; });
     F diff = gather([&](int i) { return engine[i]->diff_out_.lp_; });
     auto gains = [&]() {
@@ -89,17 +106,20 @@ struct WaveGroup {
     for (int i = 0; i < count; ++i) factory &= engine[i]->factory_;
     bool steady = true;
     for (int i = 0; i < count; ++i) steady &= freq[i] + df[i] == freq[i];
-    F wave_gain = gains(), cutoff = cutoffs();
+    F wave_gain = cached ? held_gain : gains(), cutoff = cached ? held_cutoff : cutoffs();
     auto fixed = [](F a, F b) {
       auto match = vreinterpretq_u64_u32(vceqq_f32(a.v, b.v));
       return (vgetq_lane_u64(match, 0) & vgetq_lane_u64(match, 1)) == UINT64_MAX;
     };
-    bool settled = fixed(x, x + dx) && fixed(y, y + dy) && fixed(z, z + dz) &&
+    bool settled = cached || (fixed(x, x + dx) && fixed(y, y + dy) && fixed(z, z + dz) &&
                    fixed(lx, lx + lp * (x - lx)) && fixed(ly, ly + lp * (y - ly)) &&
-                   fixed(lz, lz + lp * (z - lz));
-    F fx, fy, fz;
-    const int16_t* corners[8][4];
-    bool same;
+                   fixed(lz, lz + lp * (z - lz)));
+    const bool reuse = cached;
+    if (!cached && settled && steady && hold) {
+      held_gain = wave_gain;
+      held_cutoff = cutoff;
+      cached = true;
+    }
     F samples[kBlockSize];
     for (size_t j = 0; j < kBlockSize; ++j) {
       freq = freq + df;
@@ -107,7 +127,7 @@ struct WaveGroup {
       phase = phase + freq;
       phase = phase - phase.trunc();
       F p = phase * 128.0f, index = p.trunc(), f = p - index;
-      if (!settled || !j) {
+      if (!settled || (!reuse && !j)) {
         x = x + dx;
         y = y + dy;
         z = z + dz;
@@ -200,12 +220,14 @@ struct WaveGroup {
       auto& e = *engine[k];
       e.phase_ = phase[k];
       e.previous_f0_ = freq[k];
-      e.previous_x_ = x[k];
-      e.previous_y_ = y[k];
-      e.previous_z_ = z[k];
-      e.x_lp_ = lx[k];
-      e.y_lp_ = ly[k];
-      e.z_lp_ = lz[k];
+      if (!reuse) {
+        e.previous_x_ = x[k];
+        e.previous_y_ = y[k];
+        e.previous_z_ = z[k];
+        e.x_lp_ = lx[k];
+        e.y_lp_ = ly[k];
+        e.z_lp_ = lz[k];
+      }
       e.diff_out_.previous_ = prev[k];
       e.diff_out_.lp_ = diff[k];
       main[k]->previous_gain_ = gain[k];

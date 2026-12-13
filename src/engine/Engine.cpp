@@ -1,6 +1,7 @@
 #include "engine/Engine.h"
 #ifdef TWILL_VITA_NEON
 #include "engine/Neon.h"
+#include "engine/WaveGroup.h"
 #endif
 #ifdef TWILL_VITA_DEV
 #include "platform/vita/Dev.h"
@@ -1104,6 +1105,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
   if (!grouped_) return render_span(k, n, gs, ge, glide);
   const auto& group = groups_[k];
   if (group.count == 1) return render_span(group.first[0], n, gs, ge, glide);
+  plaits::WaveGroup waves;
   Voice* active[4];
   PlaitsVoice* synth[4];
   MacroParams* params[4];
@@ -1117,6 +1119,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
     v.tone.set(t.tone, float(kSampleRate));
     v.params = macro_params_for(t.macro, t.tone, v.glide_note);
     v.params.level = v.params.envelope = 1;
+    waves.unmodulated &= v.params.fm_amount == 0 && v.params.timbre_amount == 0 && v.params.morph_amount == 0;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(t.macro.arp_rate)));
     gl[i] = std::cos((t.pan + 1) * 0.785398f) * (t.level * v.gain);
     gr[i] = std::sin((t.pan + 1) * 0.785398f) * (t.level * v.gain);
@@ -1128,7 +1131,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       left[i] = o.l;
       right[i] = o.r;
     }
-    PlaitsVoice::render_group(synth, params, group.count, gl, gr, left, right, peak, j != 0);
+    PlaitsVoice::render_group(waves, synth, params, group.count, gl, gr, left, right, peak, j != 0);
     bool retired = false;
     for (int i = 0; i < group.count; ++i) {
       auto& v = *active[i];

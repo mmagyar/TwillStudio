@@ -53,15 +53,16 @@ PlaitsVoice::~PlaitsVoice() {
 }
 
 #ifdef TWILL_VITA_NEON
-void PlaitsVoice::render_group(PlaitsVoice** voices, MacroParams** params, int count, float* gl, float* gr,
-                               float** left, float** right, float* peak, bool repeat) {
+void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
+                               int count, float* gl, float* gr, float** left, float** right,
+                               float* peak, bool repeat) {
   plaits::WaveInput pending[4];
   plaits::Voice* active[4];
   for (int i = 0; i < count; ++i) {
     voices[i]->render_span(*params[i], nullptr, &pending[i], repeat);
     active[i] = voices[i]->voice_;
   }
-  plaits::WaveGroup::render(active, pending, count, gl, gr, left, right, peak);
+  waves.render(active, pending, count, gl, gr, left, right, peak);
 }
 #endif
 
