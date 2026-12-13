@@ -448,6 +448,46 @@ The final `317e18e` capture ran for **600.905 seconds** without an empty callbac
 
 The verified local production file `build/vita/TwillStudio-span-317e18e.vpk` has SHA-256 `dba203bd2c15029997f5d13044b76b455d8c01f94c8ea3c2bdbd8ee1c5284950`. It uses title `TWIL00001` and NEON without Dev controller or network linkage. These are Vita3K measurements. A 333 MHz physical Vita has not been tested with this build. Evidence is under `.tmp/vita/span-neon/` in `run49.log` through `run54.log`, `run56.log`, `run58.log`, `run59.log`, `tests57.log`, `native54.log`, `asm57.txt`, `live51.log`, `long51.log`, `live57.log` and `long57.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-317e18e` and `audit-span-long-317e18e`.
 
+### Chords coefficients and Pad delay reads
+
+Commit `897fac9` computes the factory Chords interpolation coefficients in NEON registers. Doubling the coefficients keeps them integral. The largest absolute doubled cubic, quadratic and linear terms across all 24,576 positions were 3,733, 5,775 and 2,048. All fit signed 16-bit lanes. The `factory_wave_coefficients` test checks that constraint. Custom maps and PCM samples retain the floating-point calculation. The change needs no new coefficient table.
+
+Each Pad ensemble tap interpolates between two stereo samples. While the modulation indices stay fixed, the previous frame's first sample becomes the next frame's second sample. The renderer keeps this sample and the fractional offset until the indices change. It retains the delay ring layout and resets the cache every block.
+
+Each row covers five alternating pairs in Vita3K. Elapsed and host emulator CPU seconds are sums from separate trials. The pass and percentile columns show medians. Maximum and late counts cover all five passes. The control was `317e18e` except for run 71, which used `cdeb598`.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 60 | 8.833 → 8.767 | 20.95 → 20.64 | 1.765 → 1.746 | 1.87 → 1.85 | 2.98 → 2.96 | 5.70 → 6.26 | 49.48 → 39.93 | 1 → 1 | 4 |
+| 61 | 8.747 → 9.132 | 20.96 → 22.17 | 1.749 → 1.830 | 1.87 → 1.97 | 2.79 → 2.85 | 5.64 → 5.76 | 48.33 → 43.07 | 2 → 1 | 0 |
+| 62 | 8.867 → 8.729 | 20.87 → 20.69 | 1.753 → 1.732 | 1.89 → 1.83 | 2.77 → 2.70 | 5.89 → 5.38 | 47.15 → 38.13 | 1 → 1 | 5 |
+| 63 | 8.771 → 8.768 | 21.14 → 21.14 | 1.768 → 1.767 | 1.86 → 1.87 | 2.87 → 2.87 | 5.85 → 5.92 | 46.94 → 42.89 | 1 → 1 | 2 |
+| 64 | 8.763 → 8.464 | 21.21 → 20.19 | 1.734 → 1.666 | 1.88 → 1.81 | 2.73 → 2.63 | 5.25 → 5.70 | 55.82 → 44.30 | 2 → 2 | 5 |
+| 65 | 8.958 → 8.792 | 21.18 → 20.62 | 1.746 → 1.719 | 1.86 → 1.85 | 2.77 → 2.84 | 5.29 → 5.77 | 51.09 → 40.13 | 1 → 1 | 5 |
+| 66 | 10.305 → 9.592 | 26.43 → 24.89 | 2.060 → 1.926 | 2.31 → 2.15 | 3.19 → 2.98 | 3.78 → 3.50 | 42.07 → 33.55 | 2 → 1 | 5 |
+| 67 | 8.721 → 8.636 | 21.01 → 20.63 | 1.751 → 1.724 | 1.85 → 1.84 | 2.78 → 2.81 | 5.91 → 5.74 | 50.09 → 44.82 | 4 → 1 | 4 |
+| 68 | 8.993 → 8.668 | 21.22 → 20.31 | 1.761 → 1.708 | 1.90 → 1.81 | 2.84 → 2.81 | 5.40 → 6.37 | 50.16 → 38.87 | 1 → 1 | 5 |
+| 70 | 8.771 → 8.514 | 20.72 → 20.14 | 1.749 → 1.706 | 1.85 → 1.82 | 2.80 → 2.79 | 5.82 → 6.03 | 50.44 → 36.86 | 1 → 1 | 5 |
+| 71 | 58.332 → 8.509 | 61.48 → 19.21 | 11.652 → 1.703 | 14.14 → 1.79 | 19.62 → 2.80 | 21.98 → 6.18 | 32.27 → 40.66 | 77 → 1 | 5 |
+
+Run 60 tried packed coefficients alone. The gain was below 1%. Run 61 bypassed the Pluck intermediate frame buffer and lost all five comparisons. Runs 62 and 67 tried Pad sample reuse alone. In run 66 all five synth tracks used the Pad settings. Sample reuse reduced elapsed time by 6.9% and CPU by 5.8% on that workload. Run 63 used adjacent stereo reads with transposition. It saved less than 0.1%. Run 65 added specialized ring writes to sample reuse, but P95 and P99 both increased. The ordinary ring writer remains.
+
+Run 64 combined packed coefficients and sample reuse. Runs 68 and 70 measured the final code. All ten final passes were faster, with **3.3% less elapsed time and 3.6% less host CPU time**. Both P99 values increased, both maxima fell and the combined late count stayed at two. These offline comparisons do not measure queue misses.
+
+Run 71 measured **6.86× cumulative speedup** (58.331894 to 8.508571 seconds) and 68.8% less host CPU time. The worst block rose from 32.27 to 40.66 ms. Voice dispatch took 7.676145 seconds, or 90.2% of elapsed time. The remaining 0.832426 seconds exceeded the 100× budget of 0.583319 seconds in aggregate and in each individual pass. At fixed remaining costs, eliminating dispatch would cap speedup at 70.1×. Reaching 100× requires another 14.6× overall improvement. This comparison does not establish a lower bound for a redesigned renderer.
+
+All 49,500 paired blocks matched, including the Pad workload. Each timed run checked all 24 oscillators, ten CPU renders and five master comparisons. ARM stress run 69 matched 3,280 callbacks, including 25 MIDI clocks, preview, automation and effect changes. Native Demo, edit and voice-pressure audio and state matched. The host passed 163 tests and storage integration.
+
+Separate Cortex-A9 QEMU checks compared 1,572,864 interpolations with the scalar reference and 180,000 Pad blocks with the previous NEON implementation. The Pad check varied block sizes, depth and amount, reset the effect and compared the full ring every 100 calls. Both returned zero. Evidence is under `.tmp/vita/span-neon/` in `hermitecheck.cc`, `tapcheck68.cc`, `run60.log` through `run71.log`, `tests68.log` and `native68.log`.
+
+### Live verification of 897fac9
+
+The production VPK retained three primed Safe slots, 48 kHz stereo and 1,024-frame blocks. The 60.340-second and 600.884-second captures each had one late render. Neither session had an empty callback (0 of 2,959 and **0 of 28,312**). All 11,314 and 112,666 complete 256-frame chunks matched the zero-block phase reference within 0.000060 amplitude. There were no silent, skipped or unclassified chunks.
+
+Five alternating pairs of fresh launches in run 72 compared `317e18e` and `897fac9`. Each build had five late renders. The earlier build had no empty callbacks in 2,198 and the new build had none in 2,184. All ten audible captures matched their phase references with no silent or skipped chunks. These Vita3K runs do not establish continuity on a physical 333 MHz Vita or under all host loads.
+
+The verified local file `build/vita/TwillStudio-span-897fac9.vpk` has SHA-256 `c996d32f9e9cb60422f2540aed4cfab92fc87b43cb16ef969b7ad466acd4851f`. The archive contains the production title ID. The build used NEON without Dev controller or network linkage. See `.tmp/vita/span-neon/` for `normal68.log`, `asm68.txt`, `live68.log`, `long68.log` and `open72.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-897fac9`, `audit-span-long-897fac9` and `recheck72-*`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
