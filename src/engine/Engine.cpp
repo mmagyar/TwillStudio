@@ -1043,6 +1043,30 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t) {
 }
 
 #ifdef TWILL_VITA_NEON
+bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& active) {
+  if (pending_count_ || snap_->midi_clock_out || preview_ || master_bypass_) return false;
+  for (int k = 0; k < n_jobs_; ++k)
+    if (job_out_[k * batch_size_].sends) return false;
+  if (!effects_->advance_dry(mix_, float(tempo()), snap_->bar_beats, kSubBlock, batch_size_)) return false;
+  auto high = vdupq_n_f32(master_peak);
+  for (int j = 0; j < batch_size_; ++j) {
+    neon::Mixer<kSubBlock> sum;
+    for (int k = 0; k < n_jobs_; ++k) {
+      const auto& vo = job_out_[k * batch_size_ + j];
+      if (vo.tl < 0) continue;
+      sum.add_dry(vo);
+      peaks[vo.tl] = std::max(peaks[vo.tl], vo.meter);
+      ++active;
+    }
+    effects_->dry_out<kSubBlock>(mix_, sum, out, output_boost_.load(std::memory_order_relaxed));
+    for (int i = 0; i < 2 * kSubBlock; i += 4)
+      high = vmaxq_f32(high, vabsq_f32(vld1q_f32(out + i)));
+    out += 2 * kSubBlock;
+  }
+  master_peak = neon::maximum(high);
+  return true;
+}
+
 void Engine::pack_groups() {
   int indices[kGroupSlots], count = 0;
   bool used[kGroupSlots]{};
@@ -1770,6 +1794,18 @@ void Engine::render_block(float* out, int frames) {
       prepare_voices(grid_start);
       batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
       render_voices(n, grid_start, grid_end, glide_step);
+#ifdef TWILL_VITA_NEON
+      if (batch_size_ > 1 && mix_dry_span(out + 2 * pos, peaks, master_peak, active)) {
+        const int length = batch_size_ * kSubBlock;
+        pos += length;
+        clock_ += uint64_t(length);
+        if (playing) {
+          tick_ = anchor_tick_ + double(clock_ - anchor_clock_) * tps;
+          for (int j = 1; j < batch_size_; ++j) elapsed_ += kSubBlock * tps;
+        }
+        continue;
+      }
+#endif
     }
 #ifdef TWILL_VITA_NEON
     neon::Mixer<kSubBlock> mixer;

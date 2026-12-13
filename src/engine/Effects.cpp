@@ -160,7 +160,6 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
 
 void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
   constexpr int L = kLimiterDelay;
-  constexpr float kCeiling = 0.966f;  // -0.3 dBFS
   const float release = 1 - std::exp(-1.0f / (0.1f * kRate));     // 100 ms
   const float level_glide = 1 - std::exp(-1.0f / (0.005f * kRate));  // 5 ms
   const float target = m.master * boost;
@@ -251,6 +250,30 @@ bool silent(const float* x, int n) {
   return true;
 }
 }  // namespace
+
+bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids) {
+  if (m.eq_low != 0 || m.eq_mid != 0 || m.eq_high != 0 || m.comp_threshold > 0 ||
+      chorus_quiet_ <= kChorusFrames || reverb_quiet_ < 48000 || reverb_lofi_ != m.reverb_lofi ||
+      (!delay_pristine_ && !delay_asleep_)) return false;
+  const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
+  const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * kRate);
+  if (target != delay_time_) return false;
+  comp_gr_db_ = 0;
+  const float step = (0.1f + m.chorus_rate * 2.9f) / kRate * float(frames);
+  for (int i = 0; i < grids; ++i) {
+    chorus_phase_ += step;
+    chorus_phase_ -= std::floor(chorus_phase_);
+    if (delay_quiet_ <= kDelayFrames) delay_quiet_ += frames;
+    else if (!delay_asleep_) {
+      delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;
+      delay_asleep_ = true;
+    }
+  }
+  chorus_quiet_ = std::min(chorus_quiet_ + frames * grids, 1 << 30);
+  chorus_pos_ = (chorus_pos_ + frames * grids) % kChorusFrames;
+  delay_pos_ = (delay_pos_ + frames * grids) % kDelayFrames;
+  return true;
+}
 
 void Effects::process(const MixSettings& m, float tempo, const float* chorus_in, const float* delay_in,
                       const float* reverb_in, float* out, int n, float bar_beats) {

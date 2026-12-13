@@ -4,6 +4,7 @@
 // Real-time safe: all memory is allocated up front.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -22,6 +23,23 @@ class Effects {
                const float* reverb_in, float* out, int n, float bar_beats = 4);
   // The master EQ, in place.
   void master_eq(const MixSettings& m, float* io, int n);
+  bool advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids);
+#ifdef TWILL_VITA_NEON
+  template <int Frames, typename Mixer>
+  void dry_out(const MixSettings& m, const Mixer& mix, float* out, float boost) {
+    if (unity_history_ && master_gain_ == 1 && m.master * boost == 1 && m.limiter &&
+        lim_pos_ + Frames <= kLimiterDelay && mix.peak() <= kCeiling) {
+      float* delay = lim_audio_ + 2 * lim_pos_;
+      std::memcpy(out, delay, sizeof(float) * 2 * Frames);
+      mix.write(delay, Frames);
+      lim_pos_ = (lim_pos_ + Frames) % kLimiterDelay;
+      lim_need_pos_ = (lim_need_pos_ + Frames) % (kLimiterDelay + 1);
+    } else {
+      mix.write(out, Frames);
+      master_out(m, out, Frames, boost);
+    }
+  }
+#endif
   // The master compressor, in place: stereo-linked, 10 ms attack, automatic makeup gain.
   void master_compressor(const MixSettings& m, float* io, int n);
   float gain_reduction_db() const { return comp_gr_db_; }  // the latest, for a meter
@@ -33,6 +51,7 @@ class Effects {
   void master_out(const MixSettings& m, float* io, int n, float boost = 1);
 
  private:
+  static constexpr float kCeiling = 0.966f;
   struct Biquad {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
     float z1[2] = {}, z2[2] = {};

@@ -226,6 +226,7 @@ class Engine {
   };
   Group groups_[kGroupSlots];
   int grouped_ = 0;
+  bool mix_dry_span(float* out, float* peaks, float& master_peak, int& active);
   void pack_groups();
   int task_count() const { return grouped_ ? grouped_ : n_jobs_; }
 #else

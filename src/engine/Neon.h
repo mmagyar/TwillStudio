@@ -124,6 +124,23 @@ class Mixer {
 
  public:
   template <typename Voice>
+  void add_dry(const Voice& voice) {
+    for (int i = 0; i < Frames / 4; ++i) {
+      left_[i] = vaddq_f32(left_[i], vld1q_f32(voice.l + i * 4));
+      right_[i] = vaddq_f32(right_[i], vld1q_f32(voice.r + i * 4));
+    }
+  }
+
+  float peak() const {
+    auto p = vdupq_n_f32(0);
+    for (int i = 0; i < Frames / 4; ++i) {
+      p = vmaxq_f32(p, vabsq_f32(left_[i]));
+      p = vmaxq_f32(p, vabsq_f32(right_[i]));
+    }
+    return maximum(p);
+  }
+
+  template <typename Voice>
   void add(const Voice& voice, int n, float* chorus, float* delay, float* reverb) {
     for (int i = 0; i < Frames / 4; ++i) {
       if (i * 4 >= n) break;

@@ -1250,6 +1250,33 @@ void test_multisample_playing() {
 // The send effects sleep once they have nothing left to play, and wake with the next thing sent:
 // a burst into each plays its tail (the delay's echoes over a second later), then exact silence,
 // then a second burst sounds again.
+void test_dry_span_wake() {
+  twill::Effects reference, candidate;
+  twill::MixSettings mix;
+  constexpr int frames = twill::Engine::kSubBlock;
+  float bus[2 * frames] = {};
+  bool skipped = false;
+  float peak = 0;
+  for (int span = 0; span < 650; ++span) {
+    const bool burst = span == 521 || span == 554;
+    const int grids = 73 + span % 9;
+    const float tempo = span < 540 ? 119.0f : 153.0f;
+    mix.chorus_rate = float(span % 47) / 47;
+    const bool dry = !burst && candidate.advance_dry(mix, tempo, 4, frames, grids);
+    skipped |= dry;
+    for (int j = 0; j < grids; ++j) {
+      float expected[2 * frames] = {}, actual[2 * frames] = {};
+      bus[0] = burst && j == 0 ? 0.75f : 0;
+      reference.process(mix, tempo, bus, bus, bus, expected, frames);
+      if (!dry) candidate.process(mix, tempo, bus, bus, bus, actual, frames);
+      CHECK(std::memcmp(expected, actual, sizeof expected) == 0);
+      for (float sample : expected) peak = std::max(peak, std::fabs(sample));
+    }
+  }
+  CHECK(skipped);
+  CHECK(peak > 0);
+}
+
 void test_effects_sleep_and_wake() {
   for (int which = 0; which < 3; ++which) {
     twill::Effects fx;
@@ -6537,6 +6564,7 @@ int main(int argc, char** argv) {
       {"voices_stolen_counted", test_voices_stolen_counted},
       {"multisample_layers_count_once", test_multisample_layers_count_once},
       {"fast_tanh", test_fast_tanh},
+      {"dry_span_wake", test_dry_span_wake},
       {"effects_sleep_and_wake", test_effects_sleep_and_wake},
       {"master_compressor", test_master_compressor},
       {"master_limiter", test_master_limiter},
