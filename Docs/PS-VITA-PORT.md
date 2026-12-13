@@ -729,6 +729,56 @@ Three experiments divided large dry spans into three contiguous time ranges afte
 
 All 13,500 paired blocks matched, as did each run's 24 oscillator checks, ten CPU renders and five master tests. The largest elapsed saving was 1.3% in run 185, with 3.3% more host CPU. All three increased CPU time. Production retains serial dry mixing.
 
+### Pad batching and ensemble timing
+
+Five paired Vita3K trials retained the `20ab959` control. Run 189 grouped eight Pad grids when the oscillator registration and morph had settled. The filter and ensemble processed 96 samples at a time, retaining the per-grid envelope and gate. Run 190 put Pad on all five synth tracks. The other three trials kept the 12-frame path. Run 192 calculated the next sine-table transition for each stereo delay tap. Run 194 kept table keys and offsets across blocks. Run 196 kept the transition times and offsets. These trials increased total elapsed time, so production keeps the existing Pad path.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 189 | 8.533 → 8.544 | 20.10 → 20.03 | 1.702 → 1.691 | 1.78 → 1.77 | 2.72 → 2.76 | 6.31 → 6.36 | 55.19 → 40.65 | 2 → 1 | 3 |
+| 190 | 9.508 → 9.730 | 24.07 → 24.44 | 1.901 → 1.959 | 2.11 → 2.17 | 3.01 → 3.11 | 3.87 → 3.87 | 43.59 → 38.96 | 3 → 1 | 0 |
+| 192 | 8.086 → 8.241 | 19.36 → 19.45 | 1.615 → 1.631 | 1.70 → 1.72 | 2.57 → 2.61 | 5.55 → 5.82 | 41.37 → 37.86 | 2 → 1 | 0 |
+| 194 | 8.070 → 8.222 | 19.47 → 19.27 | 1.613 → 1.651 | 1.68 → 1.73 | 2.71 → 2.82 | 5.76 → 5.73 | 49.95 → 40.65 | 1 → 1 | 0 |
+| 196 | 8.150 → 8.287 | 19.37 → 19.26 | 1.595 → 1.641 | 1.67 → 1.70 | 2.56 → 2.64 | 5.39 → 5.87 | 54.02 → 42.73 | 1 → 2 | 0 |
+
+All 22,500 paired blocks matched. Each trial also matched all 24 oscillator models, ten whole-song CPU renders and five master tests. A missing local array stopped build 193 before timing. The corrected version ran as 196. Each of the three delay variants also matched the original stereo output for 180,000 Cortex-A9 QEMU blocks with changing block sizes and depths, including periodic resets and full delay-memory comparisons every 100 calls.
+
+A separate `20ab959` production capture (195) during concurrent builds recorded 20 late renders and 4/2,894 empty Safe callbacks. The 60.015-second host trace had 11,239 matched chunks, 14 silent and 15 skipped. Another capture (191) overlapped an offline emulator launch at shutdown. The input driver refused to choose between two windows. The test instance exited after identifying its window by process ID. Its callback totals cover more time than the recording, so this run is excluded.
+
+### Cold playback under repeatable CPU contention
+
+The diagnostic build `stamp197` timed each Safe render and callback on `20ab959`. It recorded the first nonzero buffer, the render needed by each missed callback and time spent waiting for helpers. It wrote the trace only after closing audio. A second host process repeatedly rendered the same 900-block song using the native engine, with its three render threads on logical CPUs 1, 2 and 3. Vita3K and the host capture shared those CPUs. Each trial alternated five fresh launch pairs. All launches primed three slots.
+
+| Trial | Version | Seconds per launch | Median first render ms | Median voice dispatch ms | Median helper wait ms | Late | Empty callbacks | Silent / skipped host chunks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 199 | Two helpers | 22 | 89.416 | 71.482 | 2.592 | 15 | 9/5,772 | 2 / 1 |
+| 199 | One helper | 22 | 91.289 | 67.631 | 0.044 | 9 | 8/5,762 | 0 / 0 |
+| 200 | Two helpers | 6 | 71.467 | 59.247 | 3.531 | 15 | 6/1,986 | 0 / 1 |
+| 200 | Startup render | 6 | 78.599 | 62.907 | 2.256 | 14 | 6/1,957 | 12 / 0 |
+| 201 | Two helpers | 6 | 82.942 | 68.985 | 4.945 | 19 | 9/2,005 | 12 / 0 |
+| 201 | Serial first batch | 6 | 98.946 | 83.559 | 0 | 21 | 16/1,991 | 20 / 0 |
+
+In 199, all 17 misses needed the first audible buffer. Rendering began within 0.416 ms of a slot opening on every launch. The first render took 80.247–108.584 ms against about 64 ms of queued audio. Fewer helpers reduced measured waiting but failed to bring any first render under budget. Leading silence falls outside the host trace. This explains how the application could miss a callback before the first sound while the audible capture remained continuous.
+
+Trial 200 discarded a 128-frame Demo render on a temporary one-helper engine before opening audio. It added a median 165.772 ms to startup. Three misses moved to the second audible buffer, each leaving a 21.33 ms gap. Trial 201 ran the first eligible voice batch entirely on the producer. That delayed the first use of helpers and increased misses. The 30 recordings had no unclassified chunks when rechecked against their phase references. Production keeps two helpers and no disposable engine.
+
+### Host scheduling during concurrent renders
+
+Trials 202 and 203 kept the competing native renderer on CPUs 1–3. Each trial alternated five 22-second launch pairs of the same two-helper diagnostic. CPUs 5–7 are the other logical threads on the same three physical cores. CPUs 0 and 4 share the remaining core. Sampled Linux thread masks confirmed the intended placements.
+
+| Trial | Vita3K and capture CPUs | Median first render ms | Median helper wait ms | Late | Empty callbacks | Matched / silent / skipped chunks |
+| --- | --- | --- | --- | --- | --- | --- |
+| 202 | 1–3 | 84.202 | 5.747 | 16 | 8/5,754 | 20,910 / 8 / 0 |
+| 202 | 5–7 | 47.650 | 0.057 | 12 | 2/5,879 | 20,910 / 0 / 0 |
+| 203 | 5–7 | 72.177 | 0.064 | 10 | 4/5,865 | 20,898 / 4 / 1 |
+| 203 | 0, 4–7 | 67.928 | 2.648 | 7 | 6/5,907 | 20,889 / 0 / 0 |
+
+All 20 host captures matched their phase references after accounting for the listed gaps. The two misses on CPUs 5–7 in 202 preceded sound. Repeating that placement in 203 produced a miss on the second audible buffer. One 131.836 ms first render accounted for four of the six misses on the wider mask. The queue needed the first or second audible buffer at every miss in these two trials. CPU placement changed the observed timing without eliminating stalls. It does not set the emulated Vita clock.
+
+Trial 204 alternated the normal `20ab959` package and the diagnostic for five more 22-second pairs on CPUs 1–3. Production reported 9/5,743 empty callbacks and 20 late renders. Two production captures had silence immediately after the first 1,024 frames, lasting 21.33 and 42.67 ms respectively. The other three had no interior silence. In total 20,896 chunks matched, 12 were silent and two were skipped. The diagnostic reported 9/5,755 empty callbacks and 13 late renders. Eight misses needed the first audible buffer and one needed the second. Its host traces had 20,901 matched chunks, four silent and one skipped. Production logs alone cannot locate all nine misses.
+
+Across the 55 instrumented launches in 199–204, 68 empty callbacks needed the first audible buffer, 14 needed the second and one needed the third. These counts apply to the controlled native-render workload. Concurrent builds also produced gaps later in playback. The diagnostic changes remain outside the normal package. Evidence is in `.tmp/vita/span-neon/duel199.log` through `duel204.log` and the corresponding `.tmp/vita3k/live-duel*/` guest logs.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
