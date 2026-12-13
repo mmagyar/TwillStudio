@@ -866,10 +866,154 @@ No chunks were unclassified.
 All three sessions used 48 kHz stereo with 1,024-frame blocks and three primed slots.
 The long host capture contained 5.33 ms of silence despite zero application underruns.
 The warmup changes startup work only.
-The last direct rendering speed comparison remains 7.27×.
+The preceding direct rendering speed comparison measured 7.27×.
 Neither package was tested on a physical Vita.
 
 Across the 55 instrumented launches in 199–204, 68 empty callbacks needed the first audible buffer, 14 needed the second and one needed the third. These counts apply to the controlled native-render workload. Concurrent builds also produced gaps later in playback. The diagnostic changes remain outside the normal package. Evidence is in `.tmp/vita/span-neon/duel199.log` through `duel204.log` and the corresponding `.tmp/vita3k/live-duel*/` guest logs.
+
+### Profiling the batched Pluck renderer
+
+Run 222 compared the same `06bdd1f` engine with and without timers in Vita3K.
+It used two helpers, the normal 64 voices and 900 blocks per pass.
+The playback warmup was off. The first launch (219) used the stress runner by mistake.
+Its validation failed because the profiler emits no stress records. Run 222 used the profile runner.
+
+Five alternating passes took 10.336171 s uninstrumented and 10.603530 s instrumented (2.59% overhead).
+The stages covered 98.16% of measured time. Setup took 2.20%, dispatch 87.42%, mixing 7.41%,
+separate effects 0.81% and master plus meters 0.32%. Waiting for helpers took 14.47% inside dispatch.
+The dry span includes output processing in its mixing time.
+
+The 158,155 overlapping jobs took 20.797076 s in total.
+Pluck accounted for 32.75%, Pad 25.14%, Chords 22.79%, Bass 9.94%, Lead 5.62% and Drums 3.75%.
+Pluck reached 40.53% in bars five through eight.
+Of 1,650,435 full Pluck grids in the direct path, 1,252,200 ran in groups of eight (75.87%).
+The share fell from 83.62% in the first half to 72.59% in the second.
+The engine stopped trying after a failed batch in 2,155 of 21,380 direct Pluck tasks.
+Other grids include startup, release and short remainders.
+
+With the same job durations and 10,905 barriers, the sum of the longest job per dispatch was 4.030300 s.
+Taking the larger of that job and one third of the work at each barrier gives 7.365242 s on three workers.
+Adding 1.334147 s outside dispatch gives 8.699389 s, versus the observed 10.603530 s.
+This limits the gain from rescheduling those unchanged jobs to 1.22×.
+It includes host scheduling stalls and cannot bound a different algorithm or physical Vita.
+
+### Fusing Pluck conversion and reusing Pad ramp centers
+
+`5f8a6e2` keeps the Pluck limiter and its last grid of scratch data.
+The eight-grid path writes limited samples straight to the batch buffer.
+The NEON panner scales, truncates, adds one, saturates to signed 16-bit and converts back to float in registers.
+This removes the intermediate interleaved frames while preserving the original quantization before panning.
+The ordinary path still handles short runs, changing controls and auxiliary output.
+
+Pad now computes three ramp centers when the phase segment changes.
+Each old integer offset is zero or between half the phase and the phase itself.
+Subtracting it was exact, and the offset plus the half-width is exactly representable.
+Subtracting that center directly removes three vector subtractions per sample between crossings.
+
+The final build won all ten pairs on each stress song against `06bdd1f`.
+With all five synth tracks set to Pad, total elapsed fell 2.60% and host CPU fell 1.47% (244 and 248).
+Both Pad P99s rose. With five Pluck tracks the reductions were 3.80% and 4.92% (245 and 247).
+On the default song the change was small relative to timing variation.
+It won 12 of 20 pairs (242, 243, 246 and 249).
+Elapsed fell 40.553 → 40.284 s (0.66%), host CPU 87.80 → 86.75 s (1.20%) and late blocks 17 → 11.
+One run regressed on both totals. The repeatable gains on the two stress songs justify keeping the changes.
+
+The earlier trials used the same control and five alternating pairs per run:
+
+- 220 and 223 quantized all 96 Pluck samples in a separate pass. Moving conversion into the panner did better in 221 and 224.
+- 225 and 228 checked trigger history after one grid and retried rejected batches every four grids.
+  Run 226 retried after the usual seven-grid startup. Runs 227 and 229 combined the early check with fused conversion.
+  None justified extra trigger handling. The seven-grid guard and single failure cutoff remain.
+- 230 and 232 changed just the Pad centers. Predicting four phases and skipping intermediate segment checks in 231 and 233 lost all ten pairs.
+- 234 and 238 tested Pad centers on the Pad song. Runs 236 and 239 tested fused conversion on the Pluck song.
+  Runs 235 and 237 combined them on Demo before adding the output-gain guard and scalar remainder handling.
+
+All times are from Vita3K. Elapsed and host CPU are totals.
+Pass and percentile columns show medians. Maximum is the worst block and late counts are totals.
+Run 241 alone compares against the original `cdeb598`.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 220 | 9.813 → 9.915 | 22.37 → 22.64 | 1.995 → 1.998 | 2.00 → 1.99 | 4.05 → 4.06 | 6.78 → 8.07 | 48.96 → 38.11 | 2 → 1 | 1 |
+| 221 | 8.678 → 8.603 | 22.43 → 22.29 | 1.706 → 1.691 | 1.77 → 1.77 | 2.80 → 2.70 | 6.69 → 6.23 | 53.01 → 39.14 | 2 → 2 | 4 |
+| 223 | 10.186 → 10.264 | 22.24 → 22.42 | 2.035 → 2.032 | 2.06 → 2.06 | 3.98 → 3.95 | 6.93 → 8.32 | 49.58 → 35.43 | 2 → 2 | 1 |
+| 224 | 10.347 → 10.291 | 22.19 → 22.12 | 2.041 → 2.051 | 2.06 → 2.05 | 4.03 → 4.51 | 8.72 → 7.89 | 60.42 → 92.45 | 4 → 1 | 3 |
+| 225 | 10.329 → 10.507 | 22.49 → 22.25 | 2.048 → 2.076 | 2.03 → 2.07 | 4.19 → 4.16 | 7.78 → 9.09 | 58.26 → 67.72 | 3 → 2 | 0 |
+| 226 | 10.265 → 10.288 | 22.17 → 22.55 | 2.022 → 2.005 | 2.05 → 2.04 | 4.08 → 3.95 | 7.65 → 7.91 | 62.40 → 40.77 | 5 → 2 | 2 |
+| 227 | 10.298 → 10.300 | 22.14 → 22.05 | 2.028 → 2.055 | 2.07 → 2.03 | 4.02 → 4.43 | 7.99 → 7.89 | 53.13 → 46.09 | 2 → 4 | 2 |
+| 228 | 10.094 → 10.125 | 22.12 → 22.25 | 2.025 → 2.050 | 2.04 → 2.03 | 4.15 → 3.95 | 7.37 → 7.22 | 52.82 → 43.04 | 3 → 3 | 3 |
+| 229 | 10.114 → 10.039 | 21.89 → 21.90 | 2.016 → 2.025 | 1.98 → 1.97 | 3.97 → 3.85 | 7.16 → 7.57 | 52.76 → 46.49 | 6 → 4 | 3 |
+| 230 | 10.004 → 9.981 | 22.52 → 22.09 | 2.024 → 1.996 | 2.03 → 2.02 | 3.79 → 3.68 | 8.43 → 7.61 | 51.13 → 43.16 | 3 → 3 | 4 |
+| 231 | 10.233 → 10.510 | 22.42 → 23.13 | 2.015 → 2.075 | 2.04 → 2.08 | 4.32 → 4.48 | 7.93 → 7.06 | 60.17 → 53.00 | 4 → 4 | 0 |
+| 232 | 10.043 → 9.935 | 22.17 → 21.95 | 2.015 → 1.990 | 2.04 → 2.02 | 4.30 → 3.96 | 7.67 → 6.88 | 52.16 → 45.62 | 3 → 2 | 4 |
+| 233 | 8.668 → 8.926 | 22.04 → 22.46 | 1.715 → 1.767 | 1.79 → 1.84 | 2.90 → 3.07 | 6.67 → 6.62 | 43.02 → 42.17 | 1 → 1 | 0 |
+| 234 | 10.739 → 10.578 | 23.79 → 22.95 | 2.034 → 1.986 | 2.21 → 2.16 | 3.83 → 3.56 | 6.03 → 6.22 | 60.52 → 35.31 | 1 → 4 | 4 |
+| 235 | 8.959 → 8.905 | 20.20 → 19.54 | 1.802 → 1.819 | 1.91 → 1.89 | 3.08 → 3.11 | 6.23 → 6.96 | 47.81 → 42.58 | 3 → 1 | 4 |
+| 236 | 12.275 → 12.103 | 27.44 → 26.28 | 2.548 → 2.540 | 2.58 → 2.50 | 5.29 → 5.58 | 8.42 → 8.32 | 41.47 → 32.83 | 7 → 5 | 5 |
+| 237 | 13.959 → 13.804 | 21.00 → 21.27 | 2.776 → 2.803 | 2.62 → 2.58 | 6.04 → 6.15 | 10.65 → 10.62 | 96.11 → 48.01 | 9 → 9 | 4 |
+| 238 | 9.470 → 9.178 | 25.18 → 24.27 | 1.846 → 1.781 | 2.03 → 1.97 | 2.94 → 2.96 | 3.82 → 3.81 | 39.64 → 37.96 | 2 → 1 | 5 |
+| 239 | 11.466 → 11.135 | 25.20 → 23.53 | 2.340 → 2.256 | 2.38 → 2.31 | 4.32 → 4.37 | 7.24 → 6.99 | 56.36 → 44.96 | 4 → 4 | 5 |
+| 241 | 69.291 → 10.243 | 73.18 → 21.03 | 13.822 → 2.062 | 16.24 → 2.00 | 24.37 → 4.20 | 28.02 → 8.57 | 63.11 → 47.46 | 675 → 2 | 5 |
+| 242 | 10.792 → 10.668 | 23.01 → 22.72 | 2.091 → 2.119 | 2.10 → 2.09 | 4.27 → 4.45 | 7.71 → 8.46 | 43.92 → 36.71 | 5 → 3 | 4 |
+| 243 | 10.916 → 10.939 | 22.30 → 22.64 | 2.176 → 2.179 | 2.15 → 2.15 | 4.57 → 4.46 | 8.34 → 8.28 | 52.37 → 41.58 | 6 → 3 | 1 |
+| 244 | 11.097 → 10.892 | 26.26 → 26.25 | 2.254 → 2.212 | 2.39 → 2.32 | 4.06 → 4.00 | 5.39 → 5.70 | 49.59 → 51.08 | 5 → 3 | 5 |
+| 245 | 11.336 → 10.906 | 26.29 → 25.00 | 2.260 → 2.150 | 2.34 → 2.26 | 4.16 → 4.18 | 6.37 → 6.03 | 55.15 → 48.50 | 5 → 3 | 5 |
+| 246 | 10.661 → 10.607 | 22.90 → 22.37 | 2.192 → 2.183 | 2.10 → 2.10 | 4.23 → 4.22 | 7.73 → 7.48 | 92.49 → 49.25 | 4 → 3 | 2 |
+| 247 | 11.511 → 11.073 | 24.09 → 22.90 | 2.289 → 2.221 | 2.40 → 2.27 | 4.25 → 4.27 | 6.91 → 7.04 | 54.46 → 42.86 | 4 → 3 | 5 |
+| 248 | 9.383 → 9.057 | 23.44 → 22.72 | 1.839 → 1.783 | 2.01 → 1.95 | 2.83 → 2.77 | 3.42 → 3.51 | 47.89 → 33.32 | 4 → 2 | 5 |
+| 249 | 8.183 → 8.071 | 19.59 → 19.02 | 1.642 → 1.631 | 1.71 → 1.66 | 2.61 → 2.59 | 6.04 → 5.84 | 42.61 → 43.96 | 2 → 2 | 5 |
+
+All 126,000 paired blocks in the table matched byte for byte.
+Each run passed 24 oscillator comparisons, ten CPU renders and five master checks.
+The separate ARM stress run 240 matched 10,480 callbacks and all 25 MIDI clocks.
+The Cortex-A9 QEMU checks compared 240,000 Pad blocks per variant and 1,769,472 panned samples against scalar quantization.
+The native Demo, edits and pressure outputs and state matched the previous fixtures.
+Both host targets passed, including 166 app tests with changing pan and master peak comparisons in `pluck_batch_releases`.
+
+Run 241 measured 6.76× against the original with 71.26% lower host CPU.
+The earlier 7.27× run was a different session. The paired comparisons above isolate the incremental change.
+Dispatch occupied 9.070617 s of 10.243293 s. The remaining 1.172676 s alone exceeded the 0.692911 s budget for 100×.
+Removing all dispatch time while keeping that remainder fixed would cap this comparison at 59.09×.
+This is a limit on voice-only improvements under those conditions, not an engine-wide floor.
+
+### Safe playback and contention on 5f8a6e2
+
+A clean normal build took 126.27 s. The local `build/vita/TwillStudio-span-5f8a6e2.vpk` is 3,738,778 bytes.
+SHA-256 is `79ad8880331143cd15777ba5c34d6d0c8593d13ac50f5274891c63bfaa63d63a`.
+The copy matched the clean build. Archive, revision, title `TWIL00001` and NEON checks passed.
+Warmup and Dev were off. No Dev controller, libsodium or SceNet linkage was present.
+
+| Vita3K trial | Late renders | Empty callbacks | Matched / silent / skipped chunks |
+| --- | --- | --- | --- |
+| 60.340 s | 2 | 0/2,970 | 11,314 / 0 / 0 |
+| Five fresh launches of 06bdd1f | 7 | 2/2,162 | 5,890 / 0 / 0 |
+| Five fresh launches of 5f8a6e2 | 6 | 0/2,195 | 5,890 / 0 / 0 |
+| Ten-minute test of 5f8a6e2 | 244 | 6/28,060 | 111,593 / 139 / 103 |
+| Concurrent renders, 06bdd1f | 958 | 312/5,393 | 19,368 / 1,356 / 138 |
+| Concurrent renders, 5f8a6e2 | 961 | 247/5,290 | 18,726 / 2,046 / 150 |
+
+The ten-minute test failed continuity. The host recording spanned 595.903 s of sound with 84 quiet runs totaling 741.33 ms.
+The longest lasted 42.67 ms. The six empty 1,024-frame blocks account for at most 128 ms of that silence.
+All complete 256-frame chunks were classified against the one-block phase reference.
+The host one-minute load average was 23.91 shortly after the test. The emulator tests did not control other host workloads.
+
+The first concurrent trial (251) recorded 54/1,061 empty callbacks in the new build.
+The entire control capture was silent, so it could not support a comparison.
+Trial 253 held the emulated Start button for 500 ms and completed five alternating 22-second pairs.
+All ten launches primed three slots. The new build had fewer empty callbacks in only two pairs.
+One new-build capture contained 1,201 silent chunks despite only 47 empty callbacks.
+Neither build sustained uninterrupted playback. These tests do not establish a reliability improvement.
+
+A separate repeat of the original comparison under high host load (252) measured 5.26× elapsed and 73.95% less host CPU.
+It matched another 4,500 blocks, 24 oscillators, ten CPU renders and five masters.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 252 | 152.681 → 29.012 | 104.58 → 27.24 | 29.613 → 5.633 | 30.61 → 5.14 | 68.41 → 13.90 | 89.56 → 25.44 | 255.07 → 126.40 | 3356 → 92 | 5 |
+
+The measurements are in `.tmp/vita/span-neon/` under `run222.log`, `next49.log` through `next54.log`,
+`live250.log`, `open250.log`, `long250.log`, `run252.log` and `duel253.log`.
+The normal package remains local. No physical measurement was made.
 
 ### Earlier single-thread experiments
 
