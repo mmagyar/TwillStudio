@@ -488,6 +488,42 @@ Five alternating pairs of fresh launches in run 72 compared `317e18e` and `897fa
 
 The verified local file `build/vita/TwillStudio-span-897fac9.vpk` has SHA-256 `c996d32f9e9cb60422f2540aed4cfab92fc87b43cb16ef969b7ad466acd4851f`. The archive contains the production title ID. The build used NEON without Dev controller or network linkage. See `.tmp/vita/span-neon/` for `normal68.log`, `asm68.txt`, `live68.log`, `long68.log` and `open72.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-897fac9`, `audit-span-long-897fac9` and `recheck72-*`.
 
+### Reusing settled Chords settings
+
+Commit `a9d545f` reuses wavetable corner addresses, interpolation fractions, gain and cutoff within one render task. Every voice in the group must have frequency, timbre and morph modulation amounts of zero. The pitch and both stages of coordinate smoothing must stop changing at floating-point precision. Each new task starts with an empty cache. Phase, triggers, envelopes, filter history, audio and meters still advance. The main and auxiliary gates share coefficients and retain separate states.
+
+Each row covers five alternating pairs in Vita3K. Elapsed and host emulator CPU seconds are sums from separate trials. The pass and percentile columns show medians. Maximum and late counts cover all five passes. Runs 78 and 84 applied the Chords macro settings to every synth track. Other rows used the default song. The control was `897fac9` except for run 86, which used `cdeb598`.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 73 | 8.439 → 8.356 | 20.12 → 20.01 | 1.679 → 1.675 | 1.80 → 1.77 | 2.69 → 2.68 | 5.48 → 5.57 | 49.89 → 52.91 | 2 → 1 | 5 |
+| 74 | 8.470 → 8.458 | 20.21 → 19.89 | 1.700 → 1.691 | 1.79 → 1.82 | 2.77 → 2.75 | 5.85 → 5.51 | 48.28 → 45.14 | 2 → 1 | 3 |
+| 75 | 8.451 → 8.269 | 20.43 → 19.66 | 1.677 → 1.654 | 1.81 → 1.79 | 2.64 → 2.74 | 5.92 → 5.30 | 43.11 → 39.25 | 2 → 1 | 5 |
+| 76 | 8.413 → 8.446 | 19.81 → 20.46 | 1.663 → 1.674 | 1.80 → 1.80 | 2.65 → 2.68 | 5.55 → 5.79 | 48.97 → 39.19 | 1 → 3 | 2 |
+| 77 | 8.411 → 8.475 | 20.08 → 19.94 | 1.686 → 1.712 | 1.78 → 1.81 | 2.66 → 2.69 | 5.38 → 6.00 | 55.41 → 47.70 | 3 → 2 | 1 |
+| 78 | 5.509 → 5.078 | 12.58 → 10.78 | 1.105 → 1.021 | 1.10 → 1.02 | 1.72 → 1.55 | 3.25 → 3.13 | 43.71 → 35.00 | 1 → 1 | 5 |
+| 80 | 8.557 → 8.360 | 20.07 → 19.46 | 1.719 → 1.662 | 1.80 → 1.78 | 2.70 → 2.65 | 5.42 → 5.88 | 53.35 → 41.80 | 3 → 1 | 4 |
+| 82 | 8.594 → 8.385 | 20.11 → 19.82 | 1.732 → 1.694 | 1.82 → 1.77 | 2.86 → 2.68 | 5.59 → 5.29 | 48.25 → 46.03 | 1 → 1 | 5 |
+| 84 | 5.606 → 5.012 | 12.23 → 10.52 | 1.102 → 0.988 | 1.18 → 0.99 | 1.75 → 1.62 | 2.80 → 3.28 | 40.61 → 40.12 | 1 → 1 | 5 |
+| 85 | 8.564 → 8.393 | 19.94 → 19.41 | 1.724 → 1.687 | 1.82 → 1.79 | 2.79 → 2.77 | 5.70 → 5.60 | 48.13 → 42.20 | 2 → 1 | 5 |
+| 86 | 58.774 → 8.278 | 61.47 → 19.18 | 11.786 → 1.674 | 14.27 → 1.77 | 19.97 → 2.77 | 23.13 → 6.15 | 31.15 → 44.71 | 112 → 1 | 5 |
+
+Run 73 reused settled corner addresses and shared gate coefficients. Run 74 kept phase indices in integer lanes and separated factory and custom interpolation. Neither saved more than 1% elapsed time alone. Runs 75, 78 and 80 also reused settled gain and cutoff and skipped repeated parameter preparation. Runs 76 and 77 tried two changes outside synthesis. The first mixed adjacent dry grids together. The second checked once for voices retiring within the span. Both skipped the initial output clear when a snapshot was available. Both increased total elapsed time and P99, so the production mixer stayed unchanged.
+
+The final implementation checks modulation once per group and skips gathering and writing back settled coordinates. Runs 82 and 85 won all ten passes against `897fac9`. They reduced default-song elapsed time by **2.2%** and host CPU by **2.0%**. P99 and maximum fell in both trials. The all-wavetable fixture in run 84 saved 10.6% elapsed and 14.0% host CPU, but P99 rose from 2.80 to 3.28 ms.
+
+Run 86 measured **7.10× cumulative speedup** (58.773565 to 8.278269 seconds) and 68.8% less host CPU time. The worst block rose from 31.15 to 44.71 ms. Dispatch took 7.436168 seconds (89.8%). Other processing took 0.842101 seconds against a total 100× budget of 0.587736 seconds. The remainder exceeded the budget in all five pairs. With other work fixed, free dispatch would cap speedup at 69.8×. With dispatch fixed, eliminating all other work would cap it at 7.90×. The 100× target requires another 14.1× overall improvement. These conditional calculations do not prove a universal performance floor.
+
+All 49,500 paired blocks matched. Each timed run checked all 24 oscillators, ten CPU renders and five master comparisons. ARM stress runs 79 and 81 checked the prototype. Run 83 matched all 5,680 callbacks with the final code, including 2,400 with changing harmonics, timbre, morph, modulation and auxiliary output across five wavetable tracks. Native Demo, edit and voice-pressure audio and state matched. The host passed 164 tests and storage integration, including `wavetable_batch_edits`. See `.tmp/vita/span-neon/` for `run73.log` through `run86.log`, `tests82.log` and `native82.log`.
+
+### Live verification of a9d545f
+
+The production VPK retained three primed Safe slots, 48 kHz stereo and 1,024-frame blocks. The 60.340-second and 600.884-second sessions each had one late render. Neither session had an empty callback (0 of 2,969 and **0 of 28,313**). All 11,314 and 112,666 complete 256-frame chunks matched the one-block phase reference within 0.000060 amplitude. There were no silent, skipped or unclassified chunks.
+
+Run 87 compared five alternating pairs of fresh launches. Each build had six late renders and one empty callback across its five launches. The totals were 1 of 2,180 for `897fac9` and 1 of 2,171 for `a9d545f`. All ten audible captures matched their phase references with no silent or skipped chunks. These comparisons exclude leading and trailing silence. They cannot establish when those two callbacks went empty.
+
+The verified local production file `build/vita/TwillStudio-span-a9d545f.vpk` has SHA-256 `e3e142de3d8a5c0a5d30182026d0aae0e25a653b00b93c7c1a3d0ee92dc4b7a8`. It uses title `TWIL00001` and NEON without Dev controller or network linkage. These are Vita3K measurements. They do not predict the result on a stock 333 MHz physical Vita. Evidence is under `.tmp/vita/span-neon/` in `normal82.log`, `asm82.txt`, `live82.log`, `long82.log` and `open87.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-a9d545f`, `audit-span-long-a9d545f` and `recheck87-*`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
