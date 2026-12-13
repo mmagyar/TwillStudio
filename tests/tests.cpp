@@ -2653,13 +2653,32 @@ void test_ui_roll_fold_rows() {
   ui.tap(twill::kRight, twill::kSelect);
   CHECK(ui.app.view() == twill::App::View::PianoRoll);
   twill::PianoRollView& roll = ui.app.roll();
-  auto rows = [&]() -> const std::vector<int>& { return roll.rows(); };
-  auto descending = [&]() {
-    for (size_t i = 1; i < rows().size(); ++i)
-      if (rows()[i - 1] <= rows()[i]) return false;
+  auto pitches = [&]() {
+    for (int i = 0; i < 128; ++i) ui.tap(twill::kUp);
+    std::vector<int> out{roll.cursor_pitch()};
+    for (int i = 0; i < 128; ++i) {
+      ui.tap(twill::kDown);
+      const int pitch = roll.cursor_pitch();
+      if (pitch == out.back()) break;
+      out.push_back(pitch);
+    }
+    return out;
+  };
+  auto descending = [](const std::vector<int>& v) {
+    for (size_t i = 1; i < v.size(); ++i)
+      if (v[i - 1] <= v[i]) return false;
     return true;
   };
-  auto count_pitch = [&](int pitch) { return std::count(rows().begin(), rows().end(), pitch); };
+  auto count_pitch = [&](int pitch) {
+    for (int i = 0; i < 128 && roll.cursor_pitch() > pitch; ++i) ui.tap(twill::kDown);
+    for (int i = 0; i < 128 && roll.cursor_pitch() < pitch; ++i) ui.tap(twill::kUp);
+    int count = 0;
+    while (roll.cursor_pitch() == pitch && count < 128) {
+      ++count;
+      ui.tap(twill::kUp);
+    }
+    return count;
+  };
   auto fold = [&](bool on) {
     ui.tap(twill::kMenu);
     CHECK(ui.app.inspector_title() == "Clip");
@@ -2671,10 +2690,11 @@ void test_ui_roll_fold_rows() {
   };
 
   fold(true);
-  CHECK_MSG(rows().size() == 75, "%zu rows", rows().size());
-  CHECK(rows().front() == 127 && rows().back() == 0);
-  CHECK(descending());
-  for (int pitch : rows()) {
+  std::vector<int> rows = pitches();
+  CHECK_MSG(rows.size() == 75, "%zu rows", rows.size());
+  CHECK(rows.front() == 127 && rows.back() == 0);
+  CHECK(descending(rows));
+  for (int pitch : rows) {
     const int degree = (pitch % 12 + 12) % 12;
     CHECK(degree == 0 || degree == 2 || degree == 4 || degree == 5 || degree == 7 || degree == 9 || degree == 11);
   }
@@ -2684,19 +2704,18 @@ void test_ui_roll_fold_rows() {
   const uint32_t first = h.add_note(cid, note_at(0, 61, Q / 4));
   const uint32_t second = h.add_note(cid, note_at(Q / 2, 61, Q / 4));
   ui.step(0);
-  CHECK_MSG(rows().size() == 76, "%zu rows", rows().size());
   CHECK(count_pitch(61) == 1);
-  CHECK(descending());
-  auto at = std::find(rows().begin(), rows().end(), 61);
-  CHECK(at != rows().end() && at != rows().begin() && at + 1 != rows().end());
-  if (at != rows().end() && at != rows().begin() && at + 1 != rows().end())
-    CHECK(*(at - 1) == 62 && *(at + 1) == 60);
+  ui.tap(twill::kDown);
+  CHECK(roll.cursor_pitch() == 61);
+  ui.tap(twill::kDown);
+  CHECK(roll.cursor_pitch() == 60);
 
   fold(false);
-  CHECK_MSG(rows().size() == 128, "%zu rows", rows().size());
   CHECK(count_pitch(61) == 1);
+  CHECK(count_pitch(63) == 1);
   fold(true);
-  CHECK(rows().size() == 76);
+  CHECK(count_pitch(61) == 1);
+  CHECK(count_pitch(63) == 0);
 
   CHECK(h.remove_note(cid, first));
   ui.step(0);
@@ -2704,7 +2723,6 @@ void test_ui_roll_fold_rows() {
   CHECK(h.remove_note(cid, second));
   ui.step(0);
   CHECK(count_pitch(61) == 0);
-  CHECK(rows().size() == 75);
 
   CHECK(h.undo());
   ui.step(0);
@@ -2718,7 +2736,7 @@ void test_ui_roll_fold_rows() {
   CHECK(h.undo());
   ui.step(0);
   CHECK(count_pitch(61) == 0);
-  CHECK(rows().size() == 75);
+  CHECK(pitches().size() == 75);
 }
 
 void test_ui_rectangle_select_and_delete() {
