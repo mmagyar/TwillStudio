@@ -1256,7 +1256,10 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         v.synth.render_span(v.params, main, nullptr, j != start);
       float peak = 0;
 #ifdef TWILL_VITA_NEON
-      neon::pan<true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
+      if (mono != main)
+        neon::pan<true, true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
+      else
+        neon::pan<true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
 #else
       for (int i = 0; i < kSubBlock; ++i) {
         out.l[i] = main[i] * gl;

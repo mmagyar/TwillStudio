@@ -4590,6 +4590,7 @@ void test_pluck_batch_releases() {
   float a[4096], b[4096];
   float high = 0;
   for (int step = 0; step < 24; ++step) {
+    t.pan = float(step % 9 - 4) * 0.25f;
     t.macro.engine = step == 11 ? 6 : step == 18 ? 13 : 19;
     t.macro.output = step % 7 == 6 ? twill::MacroOutput::Aux : twill::MacroOutput::Main;
     t.macro.harmonics = step % 5 == 4 ? 0.94f : 0.46f;
@@ -4609,7 +4610,9 @@ void test_pluck_batch_releases() {
       CHECK(std::memcmp(a, b, 2 * frames * sizeof(float)) == 0);
       CHECK(reference.active_voices() == batched.active_voices());
       CHECK(reference.take_track_peak(0) == batched.take_track_peak(0));
-      high = std::max(high, reference.take_master_peak());
+      const float peak = reference.take_master_peak();
+      CHECK(peak == batched.take_master_peak());
+      high = std::max(high, peak);
     }
   }
   CHECK(high > 0);

@@ -95,14 +95,20 @@ inline void scale(float* l, float* r, int n, float from, float to) {
   }
 }
 
-template <bool Mono>
+template <bool Mono, bool Quantize = false>
 inline float pan(const float* l, const float* r, float gl, float gr, float* left, float* right, int n,
                  float& peak) {
+  static_assert(!Quantize || Mono);
   auto input = vdupq_n_f32(peak);
   auto output = vdupq_n_f32(0);
   int i = 0;
   for (; i + 4 <= n; i += 4) {
-    const auto a = vld1q_f32(l + i);
+    auto a = vld1q_f32(l + i);
+    if constexpr (Quantize) {
+      auto scaled = vcvtq_s32_f32(vmulq_n_f32(a, -32767.0f));
+      auto clipped = vqmovn_s32(vaddq_s32(scaled, vdupq_n_s32(1)));
+      a = vcvtq_n_f32_s32(vmovl_s16(clipped), 15);
+    }
     const auto b = Mono ? a : vld1q_f32(r + i);
     const auto x = vmulq_n_f32(a, gl);
     const auto y = vmulq_n_f32(b, gr);
@@ -117,9 +123,12 @@ inline float pan(const float* l, const float* r, float gl, float gr, float* left
   peak = maximum(input);
   float meter = maximum(output);
   for (; i < n; ++i) {
-    left[i] = l[i] * gl;
-    right[i] = r[i] * gr;
-    peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    float a = l[i];
+    if constexpr (Quantize) a = std::clamp(1 + int(a * -32767.0f), -32768, 32767) * (1.0f / 32768.0f);
+    const float b = Mono ? a : r[i];
+    left[i] = a * gl;
+    right[i] = b * gr;
+    peak = std::max(peak, std::max(std::fabs(a), std::fabs(b)));
     meter = std::max(meter, std::max(std::fabs(left[i]), std::fabs(right[i])));
   }
   return meter;
