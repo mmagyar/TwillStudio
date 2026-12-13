@@ -524,6 +524,58 @@ Run 87 compared five alternating pairs of fresh launches. Each build had six lat
 
 The verified local production file `build/vita/TwillStudio-span-a9d545f.vpk` has SHA-256 `e3e142de3d8a5c0a5d30182026d0aae0e25a653b00b93c7c1a3d0ee92dc4b7a8`. It uses title `TWIL00001` and NEON without Dev controller or network linkage. These are Vita3K measurements. They do not predict the result on a stock 333 MHz physical Vita. Evidence is under `.tmp/vita/span-neon/` in `normal82.log`, `asm82.txt`, `live82.log`, `long82.log` and `open87.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-a9d545f`, `audit-span-long-a9d545f` and `recheck87-*`.
 
+### Pad oscillator storage and dispatch order
+
+Commit `7e13564` keeps four Pad oscillators in NEON-shaped state between blocks. A high note can force scalar processing. That path loads one lane at a time and stores the updated phase, segment, pending sample, frequency and four gains back into the same state. The previous scalar array is absent on Vita. When the scheduler groups wavetable voices, it now assigns the remaining single voices from the end of the job list. Mixing still uses the original order.
+
+Run 88 compared two copies of `a9d545f` with profiling in one. Instrumentation added 3.5% elapsed time (8.166 to 8.451 seconds). Voice dispatch occupied 88.7%, setup 1.9%, mixing including the dry limiter path 7.1%, separate effects 0.8% and separate master processing 0.3%. These stages accounted for 98.7% in total before rounding. Waiting for helpers inside dispatch took 22.2% of first-half elapsed time and 8.2% in the second half. Pad accounted for 33.7% of first-half voice-job durations. Pluck rose from 23.7% to 41.3% in the second half. Job durations overlap.
+
+Each row covers five alternating pairs. Elapsed and host emulator CPU seconds are sums from separate trials. The pass and percentile columns show medians. Maximum and late counts cover all five passes. Runs 96 and 102 used Pad on all synth tracks. Other rows used the default song. The control was `a9d545f` except for run 105, which used `cdeb598`.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 89 | 8.195 → 8.401 | 19.15 → 19.91 | 1.646 → 1.679 | 1.75 → 1.80 | 2.68 → 2.72 | 5.56 → 5.49 | 44.01 → 42.80 | 2 → 2 | 0 |
+| 90 | 8.272 → 8.391 | 19.51 → 19.54 | 1.678 → 1.704 | 1.78 → 1.78 | 2.66 → 2.82 | 5.45 → 5.71 | 49.47 → 42.69 | 1 → 1 | 0 |
+| 91 | 8.187 → 8.027 | 19.43 → 19.31 | 1.629 → 1.603 | 1.76 → 1.70 | 2.71 → 2.59 | 5.67 → 5.50 | 45.36 → 42.67 | 2 → 1 | 4 |
+| 92 | 8.261 → 8.336 | 19.14 → 19.39 | 1.657 → 1.671 | 1.75 → 1.78 | 2.69 → 2.67 | 5.07 → 5.34 | 45.41 → 41.16 | 1 → 1 | 1 |
+| 93 | 8.150 → 8.154 | 19.25 → 19.34 | 1.634 → 1.626 | 1.77 → 1.72 | 2.60 → 2.65 | 5.34 → 4.96 | 49.39 → 44.31 | 3 → 1 | 3 |
+| 94 | 8.194 → 8.183 | 19.27 → 19.33 | 1.636 → 1.642 | 1.76 → 1.75 | 2.71 → 2.68 | 5.38 → 5.41 | 49.06 → 42.41 | 1 → 1 | 2 |
+| 95 | 8.272 → 8.063 | 19.28 → 18.80 | 1.630 → 1.601 | 1.76 → 1.70 | 2.64 → 2.65 | 5.70 → 5.57 | 52.53 → 41.78 | 2 → 1 | 5 |
+| 96 | 9.582 → 8.789 | 24.48 → 22.07 | 1.918 → 1.745 | 2.12 → 1.93 | 2.95 → 2.75 | 3.70 → 3.59 | 47.29 → 43.84 | 3 → 1 | 5 |
+| 97 | 8.231 → 8.085 | 19.73 → 19.51 | 1.630 → 1.608 | 1.74 → 1.70 | 2.65 → 2.63 | 5.24 → 5.45 | 55.06 → 39.92 | 1 → 1 | 5 |
+| 99 | 8.170 → 7.955 | 19.39 → 18.94 | 1.635 → 1.594 | 1.75 → 1.72 | 2.63 → 2.56 | 5.72 → 5.55 | 48.97 → 36.20 | 2 → 1 | 5 |
+| 100 | 8.109 → 7.824 | 19.40 → 18.73 | 1.618 → 1.562 | 1.74 → 1.67 | 2.57 → 2.48 | 5.40 → 5.17 | 49.80 → 36.59 | 1 → 2 | 5 |
+| 101 | 8.272 → 7.879 | 19.28 → 18.88 | 1.635 → 1.578 | 1.76 → 1.66 | 2.74 → 2.67 | 5.68 → 5.89 | 54.88 → 35.55 | 2 → 1 | 5 |
+| 102 | 9.567 → 8.655 | 24.51 → 21.97 | 1.911 → 1.727 | 2.13 → 1.88 | 3.00 → 2.72 | 3.58 → 3.41 | 43.33 → 37.20 | 1 → 1 | 5 |
+| 104 | 8.170 → 7.862 | 19.67 → 18.82 | 1.644 → 1.582 | 1.74 → 1.66 | 2.64 → 2.54 | 5.59 → 5.88 | 48.51 → 39.38 | 1 → 1 | 5 |
+| 105 | 58.497 → 7.723 | 61.29 → 18.01 | 11.711 → 1.556 | 14.29 → 1.65 | 19.64 → 2.52 | 22.04 → 5.10 | 29.66 → 34.51 | 84 → 1 | 5 |
+
+Run 89 reused adjacent Pluck delay samples and vectorized interpolation and all-pass feedback. Run 90 traversed voices across eight dry grids at a time. Both lost all five pairs. Run 94 shifted the limiter output once per span under unity gain. The extra copying and checks yielded no clear improvement. None of these changes shipped.
+
+Runs 91 and 97 reversed the remaining single jobs after wavetable grouping. Nine of ten passes improved, but P99 rose in the repeat. Suppressing grouping with fewer than six other jobs (92) and explicitly prioritizing Pad and Pluck (93) did not improve total time.
+
+Runs 95 and 96 kept a second copy of the Pad state. Run 100 combined it with the dispatch change. Runs 99 and 102 used only the vector layout and converted on scalar fallback. On the Pad fixture this saved 9.5% elapsed and 10.4% host CPU. Runs 101 and 104 combined that layout with the dispatch change. All ten default-song passes were faster. **Elapsed fell 4.3% and CPU fell 3.2%.** Both maxima fell, but both P99 values rose.
+
+Run 105 measured **7.57× cumulative speedup** (58.497036 to 7.723317 seconds) and 70.6% lower host CPU. Worst-case time rose from 29.66 to 34.51 ms. Dispatch took 6.908741 seconds. The remaining 0.814576 seconds exceeded the 100× budget of 0.584970 seconds in aggregate and in each pair. With unchanged non-voice work, eliminating dispatch would cap speedup at 71.8×. With unchanged dispatch, eliminating all other work would cap it at 8.47×. Neither establishes an engine-wide lower bound.
+
+The 15 timed comparisons matched all 67,500 paired blocks, 24 oscillators per run, ten CPU renders and five master comparisons per run. Run 103 matched 8,080 callbacks including 2,400 with changing Pad settings and live pitches, 2,400 with changing wavetable controls and 25 MIDI clocks. Both Pad storage variants matched the previous oscillator in separate 240,000-block Cortex-A9 QEMU checks covering high-note fallback, changes in block length and registration resets. Native Demo, edit and pressure PCM and state matched. All 165 host tests including `pad_register_changes` and storage integration passed. Evidence is under `.tmp/vita/span-neon/` in `run88.log` through `run105.log`, `padcheck95.cc`, `padcheck99.cc`, `tests101.log` and `native101.log`.
+
+### Scheduling limits for 7e13564
+
+Run 107 timed 158,155 individual jobs in 10,905 dispatches. The five passes took 8.064 seconds with timers and 8.262 seconds for the uninstrumented control. The instrumented version ran 2.4% faster, so these measurements cannot resolve small differences. The timers accounted for 98.6% of elapsed time. Setup took 2.0%, dispatch 88.1%, mixing including dry output 7.5%, separate effects 0.8% and separate master processing 0.3%. Waiting within dispatch took 13.2% of total elapsed time. The 6,015 dispatches shorter than four grids took 0.480 seconds, or 5.9% of elapsed time.
+
+A fixed-job scheduling model gives a tighter limit than treating all synthesis as free. For each dispatch, take the larger of its longest job and one third of its total job duration. Three workers need at least this much time if job costs stay fixed, jobs remain indivisible and dispatches cannot overlap. Summing that value gives **5.957 seconds**, compared with 7.106 measured dispatch seconds. Even unlimited workers need 2.809 seconds under the same assumptions. Both exceed the 0.585-second budget from run 105 before counting any other processing. These are limits on rescheduling this trace. Job durations include host stalls and instrumentation. Changing the DSP, splitting jobs or changing dependencies can change the limits.
+
+### Live verification of 7e13564
+
+The normal `TWIL00001` release kept 48 kHz stereo, three primed Safe slots and 1,024-frame blocks. The 600.905-second session had one late render and **0 empty callbacks out of 28,314**. All 112,670 complete 256-frame chunks matched the one-block phase reference within 0.000060 amplitude. There were no silent, skipped or unclassified chunks.
+
+The separate 60.329-second session had one late render and 0 of 2,961 empty callbacks, but the host capture contained two silent 256-frame chunks totaling 10.67 ms. The other 11,310 chunks matched without skips. Run 106 compared five alternating fresh-launch pairs. Both builds had continuous audible captures and no empty callbacks. The previous build had six late renders in 2,185 callbacks. The new one had eight in 2,189.
+
+A diagnostic build recorded every stereo sample after the Safe callback copied it. Run 108 overlapped a host build. It had 15 late renders and 8 empty callbacks in 2,953. Four silent blocks followed the first audible block at zero-based callback indices 133, 134, 135 and 361. The other four empty callbacks preceded audible output. The 2,884,608 nonempty stereo frames from the first audible block onward matched the two-block phase reference byte for byte. The host capture contained 17 silent chunks and skipped 13 chunks. The four in-playback empty blocks account for 16 silent chunks. The callback recording contained none of the skips. Run 109 repeated the diagnostic without the build. It had one late render, 0 of 2,963 empty callbacks and 2,897,920 byte-identical stereo frames after the silent prefix. All 11,314 complete host chunks matched without gaps. These runs show both real queue misses and downstream discontinuities. They cannot identify the cause of the earlier short production capture gap.
+
+The verified local production file `build/vita/TwillStudio-span-7e13564.vpk` has SHA-256 `a01ff155ea5e383c685b6aedb2ed3b4dff4fb74f98c60cc93d63f13011d68aab`. It contains no recorder, Dev controller or network linkage. These Vita3K results do not establish physical 333 MHz performance. See `.tmp/vita/span-neon/` for `normal101.log`, `live101.log`, `long101.log`, `open106.log`, `run107.log`, `live108.log`, `live109.log` and `full108.ts`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
