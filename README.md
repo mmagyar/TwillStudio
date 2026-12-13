@@ -5,15 +5,57 @@
   </picture>
 </p>
 
-Twill is a portable groovebox with built-in synthesizer and sample instrument support. Songs are edited using a piano roll. It is being designed and coded on a TrimUI Brick Pro running KNULLI, but the goal is for it to work on any similar device via the PortMaster standard.
+# Twill Studio for PlayStation Vita
 
-**[Play it in your browser](https://liminalkid.github.io/TwillStudio/play/)**, or see
-[the website](https://liminalkid.github.io/TwillStudio/). It's also on
-[itch.io](https://liminalkid.itch.io/twill-studio). See
-[a song made in it, from an empty project](https://youtu.be/x4hyt8XKBQg) (45 seconds). Installing
-it on KNULLI takes a minute: [watch how](https://youtu.be/c9Al1mPP7PQ).
+This fork ports [LiminalKid’s Twill Studio](https://github.com/LiminalKid/TwillStudio) to the PS Vita.
+Build songs with synthesizers and samples, edit notes in the piano roll and export your mix as a WAV file.
 
-The design for this synth is in the [Docs/DESIGN.md](Docs/DESIGN.md) file.
+**Playback can drop out even on Safe.** Earlier builds played the demo on a [physical Vita](Docs/PS-VITA-PORT.md#physical-vita-default-song-playback),
+but the busier second half could stutter.
+Tests in the Vita3K emulator do not establish uninterrupted playback on hardware.
+
+## Build the Vita package
+
+With Docker and `unzip` installed, run these commands from the root of a fresh checkout in a Unix shell.
+The pinned image includes VitaSDK and SDL2.
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
+  vitasdk/vitasdk@sha256:670d6569aac2e316195372568adde3a9ce2d84aae600167321dbfab4fa7993de \
+  sh -ec 'cmake --preset vita && cmake --build --preset vita'
+unzip -t build/vita/TwillStudio.vpk
+```
+
+For a native VitaSDK build or a release package with the controls PDF, see [BUILDING.md](BUILDING.md).
+
+## Install and play
+
+1. Copy `build/vita/TwillStudio.vpk` to a homebrew-enabled Vita and install it with VitaShell.
+   Launch **Twill Studio** (`TWIL00001`).
+   In Vita3K, install the same package and use the OpenGL renderer.
+2. Press **Start** to play or stop the demo.
+   Hold **Select** and press **Left** or **Right** to switch views.
+3. Move with the D-pad. **Cross** confirms, **Circle** cancels and **Square** opens the selected item.
+   Follow the on-screen hints for **Triangle** to duplicate or preview.
+4. Press **Select + Square** for screen settings or **Select + Start** to quit.
+
+Leave **Audio buffer** on **Safe** (the Vita default) for more protection against dropouts.
+Safe queues three 1,024-frame blocks. **Low** requests 512 frames for shorter latency.
+Stop playback to apply a pending change.
+The Vita supports audio output only. MIDI, microphone input and touch controls are disabled.
+
+## Projects and samples
+
+Twill stores projects, autosaves, samples, WAV exports and `log.txt` in `ux0:/data/TwillStudio/`.
+When moving a project, copy its samples too. Preserve their relative paths under `samples/`.
+Large files and decoded samples must fit in [available memory](Docs/adr/0005-use-vita-heap-and-standard-voice-pool.md).
+Back up the data folder before updating. Recovery after power loss remains unverified.
+
+## Original Twill Studio
+
+Try the [browser version](https://liminalkid.github.io/TwillStudio/play/), visit the [project site](https://liminalkid.github.io/TwillStudio/) or [itch.io](https://liminalkid.itch.io/twill-studio),
+or watch [a song built from scratch](https://youtu.be/x4hyt8XKBQg).
+See the [design notes](Docs/DESIGN.md) for the full editing workflow.
 
 <p align="center">
   <img src="Docs/images/screenshot-arrangement.png" alt="The arrangement: six tracks of the demo song playing, drums, bass, chords, lead, pluck and pad" width="100%">
@@ -25,15 +67,12 @@ The design for this synth is in the [Docs/DESIGN.md](Docs/DESIGN.md) file.
 </p>
 <p align="center"><sub>The demo song on a 1024 x 768 screen (TrimUI Brick Pro).</sub></p>
 
-See Docs/DESIGN.md §7 for the buttons (the hint bar shows them too). Menu + Start quits. To build
-it yourself, see [BUILDING.md](BUILDING.md).
-
 The logo, for dark and light backgrounds, is in [Docs/images/logo/](Docs/images/logo/).
 
 ## License
 
 Twill Studio is free software: you can redistribute it and/or modify it under the terms of the GNU
-General Public License, version 3 or (at your option) any later version, in `LICENSE`. It comes with
+General Public License, version 3 or (at your option) any later version, in [LICENSE](LICENSE). It comes with
 no warranty.
 
 The factory kit's samples (`assets/factory/`) are dedicated to the public domain under CC0 1.0: use

@@ -4,6 +4,7 @@
 // Real-time safe: all memory is allocated up front.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -22,6 +23,23 @@ class Effects {
                const float* reverb_in, float* out, int n, float bar_beats = 4);
   // The master EQ, in place.
   void master_eq(const MixSettings& m, float* io, int n);
+  bool advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids);
+#ifdef TWILL_VITA_NEON
+  template <int Frames, typename Mixer>
+  void dry_out(const MixSettings& m, const Mixer& mix, float* out, float boost) {
+    if (unity_history_ && master_gain_ == 1 && m.master * boost == 1 && m.limiter &&
+        lim_pos_ + Frames <= kLimiterDelay && mix.peak() <= kCeiling) {
+      float* delay = lim_audio_ + 2 * lim_pos_;
+      std::memcpy(out, delay, sizeof(float) * 2 * Frames);
+      mix.write(delay, Frames);
+      lim_pos_ = (lim_pos_ + Frames) % kLimiterDelay;
+      lim_need_pos_ = (lim_need_pos_ + Frames) % (kLimiterDelay + 1);
+    } else {
+      mix.write(out, Frames);
+      master_out(m, out, Frames, boost);
+    }
+  }
+#endif
   // The master compressor, in place: stereo-linked, 10 ms attack, automatic makeup gain.
   void master_compressor(const MixSettings& m, float* io, int n);
   float gain_reduction_db() const { return comp_gr_db_; }  // the latest, for a meter
@@ -33,6 +51,7 @@ class Effects {
   void master_out(const MixSettings& m, float* io, int n, float boost = 1);
 
  private:
+  static constexpr float kCeiling = 0.966f;
   struct Biquad {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
     float z1[2] = {}, z2[2] = {};
@@ -50,7 +69,9 @@ class Effects {
   float lim_audio_[2 * kLimiterDelay] = {};  // stereo delay line
   float lim_need_[kLimiterDelay + 1] = {};   // the gain each recent input frame needs
   float lim_hold_[kLimiterDelay] = {};       // the held-and-released gain, for the averaging
+  float lim_window_min_ = 1;
   float lim_hold_sum_ = kLimiterDelay;
+  bool unity_history_ = true;
   float lim_release_ = 1;                  // the gain before averaging
   int lim_pos_ = 0, lim_need_pos_ = 0;
   float comp_env_ = 0;    // the peak envelope it follows
@@ -69,6 +90,7 @@ class Effects {
   float delay_time_ = 0;           // smoothed, in samples
   int delay_quiet_ = 0;            // frames since it last wrote anything above -140 dB
   bool delay_asleep_ = false;
+  bool delay_pristine_ = true;
   int reverb_quiet_ = 0;           // frames since it last had input or played above -120 dB
   // The reverb, clean and Lo-fi (MixSettings::reverb_lofi), each built in zeroed memory: it reads
   // some of its state before setting it. Switching clears the one switched to.

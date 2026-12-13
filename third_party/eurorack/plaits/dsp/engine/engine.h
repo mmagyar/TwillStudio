@@ -56,6 +56,7 @@ struct EngineParameters {
   float morph;
   float harmonics;
   float accent;
+  uint32_t* random = nullptr;
 };
 
 struct PostProcessingSettings {

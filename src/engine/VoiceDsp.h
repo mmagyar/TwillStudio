@@ -131,6 +131,16 @@ class ToneStage {
   }
   void process(float* l, float* r, int n) {
     if (type_ != FilterType::Off) {
+#ifdef TWILL_VITA_NEON
+      if (type_ == FilterType::BandPass)
+        filter<stmlib::FILTER_MODE_BAND_PASS_NORMALIZED>(svf_, l, r, n);
+      else if (type_ == FilterType::HighPass)
+        filter<stmlib::FILTER_MODE_HIGH_PASS>(svf_, l, r, n);
+      else
+        filter<stmlib::FILTER_MODE_LOW_PASS>(svf_, l, r, n);
+      if (type_ == FilterType::LowHighPass)
+        filter<stmlib::FILTER_MODE_HIGH_PASS>(hp_, l, r, n);
+#else
       for (int i = 0; i < n; ++i) {
         switch (type_) {
           case FilterType::LowPass:
@@ -153,6 +163,7 @@ class ToneStage {
             break;
         }
       }
+#endif
     }
     if (drive_ > 0.001f) {
       // Soft clipping, gain-compensated so the level stays about the same as drive goes up.
@@ -166,6 +177,17 @@ class ToneStage {
   }
 
  private:
+#ifdef TWILL_VITA_NEON
+  template<stmlib::FilterMode mode>
+  static void filter(stmlib::Svf* channels, float* l, float* r, int n) {
+    stmlib::SvfPair pair(channels[0], channels[1]);
+    for (int i = 0; i < n; ++i) {
+      auto signal = pair.Process<mode>(float32x2_t{l[i], r[i]});
+      l[i] = signal[0];
+      r[i] = signal[1];
+    }
+  }
+#endif
   stmlib::Svf svf_[2];
   stmlib::Svf hp_[2];  // low + high-pass: the high-pass half
   FilterType type_ = FilterType::Off;

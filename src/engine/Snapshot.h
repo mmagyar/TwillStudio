@@ -51,8 +51,6 @@ struct SnapSampler {
   SamplerMode mode = SamplerMode::Single;
   int root = 60;
   float fine = 0, start = 0, end = 1;
-  int transpose = 0;
-  float loop_xfade = 0;  // ms
   LoopMode loop = LoopMode::Off;
   float loop_start = 0, loop_end = 1;
   bool reverse = false;
@@ -63,7 +61,6 @@ struct SnapSampler {
     int choke = 0;
     float decay = 1;
     float send_chorus = 0, send_delay = 0, send_reverb = 0;  // added to the track's
-    float attack = 0;
   } kit[kKitSlots];
   void set(ParamId id, float value);  // for parameter locks
 };
@@ -94,7 +91,7 @@ struct SnapTrack {
   ToneSettings tone;
   const SampleData* sample = nullptr;              // the sampler's sample (single and slice modes)
   const SampleData* kit[kKitSlots] = {};           // kit mode
-  std::vector<int> slice_points;  // slicing at transients or by hand: each slice's first frame, then the last's end
+  std::vector<int> slice_points;  // slicing at transients: each slice's first frame, then the last's end
   std::vector<SnapZone> zones;    // multi mode: the preset's zones whose samples are loaded
   float level = 0.8f, pan = 0;
   float send_chorus = 0, send_delay = 0, send_reverb = 0;
@@ -126,10 +123,6 @@ struct Snapshot {
 
 // Builds a snapshot of the first `max_tracks` tracks (the rest stay in the project, silent on this
 // device; design §6, "Track count").
-// A Slicer's slices in a sample: each slice's first frame, then the last one's end. Equal slices,
-// at transients or by hand, as the settings say.
-std::vector<int> slice_points_for(const SampleData& s, const SamplerSettings& sm);
-
 std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint64_t revision,
                                          const SampleResolver& samples = nullptr,
                                          const MultisampleResolver& multisamples = nullptr

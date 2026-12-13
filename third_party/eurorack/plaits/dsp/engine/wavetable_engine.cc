@@ -63,7 +63,7 @@ void WavetableEngine::Init(BufferAllocator* allocator) {
 
   diff_out_.Init();
   
-  wave_map_ = allocator->Allocate<const int16_t*>(kNumWavesPerBank);
+  wave_map_ = allocator->Allocate<const int16_t*>(kNumBanks * kNumWavesPerBank);
 }
 
 void WavetableEngine::Reset() {
@@ -71,6 +71,9 @@ void WavetableEngine::Reset() {
 }
 
 void WavetableEngine::LoadUserData(const uint8_t* user_data) {
+#ifdef TWILL_VITA_NEON
+  factory_ = user_data == nullptr;
+#endif
   for (int bank = 0; bank < kNumBanks; ++bank) {
     for (int wave = 0; wave < kNumWavesPerBank; ++wave) {
       int i = bank * kNumWavesPerBank + wave;
@@ -110,12 +113,7 @@ inline float WavetableEngine::ReadWave(
       phase_fractional);
 }
 
-void WavetableEngine::Render(
-    const EngineParameters& parameters,
-    float* out,
-    float* aux,
-    size_t size,
-    bool* already_enveloped) {
+WavetableEngine::Targets WavetableEngine::Prepare(const EngineParameters& parameters) {
   const float f0 = NoteToFrequency(parameters.note);
   
   ONE_POLE(x_pre_lp_, parameters.timbre * 6.9999f, 0.2f);
@@ -138,14 +136,18 @@ void WavetableEngine::Render(
   y_fractional += quantization * (Clamp(y_fractional, 16.0f) - y_fractional);
   z_fractional += quantization * (Clamp(z_fractional, 16.0f) - z_fractional);
   
-  ParameterInterpolator x_modulation(
-      &previous_x_, static_cast<float>(x_integral) + x_fractional, size);
-  ParameterInterpolator y_modulation(
-      &previous_y_, static_cast<float>(y_integral) + y_fractional, size);
-  ParameterInterpolator z_modulation(
-      &previous_z_, static_cast<float>(z_integral) + z_fractional, size);
+  return {f0, float(x_integral) + x_fractional, float(y_integral) + y_fractional,
+          float(z_integral) + z_fractional, lp_coefficient};
+}
 
-  ParameterInterpolator f0_modulation(&previous_f0_, f0, size);
+void WavetableEngine::Render(const EngineParameters& parameters, float* out, float* aux,
+                              size_t size, bool* already_enveloped) {
+  const auto target = Prepare(parameters);
+  const float lp_coefficient = target.lp;
+  ParameterInterpolator x_modulation(&previous_x_, target.x, size);
+  ParameterInterpolator y_modulation(&previous_y_, target.y, size);
+  ParameterInterpolator z_modulation(&previous_z_, target.z, size);
+  ParameterInterpolator f0_modulation(&previous_f0_, target.f, size);
   
   while (size--) {
     const float f0 = f0_modulation.Next();
@@ -175,11 +177,11 @@ void WavetableEngine::Render(
     
     {
       int x0 = x_integral;
-      int x1 = x_integral + 1;
+      int x1 = min(x_integral + 1, 7);
       int y0 = y_integral;
-      int y1 = y_integral + 1;
+      int y1 = min(y_integral + 1, 7);
       int z0 = z_integral;
-      int z1 = z_integral + 1;
+      int z1 = min(z_integral + 1, 7);
       
       if (z0 >= 4) {
         z0 = 7 - z0;
@@ -188,25 +190,17 @@ void WavetableEngine::Render(
         z1 = 7 - z1;
       }
       
-      float x0y0z0 = ReadWave(x0, y0, z0, p_integral, p_fractional);
-      float x1y0z0 = ReadWave(x1, y0, z0, p_integral, p_fractional);
-      float xy0z0 = x0y0z0 + (x1y0z0 - x0y0z0) * x_fractional;
-
-      float x0y1z0 = ReadWave(x0, y1, z0, p_integral, p_fractional);
-      float x1y1z0 = ReadWave(x1, y1, z0, p_integral, p_fractional);
-      float xy1z0 = x0y1z0 + (x1y1z0 - x0y1z0) * x_fractional;
-
-      float xyz0 = xy0z0 + (xy1z0 - xy0z0) * y_fractional;
-
-      float x0y0z1 = ReadWave(x0, y0, z1, p_integral, p_fractional);
-      float x1y0z1 = ReadWave(x1, y0, z1, p_integral, p_fractional);
-      float xy0z1 = x0y0z1 + (x1y0z1 - x0y0z1) * x_fractional;
-
-      float x0y1z1 = ReadWave(x0, y1, z1, p_integral, p_fractional);
-      float x1y1z1 = ReadWave(x1, y1, z1, p_integral, p_fractional);
-      float xy1z1 = x0y1z1 + (x1y1z1 - x0y1z1) * x_fractional;
-      
-      float xyz1 = xy0z1 + (xy1z1 - xy0z1) * y_fractional;
+      const auto read_plane = [&](int bank) {
+        float a = ReadWave(x0, y0, bank, p_integral, p_fractional);
+        float b = ReadWave(x1, y0, bank, p_integral, p_fractional);
+        float c = ReadWave(x0, y1, bank, p_integral, p_fractional);
+        float d = ReadWave(x1, y1, bank, p_integral, p_fractional);
+        float row0 = a + (b - a) * x_fractional;
+        float row1 = c + (d - c) * x_fractional;
+        return row0 + (row1 - row0) * y_fractional;
+      };
+      float xyz0 = read_plane(z0);
+      float xyz1 = z0 == z1 ? xyz0 : read_plane(z1);
 
       float mix = xyz0 + (xyz1 - xyz0) * z_fractional;
       mix = diff_out_.Process(cutoff, mix) * gain;

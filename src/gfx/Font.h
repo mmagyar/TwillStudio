@@ -8,6 +8,14 @@ namespace twill {
 // labels, usually in capitals.
 enum class FontFace : uint8_t { Regular, SemiBold, CondensedSemiBold, CondensedBold };
 
+enum class ButtonIcon : char { Cross = 17, Circle, Square, Triangle, Up, Down, Left, Right, DPad };
+inline constexpr int kButtonIconSize = 13;
+inline int button_icon_index(char code) {
+  const int index = int(code) - int(ButtonIcon::Cross);
+  return index >= 0 && index <= int(ButtonIcon::DPad) - int(ButtonIcon::Cross) ? index : -1;
+}
+const uint16_t* button_icon_rows(int index);
+
 struct GlyphInfo {
   int16_t atlas_x, atlas_y;  // top-left of the glyph in the atlas
   int16_t w, h;              // glyph bitmap size; 0 for blank glyphs such as space
@@ -43,6 +51,7 @@ class Font {
   int baseline_in(int top, int h) const { return top + (h + d_->cap_height + 1) / 2; }
   int pixel_size() const { return d_->pixel_size; }
   const GlyphInfo* glyph(char c) const;
+  int button_icon_advance() const { return cap_height() + 2; }
   const uint8_t* atlas() const { return d_->atlas; }
   int atlas_width() const { return d_->atlas_width; }
   float measure(const char* text, float spacing = 0) const;  // spacing as in Canvas::text

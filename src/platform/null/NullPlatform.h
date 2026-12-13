@@ -90,7 +90,8 @@ class NullPlatform : public Platform {
     monitor_channel = channel;
     monitor_gain = gain;
   }
-  AudioInfo audio_info() const override { return {audio_rate, 256}; }
+  int queued_frames = 0;
+  AudioInfo audio_info() const override { return {audio_rate, 256, queued_frames}; }
   void audio_close() override {}
   Size display_size() const override { return size_; }
   float ui_scale() const override { return scale_; }
@@ -109,12 +110,12 @@ class NullPlatform : public Platform {
   }
   // Locked: a preset loads on a thread of its own.
   mutable std::mutex files_lock;
-  bool read_file(const char* name, std::vector<uint8_t>& out) override {
+  FileRead read_file_result(const char* name, std::vector<uint8_t>& out) override {
     std::lock_guard<std::mutex> hold(files_lock);
     auto it = files.find(rel(name));
-    if (it == files.end()) return false;
+    if (it == files.end()) return FileRead::Unavailable;
     out = it->second;
-    return true;
+    return FileRead::Ok;
   }
   bool remove_file(const char* name) override {
     std::lock_guard<std::mutex> hold(files_lock);

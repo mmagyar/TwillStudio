@@ -28,8 +28,5 @@ bool load_project(const uint8_t* data, size_t size, Project& out, std::string& e
 std::vector<uint8_t> save_sound(const Track& t, const std::string& name);
 // The sound into `out` (its sound settings and name); false, with a reason, if it isn't one.
 bool load_sound(const uint8_t* data, size_t size, Track& out, std::string& error);
-// A kit track from before each drum had its own attack: its old kit-wide envelope moved onto the
-// drums (load_project does this for older files; public for the tests).
-void fold_kit_envelope(Track& t);
 
 }  // namespace twill

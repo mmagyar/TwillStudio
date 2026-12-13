@@ -61,18 +61,21 @@ class String {
       float damping,
       const float* in,
       float* out,
-      size_t size);
+      size_t size, bool unexcited = false, uint32_t* random = nullptr);
 
  private:
+  friend class StringEngine;
+  void Prepare(float f0, float amount, float brightness, float damping);
+  bool prepared_;
+  float last_f0_, last_amount_, last_brightness_, last_damping_;
+  float target_delay_, src_ratio_, stretch_point_, stretch_correction_;
+  float noise_amount_, noise_filter_, bridge_curving_, ap_gain_;
+
   template<StringNonLinearity non_linearity>
   void ProcessInternal(
-      float f0,
-      float non_linearity_amount,
-      float brightness,
-      float damping,
       const float* in,
       float* out,
-      size_t size);
+      size_t size, bool unexcited, uint32_t* random);
   
   DelayLine<float, kDelayLineSize> string_;
   DelayLine<float, kDelayLineSize / 4> stretch_;

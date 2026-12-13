@@ -62,6 +62,49 @@ class Ensemble {
     E::DelayLine<Memory, 1> line_r;
     E::Context c;
     
+#ifdef TWILL_VITA_NEON
+    static_assert(decltype(line_r)::base == 512);
+    const float dry_amount = 1.0f - amount_ * 0.5f;
+    const float a = depth_ * 160.0f;
+    const float b = depth_ * 16.0f;
+    constexpr uint32_t shift = 32 - kSineLUTBits;
+    uint32_t previous[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    float fraction[3];
+    int integral[3];
+    float32x2_t older[3];
+    for (size_t j = 0; j < size; ++j) {
+      engine_.Start(&c);
+      c.Read(left[j]);
+      c.Write(line_l, 0.0f);
+      c.Read(right[j]);
+      c.Write(line_r, 0.0f);
+      phase_1_ += 67289;
+      phase_2_ += 589980;
+      auto tap = [&](int k, uint32_t step) {
+        uint32_t slow = (phase_1_ + step) >> shift;
+        uint32_t fast = (phase_2_ + step) >> shift;
+        uint32_t key = (slow << kSineLUTBits) | fast;
+        if (key != previous[k]) {
+          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + 192.0f;
+          integral[k] = int(offset);
+          fraction[k] = offset - float(integral[k]);
+          older[k] = c.StereoPair(integral[k] + 1);
+          previous[k] = key;
+        }
+        auto curr = c.StereoPair(integral[k]);
+        auto val = vmla_n_f32(curr, vsub_f32(older[k], curr), fraction[k]);
+        older[k] = curr;
+        return val;
+      };
+      auto wet = vmul_n_f32(tap(0, 0), 0.33f);
+      wet = vmla_n_f32(wet, tap(1, 1417339207u), 0.33f);
+      wet = vmla_n_f32(wet, vrev64_f32(tap(2, 2834678415u)), 0.33f);
+      auto dry = float32x2_t{left[j], right[j]};
+      auto mix = vmla_n_f32(vmul_n_f32(wet, amount_), dry, dry_amount);
+      left[j] = mix[0];
+      right[j] = mix[1];
+    }
+#else
     while (size--) {
       engine_.Start(&c);
       float dry_amount = 1.0f - amount_ * 0.5f;
@@ -109,6 +152,7 @@ class Ensemble {
       left++;
       right++;
     }
+#endif
   }
   
   inline void set_amount(float amount) {

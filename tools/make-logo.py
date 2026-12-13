@@ -252,9 +252,9 @@ def write_icons(out):
 
 
 def write_app_icon(path):
-    """The stock TrimUI menu's icon: like its own apps', a 200x200 rounded square centred in a 300x300
+    """The stock TrimUI menu's icon: like its own apps', a rounded square inset in a 300x300
     transparent PNG, here graphite with the swatch in the app's colours, one square per cell."""
-    size, inset, radius = 300, 50, 42  # a 200x200 tile, as measured on firmware 1.1.2's own apps
+    size, inset, radius = 300, 25, 56
     big = 4  # the rounded corners drawn large and scaled down, so their edges are smooth
     from PIL import ImageDraw
     mask = Image.new("L", (size * big, size * big), 0)

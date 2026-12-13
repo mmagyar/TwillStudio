@@ -30,7 +30,6 @@ enum ParamId : uint16_t {
   kParamFmAmount = 7,
   kParamTimbreAmount = 8,
   kParamMorphAmount = 9,
-  kParamGlideTime = 11,  // mono tracks: how long a glide takes (glide_seconds)
   kParamPitch = 10,  // modulation destination only: semitones
   // Sampler.
   kParamSampleStart = 20,
@@ -43,9 +42,7 @@ enum ParamId : uint16_t {
   kParamLoopMode = 27,
   kParamReverse = 28,
   kParamSamplerMode = 29,
-  kParamSliceMode = 30,  // 0: equal slices, 1: at transients, 2: by hand (SamplerSettings::slice_cuts)
-  kParamTranspose = 31,  // Slicer: semitones
-  kParamLoopCrossfade = 32,  // Sampler: the loop's crossfade, ms
+  kParamSliceMode = 30,  // 0: equal slices, 1: at transients
   // Every instrument: filter, drive, amp envelope.
   kParamFilterType = 40,
   kParamCutoff = 41,
@@ -111,11 +108,6 @@ std::string format_param(ParamId id, float value);
 // and pattern, and the chord engine's chord, are named ("Minor", "Up-down, 2 octaves"). The sound
 // view, parameter locks and automation lanes all show values this way.
 std::string format_track_param(const Track& t, ParamId id, float value);
-// The macro oscillator reads some settings in steps (the chiptune arpeggio's chord and pattern, the
-// chord engine's chord), with a little memory at each step's edge. These move such settings to the
-// middle of the step the Sound page names, where the oscillator can only read that step.
-float stepped_harmonics(int engine, float v);
-float stepped_timbre(int engine, float v);
 // One press of a control from `value`: to the middle of the next step where the engine reads the
 // setting in steps, else by `fine` of the range (ten times that when coarse), or by 1 (4, or 12 for
 // the root note, when coarse) for a whole-number setting. Kept in range.
@@ -125,9 +117,6 @@ std::string voices_label(int voices);
 // Conversions shared by the engine and the UI.
 float cutoff_hz(float v);      // 0-1 to 20 Hz - 20 kHz
 float env_seconds(float v);
-// A glide's time (most of the way there) from its setting: 10 ms to 3 s; 180 ms at 0.5, as glides
-// always were before there was a setting.
-float glide_seconds(float v);
 float env_value(float seconds);  // env_seconds' inverse, kept in range
 // A kit slot's decay: the time a hit takes to fade by 60 dB, 20 ms to about 3.6 s; 0 at 1, which
 // means no fade (the drum plays to the end of its sample).
@@ -179,8 +168,6 @@ constexpr int kMaxLanesPerClip = 8;
 // lanes can also automate the effects and master (mix_automatable_params()); a lane for one of
 // those on any playing clip sets it for the whole mix.
 std::vector<ParamId> automatable_params(InstrumentType t);
-// The same for this track: a Slicer has Transpose in place of Fine tune, as its Sound page does.
-std::vector<ParamId> automatable_params(const Track& t);
 const std::vector<ParamId>& mix_automatable_params();
 
 struct Clip {
@@ -235,7 +222,6 @@ struct MacroSettings {
   float fm_amount = 0, timbre_amount = 0, morph_amount = 0;
   MacroOutput output = MacroOutput::Main;
   ArpRate arp_rate = ArpRate::Sixteenth;  // the chiptune engine's arpeggio (track chunk version 9)
-  float glide = 0.5f;  // a one-voice track's glide time, 0..1 (glide_seconds; track chunk version 19)
   bool operator==(const MacroSettings& o) const;
   float get(ParamId id) const;
   void set(ParamId id, float value);
@@ -258,12 +244,11 @@ struct KitSlot {
   float pan = 0;
   int choke = 0;       // 0: none; slots sharing a group cut each other off
   float decay = 1;     // 0-1, see kit_decay_seconds(); 1: the whole sample (track chunk version 8)
-  float attack = 0;    // 0-1, see env_seconds(): this drum's fade-in (version 15)
   // This drum's own sends, 0-1, added to the track's (version 12): the snare to the reverb, say.
   float send_chorus = 0, send_delay = 0, send_reverb = 0;
   bool operator==(const KitSlot& o) const {
     return sample == o.sample && tune == o.tune && level == o.level && pan == o.pan && choke == o.choke &&
-           decay == o.decay && attack == o.attack && send_chorus == o.send_chorus && send_delay == o.send_delay &&
+           decay == o.decay && send_chorus == o.send_chorus && send_delay == o.send_delay &&
            send_reverb == o.send_reverb;
   }
 };
@@ -273,17 +258,12 @@ struct SamplerSettings {
   std::string sample;
   int root = 60;
   float fine = 0;               // semitones, -1..1
-  int transpose = 0;            // Slicer: semitones, -24..24 (track chunk version 17)
   float start = 0, end = 1;     // fractions of the sample
   LoopMode loop = LoopMode::Off;
   float loop_start = 0, loop_end = 1;
-  float loop_xfade = 0;         // Sampler (Forward loop): crossfade, ms, 0..500 (track chunk version 18)
   bool reverse = false;
   int slices = 16;              // equal: how many; at transients: the most there can be
   bool slice_transients = false;  // track chunk version 6
-  // Slices placed by hand: where slices 2, 3... begin, as fractions of the sample, in order, all
-  // between start and end (version 16). Empty: Equal or At transients, as slice_transients says.
-  std::vector<float> slice_cuts;
   KitSlot kit[kKitSlots];
   std::string preset;  // Multi: the preset file, as `sample` is named (track chunk version 10)
   bool operator==(const SamplerSettings& o) const;
@@ -476,7 +456,6 @@ struct Project {
   // Clamped to kTimeSigNumMax and the nearest of kTimeSigDens.
   void set_time_signature(int num, int den);
   Clip* find_clip(uint32_t id);
-  int placements_of(uint32_t clip_id) const;  // how many times it's placed, on any track
   const Clip* find_clip(uint32_t id) const;
   Clip& add_clip(int track, Tick length);
   Tick song_end() const;  // end of the last placement on any track

@@ -54,12 +54,14 @@ class StringVoice {
       float* temp,
       float* out,
       float* aux,
-      size_t size);
+      size_t size, uint32_t* random = nullptr);
   
  private:
+  friend class StringEngine;
   stmlib::Svf excitation_filter_;
   String string_;
   size_t remaining_noise_samples_;
+  bool unexcited_;
   
   DISALLOW_COPY_AND_ASSIGN(StringVoice);
 };

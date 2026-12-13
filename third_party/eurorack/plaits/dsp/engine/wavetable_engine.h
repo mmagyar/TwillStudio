@@ -35,6 +35,9 @@
 namespace plaits {
 
 class WavetableEngine : public Engine {
+  friend struct WaveGroup;
+  struct Targets { float f, x, y, z, lp; };
+  Targets Prepare(const EngineParameters& parameters);
  public:
   WavetableEngine() { }
   ~WavetableEngine() { }
@@ -69,6 +72,9 @@ class WavetableEngine : public Engine {
   // Maps a (bank, X, Y) coordinate to a waveform index.
   // This allows all waveforms to be reshuffled by the user to create new maps.
   const int16_t** wave_map_;
+#ifdef TWILL_VITA_NEON
+  bool factory_ = false;
+#endif
   
   Differentiator diff_out_;
   

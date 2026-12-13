@@ -62,6 +62,7 @@ using AudioCallback = void (*)(void* user, float* out, int frames);
 struct AudioInfo {
   int sample_rate = 0;
   int block_frames = 0;  // frames per callback, as granted by the device
+  int queued_frames = 0;
 };
 
 // The battery, as far as the system says. `present` is false where there's none (a desktop, the
@@ -133,7 +134,11 @@ class Platform {
 
   // Files. A path is relative to the app's data folder unless it starts with '/'. write_file
   // replaces the file whole or not at all.
-  virtual bool read_file(const char* path, std::vector<uint8_t>& out) = 0;
+  enum class FileRead { Ok, Unavailable, TooLarge };
+  virtual FileRead read_file_result(const char* path, std::vector<uint8_t>& out) = 0;
+  bool read_file(const char* path, std::vector<uint8_t>& out) {
+    return read_file_result(path, out) == FileRead::Ok;
+  }
   virtual bool write_file(const char* path, const std::vector<uint8_t>& data) = 0;
   struct DirEntry {
     std::string name;
@@ -188,6 +193,7 @@ class Platform {
 
   // How many bytes of samples may be loaded at once (multisamples stop loading past it); 0: no limit.
   virtual size_t sample_budget() const { return 0; }
+  virtual size_t sample_decode_budget() const { return 0; }
 
   // Limits from this platform's benchmarks (design §6).
   virtual int max_tracks() const = 0;

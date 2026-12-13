@@ -91,7 +91,6 @@ class ArrangementView {
   int bar_at(const Layout& l, int x) const;
   void scroll_by(const Layout& l, float tracks, float bars);  // the view only; the cursor stays
   void open_clip_menu(int track, Tick start);
-  void unlink_at_cursor();  // L + Y
   void open_bar_menu(int track, int bar);
 
   App& app_;

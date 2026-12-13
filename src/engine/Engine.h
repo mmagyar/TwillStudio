@@ -57,7 +57,7 @@ class Engine {
   // nothing to take for a moment. The sound is the same, sample for sample, with any number of them.
   // Not in the web build.
   void start_workers(int count, void (*set_priority)(bool real_time) = nullptr,
-                     const std::atomic<bool>* follow = nullptr);
+                     const std::atomic<bool>* follow = nullptr, bool batch_voices = false);
   int workers() const { return int(workers_.size()); }
   ~Engine();
 
@@ -65,6 +65,15 @@ class Engine {
   void submit(std::unique_ptr<Snapshot> snapshot);  // the audio thread switches to it at once
   void collect_garbage();                            // frees snapshots the audio thread let go of
   void play();
+#ifdef TWILL_VITA_DEV
+  void limit_next_play(unsigned frames) { next_limit_ = frames; }
+  bool benchmark_ready() const { return quiet_callback_.load() >= ready_after_; }
+  bool preview_may_read(const SampleData* sample) const {
+    return callbacks() < preview_fence_ || active_preview_.load() == sample;
+  }
+  void finish_dev_block(unsigned frames);
+  bool benchmark_done() { return benchmark_done_.exchange(false); }
+#endif
   void stop();                                       // stops and silences
   void locate(Tick position);
   // Plays at this tempo instead of the project's (following an external MIDI clock); 0 goes back.
@@ -73,6 +82,7 @@ class Engine {
   // keeping in step with an external clock.
   double elapsed_ticks() const { return elapsed_ticks_.load(std::memory_order_relaxed); }
   bool playing() const { return playing_.load(); }
+  bool transport_active() const { return play_requested_ || playing(); }
   Tick position() const { return position_.load(); }
   // The revision of the snapshot playing. Once it reaches a snapshot's, no voice uses a sample that
   // snapshot doesn't (voices on samples a new snapshot drops are stopped when it arrives).
@@ -124,7 +134,7 @@ class Engine {
   void set_output_boost_db(float db) { output_boost_.store(std::pow(10.0f, db / 20.0f)); }
 
   // Audio thread. Interleaved stereo.
-  void render(float* out, int frames);
+  void render(float* out, int frames, bool allow_workers = true);
 
  private:
   struct Command {
@@ -173,7 +183,6 @@ class Engine {
     bool one_shot = false;     // a kit drum: plays to the end of its sample, whatever the note length
     float fade = 1;            // a kit slot's decay: the level now, and its fall per grid block
     float fade_per_block = 1;
-    float kit_attack = -1;     // a kit drum: its slot's attack, in place of the track's envelope
     int zone = -1;             // a multisample's: its zone in the snapshot track's zones
     int cut_left = 0;          // cut off for a new note: samples of its fade-out to go (0: not cut)
   };
@@ -193,7 +202,7 @@ class Engine {
   void render_sampler_run(Voice& v, float* l, float* r, int n);  // no edges in reach
   void update_modulators(Voice& v, const SnapTrack& t);
   // A voice's grid block, ready to be added up: its samples after the track's level and pan, its
-  // sends and its meter's track. See render_voice.
+  // sends and its meter's track.
   struct VoiceOut {
     float l[kSubBlock], r[kSubBlock];
     float send_c = 0, send_d = 0, send_r = 0;
@@ -201,7 +210,30 @@ class Engine {
     int tl = 0;
     float meter = 0;
   };
-  void render_voice(Voice& v, int n, bool grid_start, bool grid_end, VoiceOut& out);
+  int batch_size_ = 1;
+  bool batch_voices_ = false;
+  bool batchable_ = false;
+  bool* note_probe_ = nullptr;
+  int span_length(int frames, bool playing, double tps);
+  static constexpr int kCutReserve = 2;
+  void prepare_voices(bool grid_start);
+  void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
+#ifdef TWILL_VITA_NEON
+  static constexpr int kGroupSlots = 64 + kCutReserve;
+  struct Group {
+    int first[4];
+    int count;
+  };
+  Group groups_[kGroupSlots];
+  int grouped_ = 0;
+  bool mix_dry_span(float* out, float* peaks, float& master_peak, int& active);
+  void pack_groups();
+  int task_count() const { return grouped_ ? grouped_ : n_jobs_; }
+#else
+  int task_count() const { return n_jobs_; }
+#endif
+  void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
+  void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
   std::vector<int> jobs_;
   std::vector<VoiceOut> job_out_;
@@ -223,6 +255,7 @@ class Engine {
   std::vector<std::thread> workers_;
   std::atomic<int> job_n_{0};  // (atomic only because a late thread may read them as they change)
   std::atomic<bool> job_grid_start_{false}, job_grid_end_{false};
+  std::atomic<float> job_glide_{0};
   alignas(64) std::atomic<uint64_t> job_state_{0};  // block << 32 | count << 16 | next
   alignas(64) std::atomic<int> job_done_{0};
   alignas(64) std::atomic<bool> in_callback_{false};
@@ -244,7 +277,6 @@ class Engine {
   // kCutReserve voices beyond the pool are kept for these fades, so there is one even when every
   // voice is in use.
   static constexpr int kCutSamples = 240;  // 5 ms
-  static constexpr int kCutReserve = 2;
   void cut(Voice& v);
   int max_voices_ = 1;
   int max_synth_voices_ = 0;
@@ -252,7 +284,7 @@ class Engine {
   static constexpr int kSeqGroups = 32;
   int seq_turn_[kMaxTracks][kSeqGroups] = {};
   int seq_last_[kMaxTracks][kSeqGroups] = {};
-  void release(Voice& v);
+  void release(Voice& v, uint64_t at);
   void release_all();
   void midi_note(const SnapTrack& t, uint8_t pitch, uint8_t velocity, int64_t gate);
   void midi_out(const MidiMessage& m, uint64_t sample) { midi_out_.push(MidiEvent{MidiEvent::Message, sample, 0, m}); }
@@ -264,10 +296,23 @@ class Engine {
   void reset_midi_cc();
 
   // Shared.
+#ifdef TWILL_VITA_DEV
+  std::unique_ptr<Snapshot> deferred_;
+#endif
   SpscQueue<Snapshot*, 16> incoming_;
   SpscQueue<Snapshot*, 16> outgoing_;
   SpscQueue<Command, 64> commands_;
   SpscQueue<MidiEvent, 1024> midi_out_;
+#ifdef TWILL_VITA_DEV
+  unsigned next_limit_ = 0, remaining_ = 0;
+  uint64_t ready_after_ = 1, preview_fence_ = 0, grid_origin_ = 0;
+  std::atomic<const SampleData*> active_preview_{nullptr};
+  std::atomic<uint64_t> quiet_callback_{0};
+  std::atomic<bool> benchmark_done_{false};
+  std::atomic<bool> play_requested_{false};
+#else
+  bool play_requested_ = false;
+#endif
   std::atomic<bool> playing_{false};
   std::atomic<Tick> position_{0};
   std::atomic<uint64_t> revision_{0};
@@ -315,6 +360,7 @@ class Engine {
     int64_t samples = 0;
   };
   PendingOff pending_offs_[64] = {};
+  int pending_count_ = 0;
 #if TWILL_PLUGINS
   // Plugin tracks (audio thread): each one's notes for the block being gathered, and what it played
   // for the last, which sounds over this one. A plugin moved to another track keeps all of it.

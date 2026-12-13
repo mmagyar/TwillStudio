@@ -1,4 +1,7 @@
 #include "app/App.h"
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -46,10 +49,13 @@ bool App::start() {
   scale_ = p_.ui_scale();
   load_settings();
   if (int n = make_factory_sounds(p_)) p_.log("made %d factory sounds", n);
-  std::vector<uint8_t> bytes;
   std::string error;
-  bool loaded = p_.read_file(kAutosaveName, bytes) &&
-                load_project(bytes.data(), bytes.size(), project_, error) && !project_.tracks.empty();
+  bool loaded;
+  {
+    std::vector<uint8_t> bytes;
+    loaded = p_.read_file(kAutosaveName, bytes) &&
+             load_project(bytes.data(), bytes.size(), project_, error) && !project_.tracks.empty();
+  }
   if (!loaded) {
     if (!error.empty()) p_.log("autosave not loaded: %s", error.c_str());
     project_ = make_demo_song();
@@ -59,7 +65,11 @@ bool App::start() {
 
   engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices());
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
+#ifdef __vita__
+    engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time(), true);
+#else
     engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time());
+#endif
     p_.log("voices render on %d threads", engine_->workers() + 1);
   }
   engine_->set_output_boost_db(float(boost_db_));
@@ -84,12 +94,27 @@ bool App::open_audio() {
   const bool ok = p_.audio_open(Engine::kSampleRate, safe_audio() ? 1024 : 256, [](void* user, float* out, int frames) {
     App* app = static_cast<App*>(user);
     const int rate = app->p_.audio_info().sample_rate;
+    auto render = [](void* u, float* buffer, int n) {
+      auto& app = *static_cast<App*>(u);
+#ifdef __vita__
+#ifdef TWILL_VITA_DEV
+      auto begin = dev::now();
+#endif
+      app.engine_->render(buffer, n, app.p_.audio_info().queued_frames > 0);
+#ifdef TWILL_VITA_DEV
+      dev::record(begin, n, app.engine_->playing());
+      app.engine_->finish_dev_block(n);
+#endif
+#else
+      app.engine_->render(buffer, n);
+#endif
+    };
     if (rate <= 0 || rate == Engine::kSampleRate) {
-      app->engine_->render(out, frames);
+      render(app, out, frames);
       return;
     }
     if (app->out_rs_.out_rate() != rate) app->out_rs_.reset(Engine::kSampleRate, rate);
-    app->out_rs_.process(out, frames, [](void* u, float* buf, int n) { static_cast<App*>(u)->engine_->render(buf, n); }, app);
+    app->out_rs_.process(out, frames, render, app);
   }, this);
   AudioInfo ai = p_.audio_info();
   if (p_.system_sets_audio_buffer())
@@ -105,25 +130,50 @@ bool App::open_audio() {
   if (!ok) message(kNoSoundMessage, 8);
   // MIDI out leaves when the audio around it reaches the speaker: about two blocks after rendering
   // (plus the master limiter's look-ahead).
-  output_latency_ = 2 * ai.block_frames + Engine::kOutputDelay;
+  output_latency_ = 2 * ai.block_frames + ai.queued_frames + Engine::kOutputDelay;
   block_frames_ = std::max(1, ai.block_frames);
   midi_sender_->set_latency_us(int64_t(output_latency_) * 1000000 / std::max(1, ai.sample_rate));
   return ok;
 }
 
 void App::set_safe_audio(bool on) {
+#ifdef TWILL_VITA_DEV
+  if (!audio_ok_) {
+    audio_pref_ = on ? 1 : 0;
+    p_.audio_close();
+    if (open_audio()) save_settings();
+    return;
+  }
+#endif
   if (on == safe_audio() && audio_pref_ >= 0) return;
   const bool reopen = on != safe_audio();
   audio_pref_ = on ? 1 : 0;
   save_settings();
   if (!reopen) return;
+  if (audio_change_pending_) {
+    audio_change_pending_ = false;
+    return;
+  }
+#ifdef TWILL_VITA_DEV
+  if (engine_->transport_active()) {
+#else
+  if (p_.audio_info().queued_frames && engine_->transport_active()) {
+#endif
+    audio_change_pending_ = true;
+    return;
+  }
   p_.audio_close();
   open_audio();
 }
 
 std::string App::audio_buffer_text() const {
+  if (audio_change_pending_) return safe_audio() ? "Safe on stop" : "Low on stop";
   const AudioInfo ai = p_.audio_info();
   char b[32];
+  if (ai.queued_frames && ai.sample_rate > 0) {
+    std::snprintf(b, sizeof b, "Safe, %d ms ahead", int(ai.queued_frames * 1000.0 / ai.sample_rate + 0.5));
+    return b;
+  }
   std::snprintf(b, sizeof b, "%s, %d ms", safe_audio() ? "Safe" : "Low",
                 ai.sample_rate > 0 ? int(ai.block_frames * 1000.0 / ai.sample_rate + 0.5) : 0);
   return b;
@@ -178,45 +228,6 @@ void App::open(int track, const Placement& pl) {
   invalidate_all();
 }
 
-std::string App::linked_label(int placements) {
-  const int others = placements - 1;
-  return "Linked to " + std::to_string(others) + (others == 1 ? " other" : " others");
-}
-
-bool App::unlink_clip(int track, Tick start, bool quiet) {
-  if (track < 0 || track >= int(project_.tracks.size())) return false;
-  const std::vector<Placement> arr = project_.tracks[size_t(track)].arrangement;
-  int pi = -1;
-  for (size_t i = 0; i < arr.size(); ++i)
-    if (arr[i].start == start) pi = int(i);
-  if (pi < 0) return false;
-  const Clip* c = project_.find_clip(arr[size_t(pi)].clip_id);
-  if (!c || project_.placements_of(c->id) < 2) return false;
-  const Clip old = *c;
-  history_.begin_group();
-  // A new clip (add_clip places it too; the arrangement is put back as it was, with this placement
-  // playing the new clip).
-  const uint32_t id = history_.add_clip(track, old.length, start);
-  if (id) {
-    Clip copy = old;  // its notes, lanes and name
-    copy.id = id;
-    copy.track = track;
-    history_.change_clip(copy);
-    std::vector<Placement> now = arr;
-    now[size_t(pi)].clip_id = id;
-    history_.set_arrangement(track, now);
-    if (open_[size_t(track)].start == start && open_[size_t(track)].clip_id == old.id) open_[size_t(track)].clip_id = id;
-  }
-  history_.end_group();
-  if (!id) {
-    if (!quiet) message("Couldn't unlink it");
-    return false;
-  }
-  if (!quiet) message("Unlinked: changing this clip leaves the others alone");
-  invalidate_all();
-  return true;
-}
-
 void App::toggle_recording() {
   recording_ = !recording_;
   message(recording_ ? "Recording from MIDI: play to record into the clip" : "Recording off");
@@ -268,13 +279,31 @@ std::shared_ptr<const SampleData> App::load_sample(const std::string& path, std:
     if (error) *error = failed->second;
     return nullptr;
   }
+  if (p_.sample_decode_budget() && !loader_->idle()) {
+    if (error) *error = "A preset is loading. Try again when it finishes.";
+    return nullptr;
+  }
   std::vector<uint8_t> bytes;
   std::string err;
+  auto failure = SampleDecodeFailure::Format;
   std::shared_ptr<const SampleData> s;
-  if (!p_.read_file(path.c_str(), bytes)) err = "Can't read " + path;
-  else s = decode_sample(bytes.data(), bytes.size(), path.substr(path.find_last_of('/') + 1), err);
+  const auto read = p_.read_file_result(path.c_str(), bytes);
+  if (read == Platform::FileRead::TooLarge) {
+    if (error) *error = "File exceeds the read limit: " + path;
+    return nullptr;
+  }
+  if (read != Platform::FileRead::Ok) {
+    err = "Can't read " + path;
+  } else {
+    auto limits = SampleDecodeLimits::from_free_memory(p_.sample_decode_budget(), bytes.capacity());
+    if (limits.working_bytes && p_.sample_budget()) {
+      const size_t used = loaded_sample_bytes();
+      limits.retained_bytes = used < p_.sample_budget() ? p_.sample_budget() - used : 1;
+    }
+    s = decode_sample(bytes.data(), bytes.size(), path.substr(path.find_last_of('/') + 1), err, limits, &failure);
+  }
   if (!s) {
-    sample_errors_[path] = err;
+    if (failure != SampleDecodeFailure::Capacity) sample_errors_[path] = err;
     if (error) *error = err;
     return nullptr;
   }
@@ -293,7 +322,7 @@ const Multisample* App::load_multisample(const std::string& path, std::string* e
   if (it != multisamples_.end()) return it->second.get();
   auto failed = multisample_errors_.find(path);
   if (failed != multisample_errors_.end()) {
-    if (error) *error = failed->second;
+    if (error) *error = failed->second.message;
     return nullptr;
   }
   if (error) error->clear();
@@ -304,7 +333,7 @@ const Multisample* App::load_multisample(const std::string& path, std::string* e
     it = multisamples_.find(path);
     if (it != multisamples_.end()) return it->second.get();
     failed = multisample_errors_.find(path);
-    if (failed != multisample_errors_.end() && error) *error = failed->second;
+    if (failed != multisample_errors_.end() && error) *error = failed->second.message;
   }
   return nullptr;
 }
@@ -333,9 +362,10 @@ void App::pump_loads() {
       if (r.preset) {
         multisamples_[r.path] = r.preset;
         multisample_missing_[r.path] = r.missing;
-        if (r.missing) p_.log("multisample %s: %d of %zu samples missing", r.path.c_str(), r.missing, r.preset->zones.size());
+        if (r.missing) p_.log("multisample %s: %d of %lu samples missing", r.path.c_str(), r.missing,
+                              static_cast<unsigned long>(r.preset->zones.size()));
       } else {
-        multisample_errors_[r.path] = r.error;
+        multisample_errors_[r.path] = {r.error, r.capacity_error};
         p_.log("multisample %s: %s", r.path.c_str(), r.error.c_str());
       }
       ++loads_done_;
@@ -364,6 +394,19 @@ void App::pump_loads() {
     return;
   }
 }
+
+#ifdef TWILL_VITA_DEV
+bool App::dev_idle() const {
+  const bool retiring = std::any_of(unused_samples_.begin(), unused_samples_.end(), [this](const auto& entry) {
+    auto it = samples_.find(entry.first);
+    return it != samples_.end() && it->second.use_count() == 1;
+  });
+  return !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
+         loader_->idle() && load_queue_.empty() && pick_.path.empty() &&
+         (!audio_ok_ || (!retiring && synced_loads_ == loads_done_ &&
+                         engine_->playing_revision() == snapshot_counter_));
+}
+#endif
 
 void App::finish_loading() {
   while (!loader_->idle() || !load_queue_.empty()) {
@@ -476,6 +519,7 @@ void App::free_unused_samples() {
     }
   }
   const uint64_t callbacks = engine_->callbacks();
+  bool reclaimed = false;
   for (auto it = samples_.begin(); it != samples_.end();) {
     if (used(it->first)) {
       unused_samples_.erase(it->first);
@@ -489,12 +533,24 @@ void App::free_unused_samples() {
     } else if (it->second.use_count() > 1) {  // held elsewhere (a preview, the waveform)
       u->second.callbacks = callbacks;
       ++it;
+#ifdef TWILL_VITA_DEV
+    } else if (dev_benchmark || engine_->preview_may_read(it->second.get())) {
+      ++it;
+#endif
     } else if (engine_->playing_revision() >= u->second.snapshot && callbacks >= u->second.callbacks + 2) {
       unused_samples_.erase(u);
       it = samples_.erase(it);
+      reclaimed = true;
     } else {
       ++it;
     }
+  }
+  if (reclaimed && (p_.sample_budget() || p_.sample_decode_budget())) {
+    for (auto it = multisample_errors_.begin(); it != multisample_errors_.end();) {
+      if (it->second.retry_on_reclaim) it = multisample_errors_.erase(it);
+      else ++it;
+    }
+    ++loads_done_;
   }
 }
 
@@ -607,7 +663,7 @@ bool App::write_sound_preset(int track, const std::string& name) {
   const std::vector<uint8_t> bytes = save_sound(t, name);
   if (p_.read_file(path.c_str(), existing) && existing != bytes &&
       !confirm_twice("overwrite preset", std::string("There's already a ") + (kit ? "kit" : "sound preset") + " called \"" + name +
-                                             "\": press A again to replace it"))
+                                             button_labels("\": press A again to replace it")))
     return false;
   p_.make_dir(folder);
   if (!p_.write_file(path.c_str(), bytes)) {
@@ -633,9 +689,10 @@ void App::open_about() {
   fields.push_back({"Samples", [this] {
                       char b[64];
                       if (p_.sample_budget())
-                        std::snprintf(b, sizeof b, "%zu of %zu MB", loaded_sample_bytes() >> 20, p_.sample_budget() >> 20);
+                        std::snprintf(b, sizeof b, "%lu of %lu MB", static_cast<unsigned long>(loaded_sample_bytes() >> 20),
+                                      static_cast<unsigned long>(p_.sample_budget() >> 20));
                       else
-                        std::snprintf(b, sizeof b, "%zu MB", loaded_sample_bytes() >> 20);
+                        std::snprintf(b, sizeof b, "%lu MB", static_cast<unsigned long>(loaded_sample_bytes() >> 20));
                       return std::string(b);
                     },
                     nullptr});
@@ -717,6 +774,13 @@ void App::open_controls() {
   std::vector<InspectorField> fields;
   for (const auto& r : kRows) {
     std::string label = r[0], value = r[1];
+#ifdef __vita__
+    if (label == "L2 / R2") continue;
+    if (label == "Sel + X, or Menu") label = "Sel + X";
+    if (label == "Menu + Start") label = "Sel + Start";
+    if (label == "A or B + L1 + L / R") label = "A or B + L1 + Left / Right";
+    if (label == "A or B + R1 + U / D") label = "A or B + R1 + Up / Down";
+#endif
     // Where Menu is for quitting and sleeping (sndstation), the settings are on Select + X alone.
     if (p_.menu_quits() && label == "Sel + X, or Menu") label = "Sel + X";
     if (p_.menu_quits() && label == "Menu + Start") label = "Menu", value = "quit, sleep";
@@ -740,14 +804,13 @@ void App::add_song_fields(std::vector<InspectorField>& fields) {
                       name_cursor_ = int(name_draft_.size());
                       invalidate_all();
                     }});
-  fields.back().opens = true;
-  fields.push_back({"New project", [] { return std::string("press A"); }, nullptr, [this] {
+  fields.push_back({"New project", [] { return button_labels("press A"); }, nullptr, [this] {
                       if (!confirm_discard("start a new project")) return;
                       new_project();
                       close_inspector();
                       message("New project");
                     }});
-  fields.push_back({"Load", [] { return std::string("press A"); }, nullptr, [this] {
+  fields.push_back({"Load", [] { return button_labels("press A"); }, nullptr, [this] {
                       std::vector<Platform::DirEntry> entries;
                       p_.list_dir(kProjectsFolder, entries);
                       std::vector<InspectorField> list;
@@ -768,18 +831,15 @@ void App::add_song_fields(std::vector<InspectorField>& fields) {
                       }
                       open_inspector("Load a project", std::move(list));
                     }});
-  fields.back().opens = true;
-  fields.push_back({"Save", [] { return std::string("press A"); }, nullptr, [this] {
+  fields.push_back({"Save", [] { return button_labels("press A"); }, nullptr, [this] {
                       if (save_project_file()) message("Saved \"" + project_.name + "\"");
                     }});
 }
 
 // Getting the music out: the song, or each track, as WAV files.
 void App::add_render_fields(std::vector<InspectorField>& fields) {
-  fields.push_back({"Render to WAV", [] { return std::string("press A"); }, nullptr, [this] { ask_render(false); }});
-  fields.back().opens = true;
-  fields.push_back({"Render stems", [] { return std::string("press A"); }, nullptr, [this] { ask_render(true); }});
-  fields.back().opens = true;
+  fields.push_back({"Render to WAV", [] { return button_labels("press A"); }, nullptr, [this] { ask_render(false); }});
+  fields.push_back({"Render stems", [] { return button_labels("press A"); }, nullptr, [this] { ask_render(true); }});
 }
 
 // MIDI: recording from a keyboard, the clock, and the devices connected.
@@ -829,12 +889,12 @@ bool App::has_unsaved_changes() {
 
 bool App::confirm_discard(const char* what) {
   if (!has_unsaved_changes()) return true;
-  return confirm_twice(what, std::string("Unsaved changes: press A again to ") + what);
+  return confirm_twice(what, button_labels("Unsaved changes: press A again to ") + what);
 }
 
 void App::ask_quit() {
   // Nothing is lost by quitting (the song is autosaved), but a stray A shouldn't stop the music.
-  if (confirm_twice("quit", "Press A again to quit")) quit_ = true;
+  if (confirm_twice("quit", button_labels("Press A again to quit"))) quit_ = true;
 }
 
 bool App::confirm_twice(const char* what, const std::string& prompt) {
@@ -877,13 +937,15 @@ void App::replace_project(Project p) {
 }
 
 bool App::load_project_file(const std::string& name) {
-  std::vector<uint8_t> bytes;
-  const std::string path = std::string(kProjectsFolder) + "/" + name + ".twill";
   Project p;
-  std::string error;
-  if (!p_.read_file(path.c_str(), bytes) || !load_project(bytes.data(), bytes.size(), p, error) || p.tracks.empty()) {
-    message(error.empty() ? "Couldn't read " + path : "Couldn't load: " + error);
-    return false;
+  {
+    std::vector<uint8_t> bytes;
+    const std::string path = std::string(kProjectsFolder) + "/" + name + ".twill";
+    std::string error;
+    if (!p_.read_file(path.c_str(), bytes) || !load_project(bytes.data(), bytes.size(), p, error) || p.tracks.empty()) {
+      message(error.empty() ? "Couldn't read " + path : "Couldn't load: " + error);
+      return false;
+    }
   }
   replace_project(std::move(p));
   return true;
@@ -1420,7 +1482,7 @@ void App::draw_name_edit(Canvas& c) {
   int ty = y + int(u(56));
   for (const char* line : {"Up/Down: change letter", "Left/Right: move", "Y: delete letter",
                            track ? "X: next part name" : "X: make up a name", "A: done   B: cancel"}) {
-    c.text(f, r.x + u(12), ty, line, theme_.text_secondary);
+    c.text(f, r.x + u(12), ty, button_labels(line).c_str(), theme_.text_secondary);
     ty += int(u(20));
   }
 }
@@ -1587,7 +1649,7 @@ const char* App::sound_name(const Track& t) {
   return "?";
 }
 
-void App::step_sound(int track, int step) {
+void App::step_sound(int track, int step, bool preview) {
   if (track < 0 || track >= int(project_.tracks.size())) return;
   Track t = project_.tracks[size_t(track)];
   int i = (sound_index(t) + step + kNumSounds) % kNumSounds;
@@ -1612,7 +1674,7 @@ void App::step_sound(int track, int step) {
 #endif
   }
   history_.change_track(track, t);
-  if (t.instrument == InstrumentType::MidiOut) return;
+  if (!preview || t.instrument == InstrumentType::MidiOut) return;
   // A kit's first drum (the kick), else middle C.
   audition(track, t.instrument == InstrumentType::Sampler && t.sampler.mode == SamplerMode::Kit ? kKitFirstNote : 60);
 }
@@ -1774,6 +1836,9 @@ void App::play_from(Tick position) {
 void App::sync_engine() {
   if (history_.revision() == synced_revision_ && transport_changes_ == synced_transport_ && loads_done_ == synced_loads_)
     return;
+#ifdef TWILL_VITA_DEV
+  unused_checked_us_ = 0;
+#endif
   synced_revision_ = history_.revision();
   synced_transport_ = transport_changes_;
   synced_loads_ = loads_done_;
@@ -1811,6 +1876,12 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   const uint64_t now = p_.micros();
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
+  if (audio_change_pending_ && !engine_->transport_active() && !quit_) {
+    audio_change_pending_ = false;
+    p_.audio_close();
+    open_audio();
+    if (inspector_open()) invalidate(inspector_rect_);
+  }
   if (canvas.width() != size_.w || canvas.height() != size_.h) layout(canvas);
   // Twice a second: the audio load's peak into the last 3 s, and a live panel redrawn to show it.
   if (now - live_redraw_us_ >= 500000) {
@@ -2036,7 +2107,8 @@ void App::draw_quit_menu(Canvas& c) {
     c.text(f, r.x + pad, f.baseline_in(y, row_h), quit_items_[i].label.c_str(), sel ? theme_.chip_active_text : theme_.text);
     y += row_h;
   }
-  c.text(kf, r.x + pad, r.bottom() - int(u(10)), "A: DO    B OR MENU: CLOSE", theme_.text_secondary, u(kCapsSpacing));
+  const auto buttons = caps(button_labels("A: DO    B OR MENU: CLOSE"));
+  c.text(kf, r.x + pad, r.bottom() - int(u(10)), buttons.c_str(), theme_.text_secondary, u(kCapsSpacing));
 }
 
 std::vector<uint8_t> App::encode_bmp(const Canvas& c) {
@@ -2317,9 +2389,7 @@ void App::draw_hint_bar(Canvas& c) {
                                         : mixer_->hints();
     // With no button held, say where the settings are, second so that small screens show it too:
     // the panel is where to find everything else.
-    // Not in the slice or sample editor, where X is its own panel and the bar is full.
-    const bool slice_editor = view_ == View::Instrument && instrument_->editor_open();
-    if (!input_.any_held() && !slice_editor) hints.insert(hints.begin() + std::min<size_t>(1, hints.size()), {"Sel+X", "settings"});
+    if (!input_.any_held()) hints.insert(hints.begin() + std::min<size_t>(1, hints.size()), {"Sel+X", "settings"});
   }
   // A message takes the right end; hints fill from the left, most important first, and stop
   // before they would run into it or off the screen. Each hint is its buttons as a keycap, then
@@ -2339,7 +2409,7 @@ void App::draw_hint_bar(Canvas& c) {
   float x = r.x + u(7);
   const int cap_y = r.y + int(u(5)), cap_h = r.h - int(u(10));
   for (const Hint& h : hints) {
-    const std::string keys = caps(h.keys), action = caps(h.action);
+    const std::string keys = caps(button_labels(h.keys)), action = caps(h.action);
     const int kw = keycap_width(fb, keys.c_str(), u(1));
     const float w = kw + u(5) + fs.measure(action.c_str(), sp);
     if (x + w > limit) break;
@@ -2499,7 +2569,7 @@ void App::draw_inspector(Canvas& c) {
         bool first_alt = true;
         while (s2 <= part.size()) {
           size_t orr = part.find(" or ", s2);
-          const std::string key = caps(part.substr(s2, orr == std::string::npos ? std::string::npos : orr - s2));
+          const std::string key = caps(button_labels(part.substr(s2, orr == std::string::npos ? std::string::npos : orr - s2)));
           if (!first_alt) x = c.text(label_f, x + u(3), base, "or", quiet) + u(3);
           first_alt = false;
           x += draw_keycap(c, key_f, int(x), cap_y, cap_h, key.c_str(), ink, ink, true, u(1));
@@ -2512,7 +2582,7 @@ void App::draw_inspector(Canvas& c) {
       v = fit_text(action_f, v, r.right() - u(12) - (x + u(12)));
       c.text(action_f, r.right() - u(12) - action_f.measure(v.c_str()), base, v.c_str(), quiet);
     } else {
-      const std::string label = caps(field.label) + (field.opens ? "..." : "");
+      const std::string label = caps(field.label);
       const float label_end = c.text(label_f, r.x + u(12), base, label.c_str(), quiet, sp);
       // A long value (the MIDI devices, a file name) is cut short rather than run into the label.
       v = fit_text(value_f, v, r.right() - u(12) - (label_end + u(12)));

@@ -56,9 +56,12 @@ class StringMachineEngine : public Engine {
   ChordBank chords_;
   
   Ensemble ensemble_;
+#ifdef TWILL_VITA_NEON
+  StringSynthOscillator::FourVoices oscillators_{};
+#else
   StringSynthOscillator divide_down_voice_[kChordNumNotes];
+#endif
   stmlib::NaiveSvf svf_[2];
-  
   float morph_lp_;
   float timbre_lp_;
   

@@ -71,6 +71,7 @@ const int kMaxTriggerDelay = 8;
 const int kTriggerDelay = 5;
 
 class ChannelPostProcessor {
+  friend struct WaveGroup;
  public:
   ChannelPostProcessor() { }
   ~ChannelPostProcessor() { }
@@ -84,6 +85,18 @@ class ChannelPostProcessor {
     limiter_.Init();
   }
   
+#ifdef TWILL_VITA_NEON
+  void LimitStrings(float gain, float* samples, size_t size) {
+    limiter_.Process(-gain, samples, size);
+  }
+#endif
+
+  void ProcessMain(ChannelPostProcessor& other, float gain, float aux_gain, float level, float frequency,
+                   float bleed, const float* in, const float* aux, short* out, size_t size) {
+    lpg_.ProcessMain(other.lpg_, gain * -32767.0f * level, aux_gain * -32767.0f * level,
+                     frequency, bleed, in, aux, out, size);
+  }
+
   void Process(
       float gain,
       bool bypass_lpg,
@@ -156,7 +169,13 @@ struct Modulations {
 // char (*__foo)[sizeof(HiHatEngine)] = 1;
 
 
+struct WaveInput {
+  EngineParameters params;
+  float attack, decay, tail, colour;
+};
+
 class Voice {
+  friend struct WaveGroup;
  public:
   Voice() { }
   ~Voice() { }
@@ -177,11 +196,31 @@ class Voice {
       const Patch& patch,
       const Modulations& modulations,
       Frame* frames,
-      size_t size);
+      size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr);
+  void ContinueMain(float trigger, Frame* frames, WaveInput* pending);
+#ifdef TWILL_VITA_NEON
+  bool RunStrings(float trigger, float* samples) {
+    if (previous_engine_index_ != 19 || string_engine_.post_processing_settings.out_gain >= 0) return false;
+    constexpr int blocks = StringEngine::kRunBlocks;
+    if (!string_engine_.Run(held_.params, samples)) return false;
+    Modulations mod = {};
+    mod.trigger_patched = true;
+    mod.trigger = trigger;
+    for (int i = 0; i < blocks; ++i) {
+      AdvanceTrigger(mod);
+      decay_envelope_.Process(held_.decay * 2.0f);
+    }
+    lpg_envelope_.Init();
+    out_post_processor_.LimitStrings(string_engine_.post_processing_settings.out_gain, samples, blocks * kBlockSize);
+    std::copy_n(samples + (blocks - 1) * kBlockSize, kBlockSize, out_buffer_);
+    return true;
+  }
+#endif
   inline int active_engine() const { return previous_engine_index_; }
     
  private:
-  void ComputeDecayParameters(const Patch& settings);
+  WaveInput held_;
+  bool AdvanceTrigger(const Modulations& modulations);
   
   inline float ApplyModulations(
       float base_value,

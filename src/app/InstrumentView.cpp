@@ -1,6 +1,6 @@
 #include "app/InstrumentView.h"
+#include "platform/FilePath.h"
 #include "app/Paper.h"
-#include "app/SoundHelp.h"
 
 #include <algorithm>
 #include <cctype>
@@ -13,7 +13,6 @@
 #include "app/FactorySounds.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/Sample.h"
-#include "engine/Snapshot.h"
 
 namespace twill {
 
@@ -147,14 +146,12 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
     const bool kit = is_kit(t);
     Row load;
     load.label = kit ? "Load a kit" : "Load a sound preset";
-    load.value = [] { return std::string("press A"); };
-    load.opens = true;  // shown with "..."
+    load.value = [] { return button_labels("press A"); };
     load.press = [&app, track] { app.open_sound_presets(track); };
     out.push_back(load);
     Row save;
     save.label = kit ? "Save the kit" : "Save as a sound preset";
-    save.value = [] { return std::string("press A"); };
-    save.opens = true;  // shown with "..."
+    save.value = [] { return button_labels("press A"); };
     save.press = [&app, track] { app.save_sound_preset(track); };
     save.rule_after = true;  // the sound's own settings start below
     out.push_back(save);
@@ -171,8 +168,6 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       app.history().set_track_flags(track, tr.mute, tr.solo, tr.voices + step);
     };
     out.push_back(voices);
-    // One note at a time: how long a glide takes (a note with Glide on, or every note when legato).
-    if (t.instrument == InstrumentType::Macro && t.voices <= 1) out.push_back(param_row(kParamGlideTime));
   }
 
 #if TWILL_PLUGINS
@@ -181,9 +176,8 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
     pick.label = "Plugin";
     pick.value = [&app, track] {
       const PluginSettings& pl = app.project().tracks[size_t(track)].plugin;
-      return pl.name.empty() ? std::string("None: A to choose") : pl.name;
+      return pl.name.empty() ? button_labels("None: A to choose") : pl.name;
     };
-    pick.opens = true;  // shown with "..."
     pick.press = [this] { open_plugins(); };
     out.push_back(pick);
     PluginInstance* inst = app.plugin_instance(t);
@@ -201,8 +195,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
     if (inst->has_screen()) {
       Row screen;
       screen.label = "Its screen";
-      screen.value = [] { return std::string("press A, Menu returns"); };
-      screen.opens = true;  // shown with "..."
+      screen.value = [] { return button_labels("press A, Menu returns"); };
       screen.press = [&app, track] { app.open_plugin_screen(track); };
       out.push_back(screen);
     }
@@ -315,11 +308,10 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       preset.label = "Library preset";
       preset.value = [&app, track] {
         const std::string& s = app.project().tracks[size_t(track)].sampler.preset;
-        if (s.empty()) return std::string("(none: press A)");
+        if (s.empty()) return button_labels("(none: press A)");
         std::string name = file_name(s);
         return name.substr(0, name.find_last_of('.'));
       };
-      preset.opens = true;  // shown with "..."
       preset.press = [this, &app, track] {
         // It loads in the background; the track takes it once it's ready (App::pick_multisample).
         open_browser([&app, track](const std::string& path) { app.pick_multisample(track, path); },
@@ -335,7 +327,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
           std::string err;
           if (const Multisample* m = app.load_multisample(path, &err)) {
             char b[96];
-            std::snprintf(b, sizeof b, "%zu, %s to %s", m->zones.size(), note_name(m->lowest_key()).c_str(),
+            std::snprintf(b, sizeof b, "%lu, %s to %s", static_cast<unsigned long>(m->zones.size()), note_name(m->lowest_key()).c_str(),
                           note_name(m->highest_key()).c_str());
             std::string text = b;
             if (const int missing = app.multisample_missing(path)) text += ", " + std::to_string(missing) + " missing";
@@ -352,18 +344,16 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       sample.label = "Sample";
       sample.value = [&app, track] {
         const std::string& s = app.project().tracks[size_t(track)].sampler.sample;
-        return s.empty() ? std::string("(none: press A)") : file_name(s);
+        return s.empty() ? button_labels("(none: press A)") : file_name(s);
       };
-      sample.opens = true;  // shown with "..."
       sample.press = [this, change, &app, track] {
         const std::string cur = app.project().tracks[size_t(track)].sampler.sample;
         open_browser([change](const std::string& path) {
           change([&](Track& tr) {
             tr.sampler.sample = path;
-            // A note at the end of the name ("Pluck C3") is the sample's root. Not in a Slicer,
-            // where the root is only the note that plays slice 1.
+            // A note at the end of the name ("Pluck C3") is the sample's root.
             const int root = note_in_name(path);
-            if (root >= 0 && tr.sampler.mode != SamplerMode::Slice) tr.sampler.root = root;
+            if (root >= 0) tr.sampler.root = root;
           });
         }, cur);
       };
@@ -372,35 +362,21 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       if (app.platform().capture_available()) {
         Row rec;
         rec.label = "Record";
-        rec.value = [] { return std::string("press A"); };
-        rec.opens = true;  // shown with "..."
+        rec.value = [] { return button_labels("press A"); };
         rec.press = [this] { open_recorder(-1); };
         out.push_back(rec);
       }
-      // A Slicer's slicing comes straight after its sample; its root is the note that plays slice 1.
-      const bool slicer = t.sampler.mode == SamplerMode::Slice;
-      if (slicer) slice_rows(out, change);
-      if (t.sampler.mode == SamplerMode::Single) {
-        Row edit;
-        edit.label = "Edit sample";
-        edit.value = [] { return std::string("press A"); };
-        edit.opens = true;  // shown with "..."
-        edit.press = [this] { open_sample_editor(); };
-        out.push_back(edit);
-      }
-      out.push_back(param_row(kParamRootNote, slicer ? "First slice on" : nullptr));
-      // A Slicer's slices are pitched in semitones (a break down a few, say); Fine tune is kept,
-      // unseen, for the sounds that have it.
-      out.push_back(param_row(slicer ? kParamTranspose : kParamFineTune));
-      for (ParamId id : {kParamSampleStart, kParamSampleEnd, kParamLoopMode})
+      for (ParamId id : {kParamRootNote, kParamFineTune, kParamSampleStart, kParamSampleEnd, kParamLoopMode})
         out.push_back(param_row(id));
       if (t.sampler.loop != LoopMode::Off) {
         out.push_back(param_row(kParamLoopStart));
         out.push_back(param_row(kParamLoopEnd));
-        if (t.sampler.mode == SamplerMode::Single && t.sampler.loop == LoopMode::Forward)
-          out.push_back(param_row(kParamLoopCrossfade));
       }
       out.push_back(param_row(kParamReverse));
+      if (t.sampler.mode == SamplerMode::Slice) {
+        out.push_back(param_row(kParamSliceMode));
+        out.push_back(param_row(kParamSlices, t.sampler.slice_transients ? "Most slices" : nullptr));
+      }
     } else {
       Row slot;
       slot.label = "Slot";
@@ -417,9 +393,8 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       ss.label = "Slot sample";
       ss.value = [&app, track, k] {
         const std::string& s = app.project().tracks[size_t(track)].sampler.kit[k].sample;
-        return s.empty() ? std::string("(empty: press A)") : file_name(s);
+        return s.empty() ? button_labels("(empty: press A)") : file_name(s);
       };
-      ss.opens = true;  // shown with "..."
       ss.press = [this, change, &app, track, k] {
         const std::string cur = app.project().tracks[size_t(track)].sampler.kit[k].sample;
         open_browser([change, k](const std::string& path) { change([&](Track& tr) { tr.sampler.kit[k].sample = path; }); }, cur);
@@ -429,8 +404,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       if (app.platform().capture_available()) {
         Row rec;
         rec.label = "Record into slot";
-        rec.value = [] { return std::string("press A"); };
-        rec.opens = true;  // shown with "..."
+        rec.value = [] { return button_labels("press A"); };
         rec.press = [this, k] { open_recorder(k); };
         out.push_back(rec);
       }
@@ -473,21 +447,6 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
         change([&](Track& tr) { tr.sampler.kit[k].choke = std::max(0, std::min(4, tr.sampler.kit[k].choke + step)); });
       };
       out.push_back(choke);
-      // This drum's envelope: a fade-in, and how long it rings (a kit has no envelope of its own).
-      Row attack;
-      attack.label = "Slot attack";
-      attack.value = [&app, track, k] {
-        return format_param(kParamAttack, app.project().tracks[size_t(track)].sampler.kit[k].attack);
-      };
-      attack.fraction = [&app, track, k] { return app.project().tracks[size_t(track)].sampler.kit[k].attack; };
-      attack.adjust = [change, k](int step, bool coarse) {
-        change([&](Track& tr) {
-          float& v = tr.sampler.kit[k].attack;
-          v = std::max(0.0f, std::min(1.0f, v + step * (coarse ? 0.1f : 0.02f)));
-        });
-      };
-      attack.reset = [change, k] { change([k](Track& tr) { tr.sampler.kit[k].attack = 0; }); };
-      out.push_back(attack);
       Row decay;
       decay.label = "Slot decay";
       decay.value = [&app, track, k] {
@@ -531,8 +490,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
         out.push_back(r);
       }
     }
-    if (t.sampler.mode != SamplerMode::Kit)  // a kit's drums each have their own (Slot attack, Slot decay)
-      for (ParamId id : {kParamAttack, kParamDecayTime, kParamSustain, kParamRelease}) out.push_back(param_row(id));
+    for (ParamId id : {kParamAttack, kParamDecayTime, kParamSustain, kParamRelease}) out.push_back(param_row(id));
   }
   out.push_back(param_row(kParamFilterType));
   if (t.tone.filter == FilterType::LowHighPass) {  // two cutoffs, no resonance
@@ -638,28 +596,10 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
   return out;
 }
 
-// The Slicer's rows: how it slices, how many (unless by hand), and the slice editor.
-void InstrumentView::slice_rows(std::vector<Row>& out, const std::function<void(const std::function<void(Track&)>&)>& change) {
-  (void)change;
-  const Track& t = app_.project().tracks[size_t(app_.track())];
-  Row mode = param_row(kParamSliceMode);
-  mode.adjust = [this](int step, bool) { step_slice_mode(step); };
-  out.push_back(mode);
-  if (t.sampler.slice_cuts.empty())
-    out.push_back(param_row(kParamSlices, t.sampler.slice_transients ? "Most slices" : nullptr));
-  Row edit;
-  edit.label = "Edit slices";
-  edit.value = [] { return std::string("press A"); };
-  edit.opens = true;  // shown with "..."
-  edit.press = [this] { open_slices(); };
-  out.push_back(edit);
-}
-
 int InstrumentView::audition_note() const {
   const Track& t = app_.project().tracks[size_t(app_.track())];
   if (t.instrument == InstrumentType::Sampler) {
     if (t.sampler.mode == SamplerMode::Kit) return kKitFirstNote + kit_slot_;
-    if (t.sampler.mode == SamplerMode::Slice && !t.sampler.slice_cuts.empty()) return t.sampler.root + slice_sel_;
     return t.sampler.root;
   }
   return 60;
@@ -675,7 +615,7 @@ void InstrumentView::open_browser(std::function<void(const std::string&)> on_pic
   // Start in the current sample's folder, else the app's samples folder.
   std::string dir = p.data_dir() + "samples/";
   if (!start.empty()) {
-    std::string full = start[0] == '/' ? start : p.data_dir() + start;
+    std::string full = path_root_length(start) ? start : p.data_dir() + start;
     dir = full.substr(0, full.find_last_of('/') + 1);
   }
   std::string select = start.empty() ? std::string() : file_name(start);
@@ -730,7 +670,7 @@ bool InstrumentView::list_browser_dir(const std::string& dir, const std::string&
   std::stable_sort(kept.begin(), kept.end(), [](const Platform::DirEntry& a, const Platform::DirEntry& b) {
     return a.is_dir != b.is_dir ? a.is_dir : a.name < b.name;
   });
-  if (dir != "/") kept.insert(kept.begin(), Platform::DirEntry{"..", true});
+  if (dir.size() != path_root_length(dir)) kept.insert(kept.begin(), Platform::DirEntry{"..", true});
   dir_ = dir;
   entries_ = std::move(kept);
   bsel_ = btop_ = 0;
@@ -803,7 +743,7 @@ void InstrumentView::browser_input() {
   if (n > 0 && in.pressed(kLeft)) bsel_ = 0;
   if (n > 0 && in.pressed(kRight)) bsel_ = n - 1;
   if (in.pressed(kB)) {
-    if (dir_ == "/") return close_browser();
+    if (dir_.size() == path_root_length(dir_)) return close_browser();
     browser_up();
   } else if (n > 0 && (in.pressed(kA) || in.pressed(kY))) {
     const bool was_open = browser_open_;
@@ -818,8 +758,6 @@ void InstrumentView::browser_input() {
 void InstrumentView::handle_input() {
   if (browser_open_) return browser_input();
   if (recorder_open_) return recorder_input();
-  if (slices_open_) return slices_input();
-  if (sample_open_) return sample_input();
 #if TWILL_PLUGINS
   if (plugins_open_) return plugins_input();
 #endif
@@ -863,8 +801,6 @@ std::vector<Hint> InstrumentView::hints() const {
       default: return {{"A", "record"}, {"Up/Down", "choose"}, {"Left/Right", "change"}, {"B", "close"}};
     }
   }
-  if (slices_open_) return slices_hints();
-  if (sample_open_) return sample_hints();
   if (browser_open_)
     return {{"A", "open/pick"}, {"Y", "listen"}, {"B", "up a folder"}, {"X", "cancel"}, {"Left/Right", "top/end"},
             {"R+Up/Down", "by 10"}};
@@ -873,8 +809,6 @@ std::vector<Hint> InstrumentView::hints() const {
 }
 
 void InstrumentView::tick() {
-  if (slices_open_) slices_tick();
-  if (sample_open_) sample_tick();
   if (recorder_open_ && recorder_) {
     // The track it records into is gone or another is shown: put away.
     if (app_.track() != rec_track_ || rec_track_ >= int(app_.project().tracks.size())) {
@@ -930,8 +864,6 @@ void InstrumentView::draw(Canvas& c) {
 #if TWILL_PLUGINS
   if (plugins_open_) return draw_plugins(c, content);
 #endif
-  if (slices_open_) return draw_slices(c, content);
-  if (sample_open_) return draw_sample_editor(c, content);
   const Track& t = app_.project().tracks[size_t(app_.track())];
   std::vector<Row> list = current_rows();
   const Font& f = Font::get(FontFace::CondensedSemiBold, app_.u(kText));
@@ -954,7 +886,7 @@ void InstrumentView::draw(Canvas& c) {
     Rect rr{list_r.x + int(app_.u(4)), y, list_r.w - int(app_.u(8)), row_h};
     if (sel) c.fill(Rect{rr.x, rr.y + 1, rr.w, rr.h - 2}, th.chip_active);
     const int base = f.baseline_in(y, row_h - (row.fraction ? int(app_.u(3)) : 0));
-    const std::string label = caps(row.label) + (row.opens ? "..." : "");
+    const std::string label = caps(row.label);
     const Color label_col = sel ? th.chip_active_text : row.dim ? th.divider : th.text_secondary;
     const float label_end = c.text(f, rr.x + app_.u(8), base, label.c_str(), label_col, sp);
     std::string v = fit_text(fb, row.value ? row.value() : "", rr.right() - app_.u(8) - (label_end + app_.u(10)));
@@ -980,9 +912,6 @@ void InstrumentView::draw(Canvas& c) {
 #if TWILL_PLUGINS
   if (t.instrument == InstrumentType::Plugin) return draw_plugin(c, pic, t);
 #endif
-  // What the chosen row does, along the bottom; the picture fits above it.
-  if (sel_ >= 0 && sel_ < int(list.size()))
-    pic.h -= draw_help(c, pic, sound_help(t, list[size_t(sel_)].label, list[size_t(sel_)].param));
   if (t.instrument == InstrumentType::MidiOut) {
     const Font& big = Font::get(FontFace::CondensedBold, app_.u(26));
     const Font& sm = Font::get(FontFace::Regular, app_.u(kText));
@@ -1142,7 +1071,8 @@ void InstrumentView::draw_zones(Canvas& c, const Rect& r, const Track& t) {
   }
   // What it is: zones, keys and memory.
   char info[96];
-  std::snprintf(info, sizeof info, "%zu zones   %s", m->zones.size(), megabytes(app_.multisample_bytes(t.sampler.preset)).c_str());
+  std::snprintf(info, sizeof info, "%lu zones   %s", static_cast<unsigned long>(m->zones.size()),
+                megabytes(app_.multisample_bytes(t.sampler.preset)).c_str());
   c.text(f, x, r.y + int(app_.u(40)), info, th.text_secondary);
 
   // The map: keys across, velocity up. Zones on top of each other (layers, round robins) show
@@ -1527,14 +1457,7 @@ void InstrumentView::draw_waveform(Canvas& c, const Rect& r, const SampleData& s
   }
   // Start, end, loop and slice markers.
   auto marker = [&](float fr, Color mc) { c.fill(Rect{wave.x + int(fr * wave.w), wave.y, std::max(2, int(app_.u(1.5f))), wave.h}, mc); };
-  if (sm.mode == SamplerMode::Slice && !sm.slice_cuts.empty()) {
-    // By hand: the slice being edited tinted, its start in the track's colour.
-    const std::vector<int> pts = slice_points_for(s, sm);
-    const size_t k = size_t(std::max(0, std::min(int(pts.size()) - 2, slice_sel_)));
-    const int a = wave.x + int(float(pts[k]) / s.frames * wave.w), b = wave.x + int(float(pts[k + 1]) / s.frames * wave.w);
-    c.fill(Rect{a, wave.y, std::max(1, b - a), wave.h}, col.with_alpha(40));
-    for (size_t i = 1; i + 1 < pts.size(); ++i) marker(float(pts[i]) / s.frames, i == k ? col : th.grid_bar);
-  } else if (sm.mode == SamplerMode::Slice && sm.slice_transients) {
+  if (sm.mode == SamplerMode::Slice && sm.slice_transients) {
     const std::vector<int> pts = transient_slices(s, sm.start, sm.end, sm.slices);
     for (size_t i = 1; i + 1 < pts.size(); ++i) marker(float(pts[i]) / s.frames, th.grid_bar);
   } else if (sm.mode == SamplerMode::Slice) {
@@ -1720,7 +1643,7 @@ void InstrumentView::draw_plugin(Canvas& c, const Rect& r, const Track& t) {
   const std::string name = fit_text(sm, t.plugin.name, float(w));
   c.text(sm, x, r.y + int(app_.u(96)), name.c_str(), th.text);
   const std::string why = app_.plugin_error(t);
-  const std::string status = !why.empty() ? fit_text(sm, why, float(w)) : "Plays the notes; Y to hear it";
+  const std::string status = !why.empty() ? fit_text(sm, why, float(w)) : button_labels("Plays the notes; Y to hear it");
   c.text(sm, x, r.y + int(app_.u(116)), status.c_str(), th.text_secondary);
 }
 #endif
@@ -1823,8 +1746,6 @@ void InstrumentView::set_from_bar(const Row& row, const Rect& bar, int x) {
 
 void InstrumentView::pointer(const Gesture& g) {
   if (browser_open_) return pointer_browser(g);
-  if (slices_open_) return pointer_slices(g);
-  if (sample_open_) return pointer_sample(g);
 #if TWILL_PLUGINS
   if (plugins_open_) return pointer_browser(g);
 #endif
@@ -2282,11 +2203,7 @@ void InstrumentView::close_recorder() {
   app_.invalidate_all();
 }
 
-void InstrumentView::leave() {
-  close_recorder();
-  close_slices();
-  close_sample_editor();
-}
+void InstrumentView::leave() { close_recorder(); }
 
 std::vector<InstrumentView::Row> InstrumentView::recorder_rows() {
   App& app = app_;
@@ -2295,7 +2212,7 @@ std::vector<InstrumentView::Row> InstrumentView::recorder_rows() {
   auto action = [](const char* label, const char* key, std::function<void()> f) {
     Row row;
     row.label = label;
-    row.value = [key] { return std::string(key); };
+    row.value = [key] { return button_labels(key); };
     row.press = std::move(f);
     return row;
   };
@@ -2605,10 +2522,10 @@ void InstrumentView::draw_recorder(Canvas& c, const Rect& pic) {
   c.hline(wave.x, wave.right(), mid, th.grid_beat);
   const int nb = int(rec_bins_.size());
   if (nb == 0 || st == Recorder::State::Ready || st == Recorder::State::Listening) {
-    const char* m = st == Recorder::State::Listening ? "Make a sound"
-                    : app_.setting("rec.start") == "press" ? "Press A to record"
-                                                            : "Press A, then make a sound";
-    c.text(sm, wave.x + (wave.w - sm.measure(m)) / 2, mid - int(app_.u(8)), m, th.text_secondary);
+    const auto prompt = button_labels(st == Recorder::State::Listening ? "Make a sound"
+                                      : app_.setting("rec.start") == "press" ? "Press A to record"
+                                                                            : "Press A, then make a sound");
+    c.text(sm, wave.x + (wave.w - sm.measure(prompt.c_str())) / 2, mid - int(app_.u(8)), prompt.c_str(), th.text_secondary);
   } else {
     // Recording: at least five seconds across, so the line moves; Keep?: the whole take.
     const int span = st == Recorder::State::Recording ? std::max(nb, 500) : nb;
@@ -2651,8 +2568,8 @@ void InstrumentView::draw_recorder(Canvas& c, const Rect& pic) {
     const int w = std::min(content.w - int(app_.u(40)), int(app_.u(420)));
     const int pad = int(app_.u(16)), line_h = int(app_.u(19));
     const std::vector<std::string> lines =
-        wrap(sm, "If the audio input is a microphone, it will hear the speakers as well as you. With headphones it won't. "
-                 "Press A to record anyway, or B to stop the song first.",
+        wrap(sm, button_labels("If the audio input is a microphone, it will hear the speakers as well as you. "
+                               "With headphones it won't. Press A to record anyway, or B to stop the song first."),
              float(w - 2 * pad));
     const int h = int(app_.u(44)) + int(lines.size()) * line_h + pad;
     const Rect card{content.x + (content.w - w) / 2, content.y + std::max(int(app_.u(8)), (content.h - h) / 2), w, h};
@@ -2667,27 +2584,6 @@ void InstrumentView::draw_recorder(Canvas& c, const Rect& pic) {
       y += line_h;
     }
   }
-}
-
-// The chosen row's explanation (sound_help), wrapped along the bottom of `r` under a rule: returns
-// the height it takes (0 for no text).
-int InstrumentView::draw_help(Canvas& c, const Rect& r, const std::string& text) {
-  if (text.empty()) return 0;
-  const Theme& th = app_.theme();
-  const Font& f = Font::get(FontFace::Regular, app_.u(kSmall + 1));
-  const int pad = int(app_.u(10)), line_h = int(app_.u(kSmall + 5));
-  std::vector<std::string> lines = wrap(f, text, float(r.w - 2 * pad));
-  if (lines.size() > 4) lines.resize(4);
-  const int h = int(lines.size()) * line_h + 2 * pad;
-  const int top = r.bottom() - h;
-  c.fill(Rect{r.x, top, r.w, h}, th.background);
-  c.fill(Rect{r.x + pad, top, r.w - 2 * pad, std::max(1, int(app_.u(1)))}, th.divider);
-  int y = top + pad + int(app_.u(kSmall));
-  for (const std::string& line : lines) {
-    c.text(f, r.x + pad, y, line.c_str(), th.text_secondary);
-    y += line_h;
-  }
-  return h;
 }
 
 }  // namespace twill

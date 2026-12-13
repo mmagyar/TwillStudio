@@ -30,7 +30,8 @@
 
 namespace stmlib {
 
-/* static */
-thread_local uint32_t Random::rng_state_ = 0x21;  // Twill Studio: one per thread
+#ifndef __vita__
+thread_local uint32_t Random::rng_state_ = 0x21;
+#endif
 
 }  // namespace stmlib

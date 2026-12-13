@@ -29,6 +29,7 @@ class PresetLoader {
     std::map<std::string, std::shared_ptr<const SampleData>> samples;
     std::map<std::string, std::string> sample_errors;
     int missing = 0;
+    bool capacity_error = false;
   };
 
   PresetLoader(Platform& p, bool threaded) : p_(p), threaded_(threaded) {}

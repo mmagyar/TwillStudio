@@ -8,7 +8,11 @@
 
 #include <atomic>
 #include <memory>
+#ifdef __vita__
+#include <thread>
+#endif
 
+#include "platform/FilePath.h"
 #include "platform/Platform.h"
 #include "platform/sdl2/OutputCompressor.h"
 
@@ -52,16 +56,21 @@ class Sdl2Platform : public Platform {
   // sample costs far less, so samples get 16 voices more (multisample chords with release tails
   // and layered zones need them).
   int max_tracks() const override { return 8; }
+#ifdef __vita__
+  int max_voices() const override { return 64; }
+  int max_synth_voices() const override { return 0; }
+#else
   int max_voices() const override { return handheld_ ? 32 : 64; }
   int max_synth_voices() const override { return handheld_ ? 16 : 0; }
+#endif
   int audio_helper_threads() const override;
   HelperPriority audio_helper_priority() const override;
 
-  bool read_file(const char* path, std::vector<uint8_t>& out) override;
+  FileRead read_file_result(const char* path, std::vector<uint8_t>& out) override;
   bool write_file(const char* path, const std::vector<uint8_t>& data) override;
   bool list_dir(const char* path, std::vector<DirEntry>& out) override;
   bool make_dir(const char* path) override;
-  bool remove_file(const char* path) override { return std::remove(resolve(path).c_str()) == 0; }
+  bool remove_file(const char* path) override;
   std::string data_dir() const override { return data_dir_; }
   MidiPort* midi() override { return midi_.get(); }
   void keep_awake(bool on) override;
@@ -75,6 +84,9 @@ class Sdl2Platform : public Platform {
   // On a handheld, from the memory free when the app starts (design §6, "Multisamples"); no limit
   // on a computer.
   size_t sample_budget() const override { return sample_budget_; }
+#ifdef __vita__
+  size_t sample_decode_budget() const override;
+#endif
 
   uint64_t micros() const override;
   void log(const char* fmt, ...) override;
@@ -121,7 +133,10 @@ class Sdl2Platform : public Platform {
   uint32_t read_pad() const;
   // A mouse or a finger's event into pointer_, in display pixels (not on handhelds).
   void take_pointer(const SDL_Event& e);
-  std::string resolve(const char* path) const { return path[0] == '/' ? path : data_dir_ + path; }
+  std::string resolve(const char* path) const { return path_root_length(path) ? path : data_dir_ + path; }
+#ifdef __vita__
+  FILE* log_file_ = nullptr;
+#endif
 
   bool awake_held_ = false;  // keep_awake's files are in place
 #ifdef __linux__
@@ -136,6 +151,19 @@ class Sdl2Platform : public Platform {
   int rotate_ = 0;  // degrees the picture is turned on its way to a portrait panel (90 or 270)
   float ui_scale_ = 1;
 
+#ifdef __vita__
+  static constexpr unsigned kRenderSlots = 3;
+  static int render_ahead(void* platform);
+  std::thread render_thread_;
+#ifdef TWILL_VITA3K_WARMUP
+  bool warmed_ = false;
+#endif
+  SDL_sem* render_space_ = nullptr;
+  SDL_sem* render_ready_ = nullptr;
+  std::atomic<bool> render_stop_{false};
+  std::unique_ptr<float[]> render_pcm_;
+  unsigned render_read_ = 0, render_empty_ = 0, render_calls_ = 0;
+#endif
   SDL_AudioDeviceID audio_dev_ = 0;
   OutputCompressor compressor_;  // handhelds: the chip's own, off while audio is open
   AudioInfo audio_info_;

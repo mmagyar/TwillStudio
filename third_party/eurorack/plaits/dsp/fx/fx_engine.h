@@ -30,6 +30,9 @@
 #define PLAITS_DSP_FX_FX_ENGINE_H_
 
 #include <algorithm>
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 #include "stmlib/stmlib.h"
 
@@ -145,6 +148,14 @@ class FxEngine {
     Context() { }
     ~Context() { }
     
+#ifdef TWILL_VITA_NEON
+    float32x2_t StereoPair(int offset) const {
+      static_assert(format == FORMAT_32_BIT);
+      const int pos = write_ptr_ + offset;
+      return float32x2_t{buffer_[pos & MASK], buffer_[(pos + size / 2) & MASK]};
+    }
+#endif
+
     inline void Load(float value) {
       accumulator_ = value;
     }

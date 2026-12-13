@@ -34,6 +34,7 @@
 namespace plaits {
 
 class LPGEnvelope {
+  friend struct WaveGroup;
  public:
   LPGEnvelope() { }
   ~LPGEnvelope() { }

@@ -14,6 +14,7 @@
 #include <set>
 
 #include "model/Multisample.h"
+#include "platform/FilePath.h"
 
 namespace twill {
 
@@ -331,7 +332,7 @@ bool read_sfz(const std::string& source, const std::string& folder, Multisample&
     std::string path = default_path + *sample;
     std::replace(path.begin(), path.end(), '\\', '/');
     while (path.rfind("./", 0) == 0) path.erase(0, 2);
-    z.sample = !path.empty() && path[0] == '/' ? path : folder + path;
+    z.sample = path_root_length(path) ? path : folder + path;
     const int key = note_value(text(o, "key") ? *text(o, "key") : "", note_offset, -1);
     z.lo_key = note_value(text(o, "lokey") ? *text(o, "lokey") : "", note_offset, key >= 0 ? key : 0);
     z.hi_key = note_value(text(o, "hikey") ? *text(o, "hikey") : "", note_offset, key >= 0 ? key : 127);

@@ -308,20 +308,17 @@ void ArrangementView::open_track_settings(int track, int select_row) {
   fields.push_back({"Name", [&app, track] { return app.project().tracks[size_t(track)].name; },
                     [&app, track](int step, bool) { app.step_track_name(track, step); },
                     [&app, track] { app.edit_track_name(track); }});
-  fields.back().opens = true;
   fields.push_back({"Engine", [&app, track] { return std::string(App::sound_name(app.project().tracks[size_t(track)])); },
                     [this, &app, track, instrument](int step, bool) {
                       app.step_sound(track, step);
                       // Past the synth engines to the sampler (or back): its settings differ.
                       if (app.project().tracks[size_t(track)].instrument != instrument) open_track_settings(track, 1);
                     }});
-  if (instrument != InstrumentType::Macro) {
-    fields.push_back({"Sound settings", [] { return std::string("press A"); }, nullptr, [&app] {
+  if (instrument != InstrumentType::Macro)
+    fields.push_back({"Sound settings", [] { return button_labels("press A"); }, nullptr, [&app] {
                         app.close_inspector();
                         app.show(App::View::Instrument);
                       }});
-    fields.back().opens = true;
-  }
   for (const ParamInfo& info : macro_params()) {
     if (instrument != InstrumentType::Macro) break;
     if (info.id == kParamEngine) continue;
@@ -398,15 +395,14 @@ void ArrangementView::open_track_settings(int track, int select_row) {
                       app.set_track(to);
                       open_track_settings(to, position_row);  // last: this replaces the field
                     }});
-  fields.push_back({"Clear track", [] { return std::string("press A"); }, nullptr,
+  fields.push_back({"Clear track", [] { return button_labels("press A"); }, nullptr,
                     [this, &app, track] {
                       const int row = app.inspector_selection();
                       app.history().clear_track(track);
                       open_track_settings(track, row);  // new name and sound; last, as above
                     }});
   // The way up to the main menu (Menu and Select + X open this panel in the sound view).
-  fields.push_back({"Main menu", [] { return std::string("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
-  fields.back().opens = true;
+  fields.push_back({"Main menu", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
   app.open_inspector(app.project().tracks[size_t(track)].name, std::move(fields));
   if (select_row > 0) app.select_inspector_row(select_row);
 }
@@ -478,14 +474,10 @@ void ArrangementView::open_main_menu() {
     fields.push_back({"Audio buffer", [&app] { return app.audio_buffer_text(); },
                       [&app](int, bool) { app.set_safe_audio(!app.safe_audio()); }});
   heading("Help");
-  fields.push_back({"Controls", [] { return std::string("press A"); }, nullptr, [&app] { app.open_controls(); }});
-  fields.back().opens = true;
-  fields.push_back({"About", [] { return std::string("press A"); }, nullptr, [&app] { app.open_about(); }});
-  fields.back().opens = true;
-  if (app.platform().can_quit()) {
-    fields.push_back({"Quit Twill", [] { return std::string("press A"); }, nullptr, [&app] { app.ask_quit(); }});
-    fields.back().opens = true;
-  }
+  fields.push_back({"Controls", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_controls(); }});
+  fields.push_back({"About", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_about(); }});
+  if (app.platform().can_quit())
+    fields.push_back({"Quit Twill", [] { return button_labels("press A"); }, nullptr, [&app] { app.ask_quit(); }});
   app.open_inspector(App::kMainMenuTitle, std::move(fields), App::build_id());
 }
 
@@ -497,14 +489,9 @@ void ArrangementView::handle_input() {
   const Layout l = layout();
   bool moved = false;
 
-  // L/R held: zoom and page. L + Y: unlink (the counterpart of duplicating): the selection's linked
-  // clips, or the clip under the cursor, each get a clip of their own (one undo step).
+  // L/R held: zoom and page.
   if (in.held(kL) || in.held(kR)) {
     if (!in.held(kA) && !in.held(kB)) {
-      if (in.held(kL) && in.pressed(kY)) {
-        y_used_ = true, y_ignore_ = true;  // no duplicate or selection when Y comes up
-        unlink_at_cursor();
-      }
       if (in.pressed_or_repeat(kLeft)) bars_per_cell_ = std::min(4, bars_per_cell_ * 2);
       if (in.pressed_or_repeat(kRight)) bars_per_cell_ = std::max(1, bars_per_cell_ / 2);
       const int page = std::max(1, l.grid.h / l.row_h);
@@ -819,8 +806,7 @@ std::vector<Hint> ArrangementView::hints() const {
     return {{"D-pad", "select clips"}, {"hold", "select clip"}, {"release", sel_.empty() ? "duplicate" : "duplicate selection"}};
   if (in.held(kB) && !sel_.empty()) return {{"Left/Right", "move selection"}, {"release", "delete selection"}};
   if (in.held(kB)) return {{"Left/Right", "move clip"}, {"release", "delete"}};
-  if (in.held(kL)) return {{"Left/Right", "zoom"}, {"Up/Down", "page"}, {"Y", "unlink"}, {"Start", "from cursor"}};
-  if (in.held(kR)) return {{"Left/Right", "zoom"}, {"Up/Down", "page"}, {"Start", "from cursor"}};
+  if (in.held(kL) || in.held(kR)) return {{"Left/Right", "zoom"}, {"Up/Down", "page"}, {"Start", "from cursor"}};
   if (!sel_.empty())
     return {{"B", "delete them"}, {"Y", "duplicate"}, {"Sel+Y", "copy"}, {"B+Left/Right", "move"}};
   if (cursor_bar_ < 0) return {{"A+Left/Right", "engine"}, {"X", "track settings"}, {"Select+Right", "roll"}};
@@ -942,16 +928,14 @@ void ArrangementView::draw(Canvas& c) {
                               : inner.bottom() - 1 - (n.pitch - lo) * (inner.h - 2) / std::max(1, hi - lo);
             c.fill(Rect{nx, ny, nw, std::max(1, int(app_.u(2.5f)))}, ink);
           }
-        // Clips placed more than once are linked: editing one changes all. "x2" in the top right
-        // corner, in a space of its own: the notes there are left out (cleared back to the fill).
-        const int uses = p.placements_of(pl.clip_id);
+        // Clips placed more than once are linked: editing one changes all.
+        int uses = 0;
+        for (const Track& ot : p.tracks)
+          for (const Placement& op : ot.arrangement) uses += op.clip_id == pl.clip_id;
         if (uses > 1 && block.w > app_.u(24)) {
           char b[8];
           std::snprintf(b, sizeof b, "x%d", uses);
-          const int tx = block.right() - int(small.measure(b)) - int(app_.u(4));
-          const int base = block.y + small.cap_height() + int(app_.u(3));
-          c.fill(Rect{tx - int(app_.u(4)), block.y, block.right() - tx + int(app_.u(4)), base + int(app_.u(3)) - block.y}, fill);
-          c.text(small, tx, base, b, ink);
+          c.text(small, block.right() - small.measure(b) - app_.u(4), block.y + small.cap_height() + int(app_.u(3)), b, ink);
         }
       }
     }
@@ -1057,14 +1041,13 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
   const int pi = find(start);
   if (pi < 0) return;
   std::vector<InspectorField> fields;
-  fields.push_back({"Open in the roll", [] { return std::string("press A"); }, nullptr, [&app, track, start, find] {
+  fields.push_back({"Open in the roll", [] { return button_labels("press A"); }, nullptr, [&app, track, start, find] {
                       const int i = find(start);
                       app.close_inspector();
                       if (i < 0) return;
                       app.open(track, app.project().tracks[size_t(track)].arrangement[size_t(i)]);
                       app.show(App::View::PianoRoll);
                     }});
-  fields.back().opens = true;
   fields.push_back({"Length",
                     [&app, track, start, find] {
                       const int i = find(start);
@@ -1099,7 +1082,7 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
                       const Placement& pl = app.project().tracks[size_t(track)].arrangement[size_t(i)];
                       const Clip* c = app.project().find_clip(pl.clip_id);
                       if (!c || c->length == pl.offset + pl.length) return std::string("fits");
-                      return std::string("press A");
+                      return button_labels("press A");
                     },
                     nullptr,
                     [&app, track, start, find] {
@@ -1115,26 +1098,18 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
                       std::snprintf(b, sizeof b, "Loop %g bar%s", double(copy.length) / app.project().bar_ticks(), copy.length == app.project().bar_ticks() ? "" : "s");
                       app.message(b);
                     }});
-  fields.push_back({"Duplicate (linked)", [] { return std::string("press A"); }, nullptr, [this, &app, track, start, find] {
+  fields.push_back({"Duplicate (linked)", [] { return button_labels("press A"); }, nullptr, [this, &app, track, start, find] {
                       const int i = find(start);
                       app.close_inspector();
                       if (i >= 0 && duplicate(track, i)) follow_cursor();
                     }});
-  // Linked (the same clip placed more than once): one press gives this placement a clip of its own.
-  if (const int uses = app.project().placements_of(app.project().tracks[size_t(track)].arrangement[size_t(pi)].clip_id); uses > 1)
-    fields.push_back({App::linked_label(uses), [] { return std::string("A: unlink this one"); }, nullptr,
-                      [&app, track, start, find] {
-                        const int i = find(start);
-                        app.close_inspector();
-                        if (i >= 0) app.unlink_clip(track, start);
-                      }});
-  fields.push_back({"Copy", [] { return std::string("press A"); }, nullptr, [this, &app, track, start] {
+  fields.push_back({"Copy", [] { return button_labels("press A"); }, nullptr, [this, &app, track, start] {
                       app.close_inspector();
                       app.set_track(track);
                       cursor_bar_ = int(start / bar_ticks());
                       copy();
                     }});
-  fields.push_back({"Delete", [] { return std::string("press A"); }, nullptr, [this, &app, track, start, find] {
+  fields.push_back({"Delete", [] { return button_labels("press A"); }, nullptr, [this, &app, track, start, find] {
                       const int i = find(start);
                       app.close_inspector();
                       if (i >= 0) remove(track, i);
@@ -1143,40 +1118,10 @@ void ArrangementView::open_clip_menu(int track, Tick start) {
   app.open_inspector(clip && !clip->name.empty() ? clip->name : std::string("Clip"), std::move(fields));
 }
 
-void ArrangementView::unlink_at_cursor() {
-  const Project& p = app_.project();
-  std::vector<std::pair<int, Tick>> which = sel_;
-  if (which.empty()) {
-    const int track = app_.track();
-    const int pi = cursor_bar_ >= 0 ? placement_at(track, cursor_bar_) : -1;
-    if (pi < 0) {
-      app_.message("Nothing to unlink: put the cursor on a clip");
-      return;
-    }
-    which.push_back({track, p.tracks[size_t(track)].arrangement[size_t(pi)].start});
-  }
-  // Only the linked ones; a clip whose other placements are all being unlinked keeps the last one.
-  int done = 0;
-  app_.history().begin_group();
-  for (const auto& [t, start] : which) {
-    const auto& arr = app_.project().tracks[size_t(t)].arrangement;
-    for (const Placement& pl : arr)
-      if (pl.start == start) {
-        if (app_.project().placements_of(pl.clip_id) > 1 && app_.unlink_clip(t, start, true)) ++done;
-        break;
-      }
-  }
-  app_.history().end_group();
-  if (!done) app_.message(which.size() == 1 ? "This clip isn't linked to another" : "None of these clips are linked");
-  else app_.message(done == 1 ? "Unlinked: changing this clip leaves the others alone"
-                              : "Unlinked " + std::to_string(done) + " clips: each is its own now");
-  app_.invalidate_all();
-}
-
 void ArrangementView::open_bar_menu(int track, int bar) {
   App& app = app_;
   std::vector<InspectorField> fields;
-  fields.push_back({"New clip", [] { return std::string("press A"); }, nullptr, [this, &app, track, bar] {
+  fields.push_back({"New clip", [] { return button_labels("press A"); }, nullptr, [this, &app, track, bar] {
                       app.close_inspector();
                       if (placement_at(track, bar) >= 0) return;
                       app.history().add_clip(track, bar_ticks(), bar * bar_ticks());
@@ -1184,13 +1129,12 @@ void ArrangementView::open_bar_menu(int track, int bar) {
                       follow_cursor();
                     }});
   if (app.clip_clipboard().id != 0)
-    fields.push_back({"Paste clip", [] { return std::string("press A"); }, nullptr, [this, &app] {
+    fields.push_back({"Paste clip", [] { return button_labels("press A"); }, nullptr, [this, &app] {
                         app.close_inspector();
                         paste();
                         follow_cursor();
                       }});
-  fields.push_back({"Main menu", [] { return std::string("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
-  fields.back().opens = true;
+  fields.push_back({"Main menu", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_main_menu(); }});
   char title[24];
   std::snprintf(title, sizeof title, "Bar %d", bar + 1);
   app.open_inspector(title, std::move(fields));

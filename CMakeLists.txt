@@ -1,10 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
-project(TwillStudio VERSION 0.9.8 LANGUAGES CXX)
+project(TwillStudio VERSION 0.9.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(VITA)
+  add_compile_definitions(_DEFAULT_SOURCE)
+endif()
 
 option(TWILL_HANDHELD "Build for a handheld: full-screen at the panel's resolution" OFF)
 # sndstation (BUILDING.md): sound, buttons and MIDI through the sndstation SDK, built from its source
@@ -64,7 +68,6 @@ add_library(twill_core STATIC
   src/engine/Effects.cpp
   src/engine/Engine.cpp
   src/engine/Sample.cpp
-  src/engine/LoopFinder.cpp
   src/engine/PlaitsVoice.cpp
   src/engine/Resampler.cpp
   src/engine/Snapshot.cpp
@@ -85,10 +88,6 @@ add_library(twill_core STATIC
   src/app/DemoSong.cpp
   src/app/FactorySounds.cpp
   src/app/InstrumentView.cpp
-  src/app/SliceEditor.cpp
-  src/app/SampleEditor.cpp
-  src/app/SoundHelp.cpp
-  src/app/WaveEditor.cpp
   src/app/MixerView.cpp
   src/app/PianoRollView.cpp
   src/app/InputTracker.cpp
@@ -122,14 +121,24 @@ add_custom_target(twill_version
 add_dependencies(twill_core twill_version)
 target_include_directories(twill_core PUBLIC ${TWILL_GEN_DIR})
 target_include_directories(twill_core SYSTEM PRIVATE third_party/dr_libs)
+if(VITA)
+  set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(twill_core PUBLIC eurorack pugixml Threads::Threads)
-target_compile_options(twill_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+set(TWILL_EXCEPTION_FLAG -fno-exceptions)
+if(VITA)
+  set(TWILL_EXCEPTION_FLAG -fexceptions)
+endif()
+target_compile_options(twill_core PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
 
 # SDL2 platform. On macOS, prefer a package manager's SDL2 (Homebrew) over any SDL2.framework
 # installed in /Library/Frameworks. The web build uses Emscripten's own SDL2 port instead.
 set(CMAKE_FIND_FRAMEWORK LAST)
-if(EMSCRIPTEN)
+if(VITA)
+  find_package(SDL2 CONFIG REQUIRED COMPONENTS SDL2-static)
+  set(TWILL_SDL2_TARGET SDL2::SDL2-static)
+elseif(EMSCRIPTEN)
   add_library(sdl2_emscripten INTERFACE)
   target_compile_options(sdl2_emscripten INTERFACE -sUSE_SDL=2)
   target_link_options(sdl2_emscripten INTERFACE -sUSE_SDL=2)
@@ -158,7 +167,18 @@ add_executable(twill
   src/platform/sdl2/Sdl2Platform.cpp
   src/platform/sdl2/AlsaCapture.cpp
 )
-if(EMSCRIPTEN)
+if(VITA)
+  target_compile_definitions(eurorack PUBLIC TWILL_VITA_NEON)
+  foreach(target eurorack twill_core)
+    target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-fno-math-errno;-flto=auto>")
+  endforeach()
+  target_link_options(twill PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-flto=auto>" "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
+  set_property(TARGET twill APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
+  target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp
+                               src/platform/vita/Storage.cpp)
+  include("${VITASDK}/share/vita.cmake" REQUIRED)
+  include(cmake/vita-package.cmake)
+elseif(EMSCRIPTEN)
   # The web build (web/): a page with the app in a canvas, its files kept in the browser's
   # IndexedDB, no MIDI yet. See BUILDING.md.
   target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp)
@@ -200,8 +220,8 @@ if(TWILL_SNDSTATION)
   target_compile_definitions(twill_core PUBLIC TWILL_PLUGINS=1)
   set_target_properties(twill PROPERTIES CXX_STANDARD 20)
 endif()
-target_compile_options(twill PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
-if(NOT EMSCRIPTEN)
+target_compile_options(twill PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
+if(NOT EMSCRIPTEN AND NOT VITA)
   # Drawing benchmark, no display needed (runs over SSH on a device).
   add_executable(twill_bench src/tools/bench.cpp)
   target_link_libraries(twill_bench PRIVATE twill_core)
@@ -220,15 +240,25 @@ endif()
 
 # Headless tests (design §10). Run on the build machine with ctest, or copy to a device and run
 # there with --golden-dir pointing at a copy of tests/golden.
-add_executable(twill_tests tests/tests.cpp src/platform/sdl2/AlsaCapture.cpp)
-target_link_libraries(twill_tests PRIVATE ${CMAKE_DL_LIBS})
-target_link_libraries(twill_tests PRIVATE twill_core)
-target_compile_definitions(twill_tests PRIVATE TWILL_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
-enable_testing()
-add_test(NAME twill_tests COMMAND twill_tests)
-if(EMSCRIPTEN)
-  # Run with Node, on the real file system (the golden files): node build/web/twill_tests.js
-  target_link_options(twill_tests PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+if(NOT VITA)
+  add_executable(twill_tests tests/tests.cpp src/platform/sdl2/AlsaCapture.cpp)
+  target_link_libraries(twill_tests PRIVATE ${CMAKE_DL_LIBS})
+  target_link_libraries(twill_tests PRIVATE twill_core)
+  target_compile_definitions(twill_tests PRIVATE TWILL_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+  enable_testing()
+  add_test(NAME twill_tests COMMAND twill_tests)
+  if(NOT EMSCRIPTEN)
+    add_executable(twill_vita_storage_tests tests/vita_storage.cpp src/platform/vita/Storage.cpp)
+    target_include_directories(twill_vita_storage_tests PRIVATE src)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      target_link_options(twill_vita_storage_tests PRIVATE -Wl,--wrap=fsync -Wl,--wrap=remove -Wl,--wrap=stat)
+    endif()
+    add_test(NAME twill_vita_storage_tests COMMAND twill_vita_storage_tests)
+  endif()
+  if(EMSCRIPTEN)
+    # Run with Node, on the real file system (the golden files): node build/web/twill_tests.js
+    target_link_options(twill_tests PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1)
+  endif()
 endif()
 
 if(TWILL_HANDHELD)

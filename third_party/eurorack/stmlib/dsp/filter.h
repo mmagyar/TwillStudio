@@ -33,7 +33,12 @@
 #include "stmlib/stmlib.h"
 
 #include <cmath>
+#include <cstring>
 #include <algorithm>
+
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 namespace stmlib {
 
@@ -61,6 +66,8 @@ enum FrequencyApproximation {
 
 class DCBlocker {
  public:
+  float& last_input() { return x_; }
+  float& last_output() { return y_; }
   DCBlocker() { }
   ~DCBlocker() { }
   
@@ -188,6 +195,21 @@ class Svf {
     state_1_ = state_2_ = 0.0f;
   }
   
+  inline void LowPassSilence(float* out, size_t size) {
+    if (!size) return;
+    const float s1 = state_1_;
+    const float s2 = state_2_;
+    const float first = Process<FILTER_MODE_LOW_PASS>(0.0f);
+    if (std::memcmp(&state_1_, &s1, sizeof s1) == 0 &&
+        std::memcmp(&state_2_, &s2, sizeof s2) == 0) {
+      std::fill(out, out + size, first);
+    } else {
+      out[0] = first;
+      std::fill(out + 1, out + size, 0.0f);
+      Process<FILTER_MODE_LOW_PASS>(out + 1, out + 1, size - 1);
+    }
+  }
+
   // Copy settings from another filter.
   inline void set(const Svf& f) {
     g_ = f.g();
@@ -458,6 +480,10 @@ class Svf {
     state_2_ = state_2;
   }
   
+#ifdef TWILL_VITA_NEON
+  float& low_state() { return state_2_; }
+  float& band_state() { return state_1_; }
+#endif
   inline float g() const { return g_; }
   inline float r() const { return r_; }
   inline float h() const { return h_; }
@@ -472,6 +498,40 @@ class Svf {
   
   DISALLOW_COPY_AND_ASSIGN(Svf);
 };
+
+#ifdef TWILL_VITA_NEON
+class SvfPair {
+ public:
+  SvfPair(Svf& a, Svf& b)
+      : first_(a), second_(b), g_{a.g(), b.g()}, r_{a.r(), b.r()}, h_{a.h(), b.h()},
+        band_{a.band_state(), b.band_state()}, low_{a.low_state(), b.low_state()} {}
+
+  ~SvfPair() {
+    first_.band_state() = band_[0];
+    second_.band_state() = band_[1];
+    first_.low_state() = low_[0];
+    second_.low_state() = low_[1];
+  }
+
+  template<FilterMode mode>
+  float32x2_t Process(float32x2_t in) {
+    auto high = vmul_f32(vsub_f32(vmls_f32(vmls_f32(in, r_, band_), g_, band_), low_), h_);
+    auto band = vmla_f32(band_, g_, high);
+    band_ = vmla_f32(band, g_, high);
+    auto low = vmla_f32(low_, g_, band);
+    low_ = vmla_f32(low, g_, band);
+    if (mode == FILTER_MODE_HIGH_PASS) return high;
+    if (mode == FILTER_MODE_BAND_PASS_NORMALIZED) return vmul_f32(band, r_);
+    return low;
+  }
+
+ private:
+  Svf& first_;
+  Svf& second_;
+  float32x2_t g_, r_, h_, band_, low_;
+  DISALLOW_COPY_AND_ASSIGN(SvfPair);
+};
+#endif
 
 
 
@@ -524,6 +584,27 @@ class NaiveSvf {
     }
   }
   
+#ifdef TWILL_VITA_NEON
+  static void LowPassPair(NaiveSvf* pair, float* left, float* right, size_t size, float direct, float cross) {
+    auto& a = pair[0];
+    auto& b = pair[1];
+    float32x2_t f = {a.f_, b.f_}, damp = {a.damp_, b.damp_};
+    float32x2_t lp = {a.lp_, b.lp_}, bp = {a.bp_, b.bp_};
+    for (size_t i = 0; i < size; ++i) {
+      auto notch = vmls_f32(float32x2_t{left[i], right[i]}, bp, damp);
+      lp = vmla_f32(lp, f, bp);
+      bp = vmla_f32(bp, f, vsub_f32(notch, lp));
+      auto mix = vmla_n_f32(vmul_n_f32(lp, direct), vrev64_f32(lp), cross);
+      left[i] = mix[0];
+      right[i] = mix[1];
+    }
+    a.lp_ = lp[0];
+    b.lp_ = lp[1];
+    a.bp_ = bp[0];
+    b.bp_ = bp[1];
+  }
+#endif
+
   inline float lp() const { return lp_; }
   inline float bp() const { return bp_; }
   

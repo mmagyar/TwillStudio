@@ -1,7 +1,6 @@
 #include "model/ProjectFile.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace twill {
@@ -9,7 +8,7 @@ namespace twill {
 namespace {
 
 constexpr uint32_t kFormatVersion = 1;
-constexpr uint16_t kProjVersion = 10, kTrakVersion = 19, kClipVersion = 2;
+constexpr uint16_t kProjVersion = 10, kTrakVersion = 14, kClipVersion = 2;
 
 class Writer {
  public:
@@ -195,12 +194,6 @@ std::vector<uint8_t> save_project(const Project& p) {
       for (float v : {k.send_chorus, k.send_delay, k.send_reverb}) w.f32(v);
     w.i32(t.timing_ms);                                      // version 13
     w.u8(t.swing == kSwingSong ? 255 : uint8_t(t.swing));  // version 14: 255 the song's
-    for (const KitSlot& k : t.sampler.kit) w.f32(k.attack);  // version 15
-    w.u16(uint16_t(t.sampler.slice_cuts.size()));             // version 16
-    for (float c : t.sampler.slice_cuts) w.f32(c);
-    w.u8(uint8_t(int8_t(t.sampler.transpose)));               // version 17
-    w.f32(t.sampler.loop_xfade);                              // version 18
-    w.f32(t.macro.glide);                                     // version 19
     w.end_chunk(c);
   }
 #if TWILL_PLUGINS
@@ -282,29 +275,6 @@ bool load_sound(const uint8_t* data, size_t size, Track& out, std::string& error
   t.name = p.tracks[0].name;
   out = t;
   return true;
-}
-
-// Before version 15 a kit track had an envelope of its own, for every drum at once. Now each drum
-// has an attack, beside its decay: the track's attack goes onto each drum, and a decay down to
-// silence (sustain near 0) shortens each drum's decay to match, unless it was shorter already.
-// The rest (a sustain part way, the release) is dropped, and the track's envelope is reset, as a
-// kit no longer shows it. Other tracks are left alone.
-void fold_kit_envelope(Track& t) {
-  if (t.instrument != InstrumentType::Sampler || t.sampler.mode != SamplerMode::Kit) return;
-  const ToneSettings plain;
-  for (KitSlot& k : t.sampler.kit) {
-    k.attack = t.tone.attack;
-    if (t.tone.sustain < 0.1f) {
-      // The envelope fell about 40 dB in env_seconds(decay); a slot's decay is the time to 60 dB.
-      const float secs = 1.5f * env_seconds(t.tone.decay);
-      const float v = std::max(0.0f, std::min(0.97f, 0.98f * std::log(secs / 0.02f) / std::log(200.0f)));
-      if (k.decay >= 1 || v < k.decay) k.decay = v;
-    }
-  }
-  t.tone.attack = plain.attack;
-  t.tone.decay = plain.decay;
-  t.tone.sustain = plain.sustain;
-  t.tone.release = plain.release;
 }
 
 bool load_project(const uint8_t* data, size_t size, Project& out, std::string& error) {
@@ -460,23 +430,6 @@ bool load_project(const uint8_t* data, size_t size, Project& out, std::string& e
         const int s = r.u8();
         t.swing = s == 255 ? kSwingSong : std::max(kSwingStraight, std::min(kSwingMax, s));
       }
-      if (version >= 15)
-        for (KitSlot& k : t.sampler.kit) k.attack = std::max(0.0f, std::min(1.0f, r.f32()));
-      else
-        fold_kit_envelope(t);
-      if (version >= 16) {
-        const int n = r.u16();
-        for (int i = 0; i < n && r.ok(); ++i) {
-          const float c = r.f32();
-          // Kept in order, inside the region and at most 63 of them (64 slices), as the Sound page makes them.
-          if (c > t.sampler.start && c < t.sampler.end && t.sampler.slice_cuts.size() < 63 &&
-              (t.sampler.slice_cuts.empty() || c > t.sampler.slice_cuts.back()))
-            t.sampler.slice_cuts.push_back(c);
-        }
-      }
-      if (version >= 17) t.sampler.transpose = std::max(-24, std::min(24, int(int8_t(r.u8()))));
-      if (version >= 18) t.sampler.loop_xfade = std::max(0.0f, std::min(500.0f, r.f32()));
-      if (version >= 19) t.macro.glide = std::max(0.0f, std::min(1.0f, r.f32()));
       if (r.ok() && p.tracks.size() < size_t(kMaxTracks)) p.tracks.push_back(std::move(t));
     } else if (std::memcmp(tag, "CLIP", 4) == 0) {
       Clip cl;

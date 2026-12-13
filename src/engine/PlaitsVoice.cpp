@@ -4,8 +4,11 @@
 #include <cstring>
 #include <new>
 
-#include "model/Project.h"
 #include "plaits/dsp/voice.h"
+#ifdef TWILL_VITA_NEON
+#include "engine/WaveGroup.h"
+#include "engine/Neon.h"
+#endif
 #include "stmlib/utils/buffer_allocator.h"
 #include "stmlib/utils/random.h"
 
@@ -49,12 +52,70 @@ PlaitsVoice::~PlaitsVoice() {
   ::operator delete(voice_);
 }
 
+#ifdef TWILL_VITA_NEON
+bool PlaitsVoice::run_strings(float* dst) {
+  static_assert(kStringBlocks == plaits::StringEngine::kRunBlocks);
+  static_assert(kStringWarmup > plaits::kTriggerDelay + 1);
+  if (!voice_->RunStrings(gate_ ? 1.0f : 0.0f, dst)) return false;
+  rendered_high_ = gate_;
+  return true;
+}
+
+void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
+                               int count, float* gl, float* gr, float** left, float** right,
+                               float* peak, bool repeat) {
+  plaits::WaveInput pending[4];
+  plaits::Voice* active[4];
+  for (int i = 0; i < count; ++i) {
+    voices[i]->render_span(*params[i], nullptr, &pending[i], repeat);
+    active[i] = voices[i]->voice_;
+  }
+  waves.render(active, pending, count, gl, gr, left, right, peak);
+}
+#endif
+
+void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat) {
+  rendered_high_ = gate_ && !retrigger_;
+  retrigger_ = false;
+  const float trigger = rendered_high_ ? 1.0f : 0.0f;
+  plaits::Voice::Frame frames[kBlockSize];
+  if (repeat && p.fm_amount == 0 && p.timbre_amount == 0 && p.morph_amount == 0) {
+    voice_->ContinueMain(trigger, frames, pending);
+  } else {
+    plaits::Patch patch = {};
+    patch.note = p.note - kTuningCorrection;
+    patch.harmonics = p.harmonics;
+    patch.timbre = p.timbre;
+    patch.morph = p.morph;
+    patch.frequency_modulation_amount = p.fm_amount;
+    patch.timbre_modulation_amount = p.timbre_amount;
+    patch.morph_modulation_amount = p.morph_amount;
+    patch.engine = p.engine;
+    patch.decay = p.decay;
+    patch.lpg_colour = p.lpg_colour;
+    if (restart_arp_) {
+      voice_->chiptune_engine().restart_arpeggio();
+      restart_arp_ = false;
+    }
+    plaits::Modulations mod = {};
+    mod.trigger_patched = true;
+    mod.trigger = trigger;
+    mod.level = 1;
+    voice_->Render(patch, mod, frames, kBlockSize, &rng_, pending);
+  }
+  if (pending) return;
+#ifdef TWILL_VITA_NEON
+  neon::unpack(frames, out, nullptr, kBlockSize);
+#else
+  for (int i = 0; i < kBlockSize; ++i) out[i] = frames[i].out * (1.0f / 32768.0f);
+#endif
+}
+
 void PlaitsVoice::render_block(const MacroParams& p) {
   plaits::Patch patch = {};
   patch.note = p.note - kTuningCorrection;
-  // A setting read in steps at the middle of the step shown, whatever step was read before.
-  patch.harmonics = stepped_harmonics(p.engine, p.harmonics);
-  patch.timbre = stepped_timbre(p.engine, p.timbre);
+  patch.harmonics = p.harmonics;
+  patch.timbre = p.timbre;
   patch.morph = p.morph;
   patch.frequency_modulation_amount = p.fm_amount;
   patch.timbre_modulation_amount = p.timbre_amount;
@@ -126,6 +187,13 @@ void PlaitsVoice::render_block(const MacroParams& p) {
     }
     to = chip_env_;
   }
+#ifdef TWILL_VITA_NEON
+  if (from == 1 && to == 1) {
+    neon::unpack(frames, block_out_, block_aux_, kBlockSize);
+    block_pos_ = 0;
+    return;
+  }
+#endif
   for (int i = 0; i < kBlockSize; ++i) {
     const float g = from + (to - from) * float(i + 1) / kBlockSize;
     block_out_[i] = frames[i].out * (g / 32768.0f);
@@ -135,6 +203,15 @@ void PlaitsVoice::render_block(const MacroParams& p) {
 }
 
 void PlaitsVoice::render(const MacroParams& p, float* out, float* aux, int frames) {
+  if (frames == kBlockSize && block_pos_ == kBlockSize && out && aux) {
+    render_block(p);
+    for (int i = 0; i < kBlockSize; ++i) {
+      out[i] = block_out_[i];
+      aux[i] = block_aux_[i];
+    }
+    block_pos_ = kBlockSize;
+    return;
+  }
   for (int i = 0; i < frames; ++i) {
     if (block_pos_ == kBlockSize) render_block(p);
     if (out) out[i] = block_out_[block_pos_];

@@ -2,6 +2,7 @@
 // so voices never resample twice, and kept as 16-bit at the file's own channel count (mono stays
 // mono): a quarter of the memory of stereo float for a mono sample, half for stereo.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -37,10 +38,23 @@ struct SampleData {
   void set_from_float(const std::vector<float>& interleaved, int channels);
 };
 
+struct SampleDecodeLimits {
+  size_t retained_bytes = 0;
+  size_t working_bytes = 0;
+  size_t encoded_capacity = 0;
+
+  static SampleDecodeLimits from_free_memory(size_t available, size_t capacity) {
+    return {0, available ? available + capacity : 0, capacity};
+  }
+};
+
+enum class SampleDecodeFailure { Format, Capacity };
+
 // Decodes WAV, AIFF or FLAC (8/16/24/32-bit, float, mono or stereo). Returns null and sets `error` on
 // failure.
 std::shared_ptr<const SampleData> decode_sample(const uint8_t* bytes, size_t size, const std::string& name,
-                                                std::string& error);
+                                                std::string& error, SampleDecodeLimits limits = {},
+                                                SampleDecodeFailure* failure = nullptr);
 
 // Finds the sample's onsets (drum hits, plucked notes): where the level, and above all the treble,
 // jumps well above the music round it; at least 30 ms apart, each just before its attack at a zero

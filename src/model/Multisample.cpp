@@ -3,6 +3,7 @@
 #include <cctype>
 
 #include "model/Multisample.h"
+#include "platform/FilePath.h"
 
 namespace twill {
 
@@ -32,7 +33,7 @@ bool read_multisample(const std::string& path, const std::string& text, Multisam
   if (e == ".sfz") {
     // Includes are relative to the file's folder.
     IncludeReader in;
-    if (includes) in = [&](const std::string& p, std::string& t) { return includes(!p.empty() && p[0] == '/' ? p : folder + p, t); };
+    if (includes) in = [&](const std::string& p, std::string& t) { return includes(path_root_length(p) ? p : folder + p, t); };
     ok = read_sfz(text, folder, out, error, in);
   } else if (e == ".dspreset") {
     ok = read_dspreset(text, folder, out, error);

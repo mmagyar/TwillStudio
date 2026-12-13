@@ -9,30 +9,12 @@ namespace twill {
 
 void SnapSampler::set(ParamId id, float v) {
   SamplerSettings s;
-  s.mode = mode, s.root = root, s.fine = fine, s.transpose = transpose, s.loop_xfade = loop_xfade, s.start = start, s.end = end, s.loop = loop;
+  s.mode = mode, s.root = root, s.fine = fine, s.start = start, s.end = end, s.loop = loop;
   s.loop_start = loop_start, s.loop_end = loop_end, s.reverse = reverse, s.slices = slices;
   s.slice_transients = slice_transients;
   s.set(id, v);
-  mode = s.mode, root = s.root, fine = s.fine, transpose = s.transpose, loop_xfade = s.loop_xfade, start = s.start, end = s.end, loop = s.loop;
+  mode = s.mode, root = s.root, fine = s.fine, start = s.start, end = s.end, loop = s.loop;
   loop_start = s.loop_start, loop_end = s.loop_end, reverse = s.reverse, slices = s.slices;
-}
-
-std::vector<int> slice_points_for(const SampleData& s, const SamplerSettings& sm) {
-  const int a = std::max(0, std::min(s.frames - 1, int(sm.start * s.frames)));
-  const int b = std::max(a + 1, std::min(s.frames, int(sm.end * s.frames)));
-  if (sm.slice_cuts.empty() && sm.slice_transients) return transient_slices(s, sm.start, sm.end, sm.slices);
-  std::vector<int> p = {a};
-  if (!sm.slice_cuts.empty()) {
-    for (float c : sm.slice_cuts) {
-      const int f = int(c * s.frames);
-      if (f > p.back() && f < b) p.push_back(f);
-    }
-  } else {
-    const float w = (sm.end - sm.start) / std::max(1, sm.slices);
-    for (int i = 1; i < sm.slices; ++i) p.push_back(std::max(p.back() + 1, std::min(b - 1, int((sm.start + w * i) * s.frames))));
-  }
-  p.push_back(b);
-  return p;
 }
 
 std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint64_t revision,
@@ -87,8 +69,6 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
     st.sampler.mode = sm.mode;
     st.sampler.root = sm.root;
     st.sampler.fine = sm.fine;
-    st.sampler.transpose = sm.transpose;
-    st.sampler.loop_xfade = sm.loop_xfade;
     st.sampler.start = sm.start;
     st.sampler.end = sm.end;
     st.sampler.loop = sm.loop;
@@ -100,11 +80,11 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
     for (int k = 0; k < kKitSlots; ++k)
       st.sampler.kit[k] = SnapSampler::Slot{sm.kit[k].tune,        sm.kit[k].level,      sm.kit[k].pan,
                                            sm.kit[k].choke,       sm.kit[k].decay,      sm.kit[k].send_chorus,
-                                           sm.kit[k].send_delay,  sm.kit[k].send_reverb, sm.kit[k].attack};
+                                           sm.kit[k].send_delay,  sm.kit[k].send_reverb};
     if (samples && t.instrument == InstrumentType::Sampler) {
       if (!sm.sample.empty()) st.sample = samples(sm.sample);
-      if (st.sample && sm.mode == SamplerMode::Slice && (sm.slice_transients || !sm.slice_cuts.empty()))
-        st.slice_points = slice_points_for(*st.sample, sm);
+      if (st.sample && sm.mode == SamplerMode::Slice && sm.slice_transients)
+        st.slice_points = transient_slices(*st.sample, sm.start, sm.end, sm.slices);
       for (int k = 0; k < kKitSlots; ++k)
         if (!sm.kit[k].sample.empty()) st.kit[k] = samples(sm.kit[k].sample);
       const Multisample* ms = sm.mode == SamplerMode::Multi && !sm.preset.empty() && multisamples

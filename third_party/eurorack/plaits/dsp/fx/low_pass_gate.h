@@ -38,6 +38,7 @@
 namespace plaits {
   
 class LowPassGate {
+  friend struct WaveGroup;
  public:
   LowPassGate() { }
   ~LowPassGate() { }
@@ -62,6 +63,31 @@ class LowPassGate {
     }
   }
   
+  void ProcessMain(LowPassGate& other, float gain, float aux_gain, float frequency, float bleed,
+                   const float* in, const float* aux, short* out, size_t size) {
+    stmlib::ParameterInterpolator a(&previous_gain_, gain, size);
+    stmlib::ParameterInterpolator b(&other.previous_gain_, aux_gain, size);
+    filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
+    other.filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
+#ifdef TWILL_VITA_NEON
+    stmlib::SvfPair filters(filter_, other.filter_);
+    for (size_t i = 0; i < size; ++i) {
+      auto input = vmul_f32(float32x2_t{in[i], aux[i]}, float32x2_t{a.Next(), b.Next()});
+      auto lp = filters.Process<stmlib::FILTER_MODE_LOW_PASS>(input);
+      auto sample = vmla_n_f32(lp, vsub_f32(input, lp), bleed);
+      out[2 * i] = stmlib::Clip16(1 + static_cast<int32_t>(sample[0]));
+    }
+#else
+    for (size_t i = 0; i < size; ++i) {
+      const float s = in[i] * a.Next();
+      const float t = aux[i] * b.Next();
+      const float lp = filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(s);
+      other.filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(t);
+      out[2 * i] = stmlib::Clip16(1 + static_cast<int32_t>(lp + (s - lp) * bleed));
+    }
+#endif
+  }
+
   void Process(
       float gain,
       float frequency,

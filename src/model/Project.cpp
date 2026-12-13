@@ -12,7 +12,6 @@ const std::vector<ParamInfo> kMacroParams = {
     {kParamEngine, "Engine", 0, 23, 8, true},
     {kParamHarmonics, "Harmonics", 0, 1, 0.5f, false},
     {kParamTimbre, "Timbre", 0, 1, 0.5f, false},
-    {kParamGlideTime, "Glide time", 0, 1, 0.5f, false},
     {kParamMorph, "Morph", 0, 1, 0.5f, false},
     {kParamDecay, "Decay", 0, 1, 0.5f, false},
     {kParamLpgColour, "LPG colour", 0, 1, 0.5f, false},
@@ -30,11 +29,9 @@ const std::vector<ParamInfo> kSamplerParams = {
     {kParamLoopMode, "Loop", 0, 2, 0, true},
     {kParamLoopStart, "Loop start", 0, 1, 0, false},
     {kParamLoopEnd, "Loop end", 0, 1, 1, false},
-    {kParamLoopCrossfade, "Crossfade", 0, 500, 0, false},
     {kParamReverse, "Reverse", 0, 1, 0, true},
-    {kParamSliceMode, "Slicing mode", 0, 2, 0, true},
+    {kParamSliceMode, "Slice", 0, 1, 0, true},
     {kParamSlices, "Slices", 2, 64, 16, true},
-    {kParamTranspose, "Transpose", -24, 24, 0, true},
 };
 const std::vector<ParamInfo> kToneParams = {
     {kParamFilterType, "Filter", 0, 4, 0, true},
@@ -42,7 +39,7 @@ const std::vector<ParamInfo> kToneParams = {
     {kParamResonance, "Resonance", 0, 1, 0, false},
     {kParamHpCutoff, "HP cutoff", 0, 1, 0, false},
     {kParamDrive, "Drive", 0, 1, 0, false},
-    {kParamAmpMode, "Envelope type", 0, 1, 0, true},
+    {kParamAmpMode, "Amp", 0, 1, 0, true},
     {kParamAttack, "Attack", 0, 1, 0, false},
     {kParamDecayTime, "Decay", 0, 1, 0.5f, false},
     {kParamSustain, "Sustain", 0, 1, 1, false},
@@ -226,7 +223,6 @@ float kit_decay_seconds(float v) {
   return 0.02f * std::pow(200.0f, std::max(0.0f, v) / 0.98f);
 }
 
-float glide_seconds(float v) { return 0.18f * std::pow(300.0f, std::min(1.0f, std::max(0.0f, v)) - 0.5f); }
 float env_seconds(float v) { return 0.001f * std::pow(10000.0f, std::min(1.0f, std::max(0.0f, v))); }
 float env_value(float seconds) {
   return seconds <= 0.001f ? 0.0f : std::min(1.0f, std::log10(seconds / 0.001f) / 4.0f);
@@ -250,7 +246,7 @@ std::string format_param(ParamId id, float v) {
       time(comp_release_seconds(v));
       return b;
     case kParamSamplerMode: return v < 0.5f ? "Single" : v < 1.5f ? "Slices" : v < 2.5f ? "Kit" : "Multi";
-    case kParamSliceMode: return v < 0.5f ? "Equal" : v < 1.5f ? "At transients" : "By hand";
+    case kParamSliceMode: return v > 0.5f ? "At transients" : "Equal";
     case kParamLoopMode: return v < 0.5f ? "Off" : v < 1.5f ? "Forward" : "Ping-pong";
     case kParamReverse: case kParamLimiter: return v > 0.5f ? "On" : "Off";
     case kParamReverbLofi: return v > 0.5f ? "Lo-fi" : "Clean";
@@ -264,11 +260,6 @@ std::string format_param(ParamId id, float v) {
     case kParamSlices: case kParamEngine: case kParamMidiCcA: case kParamMidiCcB:
       return std::to_string(int(v + 0.5f));
     case kParamFineTune: std::snprintf(b, sizeof b, "%+.0f cents", v * 100); return b;
-    case kParamTranspose: std::snprintf(b, sizeof b, "%+d st", int(std::lround(v))); return b;
-    case kParamLoopCrossfade:
-      if (v < 0.5f) return "Off";
-      std::snprintf(b, sizeof b, "%.0f ms", v);
-      return b;
     case kParamCutoff: case kParamHpCutoff: {
       float hz = cutoff_hz(v);
       if (hz < 1000) std::snprintf(b, sizeof b, "%.0f Hz", hz);
@@ -276,7 +267,6 @@ std::string format_param(ParamId id, float v) {
       return b;
     }
     case kParamAttack: case kParamDecayTime: case kParamRelease: time(env_seconds(v)); return b;
-    case kParamGlideTime: time(glide_seconds(v)); return b;
     case kParamPan: std::snprintf(b, sizeof b, "%+.0f", v * 100); return b;
     case kParamEqLow: case kParamEqMid: case kParamEqHigh:
       std::snprintf(b, sizeof b, "%+.1f dB", v * 12); return b;
@@ -288,9 +278,9 @@ std::string format_param(ParamId id, float v) {
 }
 
 bool SamplerSettings::operator==(const SamplerSettings& o) const {
-  if (mode != o.mode || sample != o.sample || root != o.root || fine != o.fine || transpose != o.transpose || loop_xfade != o.loop_xfade || start != o.start ||
+  if (mode != o.mode || sample != o.sample || root != o.root || fine != o.fine || start != o.start ||
       end != o.end || loop != o.loop || loop_start != o.loop_start || loop_end != o.loop_end ||
-      reverse != o.reverse || slices != o.slices || slice_transients != o.slice_transients || slice_cuts != o.slice_cuts || preset != o.preset)
+      reverse != o.reverse || slices != o.slices || slice_transients != o.slice_transients || preset != o.preset)
     return false;
   for (int i = 0; i < kKitSlots; ++i)
     if (!(kit[i] == o.kit[i])) return false;
@@ -302,16 +292,14 @@ float SamplerSettings::get(ParamId id) const {
     case kParamSamplerMode: return float(mode);
     case kParamRootNote: return float(root);
     case kParamFineTune: return fine;
-    case kParamTranspose: return float(transpose);
     case kParamSampleStart: return start;
     case kParamSampleEnd: return end;
     case kParamLoopMode: return float(loop);
     case kParamLoopStart: return loop_start;
     case kParamLoopEnd: return loop_end;
-    case kParamLoopCrossfade: return loop_xfade;
     case kParamReverse: return reverse ? 1.0f : 0.0f;
     case kParamSlices: return float(slices);
-    case kParamSliceMode: return !slice_cuts.empty() ? 2.0f : slice_transients ? 1.0f : 0.0f;
+    case kParamSliceMode: return slice_transients ? 1.0f : 0.0f;
     default: return 0;
   }
 }
@@ -322,25 +310,16 @@ void SamplerSettings::set(ParamId id, float v) {
     case kParamSamplerMode: mode = SamplerMode(int(v + 0.5f)); break;
     case kParamRootNote: root = int(v + 0.5f); break;
     case kParamFineTune: fine = v; break;
-    case kParamTranspose: transpose = int(std::lround(v)); break;
     case kParamSampleStart: start = std::min(v, end); break;
     case kParamSampleEnd: end = std::max(v, start); break;
     case kParamLoopMode: loop = LoopMode(int(v + 0.5f)); break;
     case kParamLoopStart: loop_start = std::min(v, loop_end); break;
     case kParamLoopEnd: loop_end = std::max(v, loop_start); break;
-    case kParamLoopCrossfade: loop_xfade = v; break;
     case kParamReverse: reverse = v > 0.5f; break;
     case kParamSlices: slices = int(v + 0.5f); break;
-    case kParamSliceMode:  // By hand needs the cuts, which the Sound page places from the sample
-      if (v < 1.5f) slice_transients = v > 0.5f, slice_cuts.clear();
-      break;
+    case kParamSliceMode: slice_transients = v > 0.5f; break;
     default: break;
   }
-  // Slices placed by hand stay inside the sample's region: a Start or End moved past one drops it.
-  if ((id == kParamSampleStart || id == kParamSampleEnd) && !slice_cuts.empty())
-    slice_cuts.erase(std::remove_if(slice_cuts.begin(), slice_cuts.end(),
-                                    [this](float c) { return c <= start || c >= end; }),
-                     slice_cuts.end());
 }
 
 bool ToneSettings::operator==(const ToneSettings& o) const {
@@ -508,22 +487,6 @@ struct Steps {
   float scale = 1;
   int index(float v) const { return std::max(0, std::min(count - 1, int(v * scale * count))); }
 };
-}  // namespace
-
-float stepped_harmonics(int engine, float v) {
-  if (engine != 7 && engine != 14) return v;
-  const Steps s{kChordNames, kNumChords, 1.02f};
-  return (s.index(v) + 0.5f) / s.count / s.scale;
-}
-
-float stepped_timbre(int engine, float v) {
-  if (engine != 7) return v;
-  const Steps s{kArpPatternNames, kNumArpPatterns, 1};
-  return (s.index(v) + 0.5f) / s.count / s.scale;
-}
-
-namespace {
-
 Steps steps_of(const Track& t, ParamId id) {
   if (t.instrument != InstrumentType::Macro) return {};
   if (id == kParamHarmonics && (t.macro.engine == 7 || t.macro.engine == 14)) return {kChordNames, kNumChords, 1.02f};
@@ -546,7 +509,7 @@ float step_track_param(const Track& t, ParamId id, float v, int step, bool coars
     const int i = std::max(0, std::min(s.count - 1, s.index(v) + step * (coarse ? 3 : 1)));
     v = (i + 0.5f) / s.count / s.scale;  // the middle of its step
   } else if (info->integer) {
-    v += float(step * (coarse ? (id == kParamRootNote || id == kParamTranspose ? 12 : 4) : 1));
+    v += float(step * (coarse ? (id == kParamRootNote ? 12 : 4) : 1));
   } else {
     v += step * (info->max - info->min) * (coarse ? fine * 10 : fine);
   }
@@ -584,13 +547,6 @@ std::vector<ParamId> automatable_params(InstrumentType t) {
   return v;
 }
 
-std::vector<ParamId> automatable_params(const Track& t) {
-  std::vector<ParamId> v = automatable_params(t.instrument);
-  if (t.instrument == InstrumentType::Sampler && t.sampler.mode == SamplerMode::Slice)
-    std::replace(v.begin(), v.end(), kParamFineTune, kParamTranspose);
-  return v;
-}
-
 Note* Clip::find(uint32_t note_id) {
   for (Note& n : notes)
     if (n.id == note_id) return &n;
@@ -609,7 +565,7 @@ bool MacroSettings::operator==(const MacroSettings& o) const {
   return engine == o.engine && harmonics == o.harmonics && timbre == o.timbre && morph == o.morph &&
          decay == o.decay && lpg_colour == o.lpg_colour && fm_amount == o.fm_amount &&
          timbre_amount == o.timbre_amount && morph_amount == o.morph_amount && output == o.output &&
-         arp_rate == o.arp_rate && glide == o.glide;
+         arp_rate == o.arp_rate;
 }
 
 float MacroSettings::get(ParamId id) const {
@@ -623,7 +579,6 @@ float MacroSettings::get(ParamId id) const {
     case kParamFmAmount: return fm_amount;
     case kParamTimbreAmount: return timbre_amount;
     case kParamMorphAmount: return morph_amount;
-    case kParamGlideTime: return glide;
     default: return 0;
   }
 }
@@ -640,7 +595,6 @@ void MacroSettings::set(ParamId id, float v) {
     case kParamFmAmount: fm_amount = v; break;
     case kParamTimbreAmount: timbre_amount = v; break;
     case kParamMorphAmount: morph_amount = v; break;
-    case kParamGlideTime: glide = v; break;
     default: break;
   }
 }
@@ -733,13 +687,6 @@ bool Project::operator==(const Project& o) const {
          loop_end == o.loop_end && key == o.key && scale == o.scale && mix == o.mix && midi_clock == o.midi_clock && swing == o.swing && swing_grid == o.swing_grid &&
          tracks == o.tracks &&
          clips == o.clips && next_clip_id == o.next_clip_id;
-}
-
-int Project::placements_of(uint32_t clip_id) const {
-  int n = 0;
-  for (const Track& t : tracks)
-    for (const Placement& p : t.arrangement) n += p.clip_id == clip_id;
-  return n;
 }
 
 Clip* Project::find_clip(uint32_t id) {

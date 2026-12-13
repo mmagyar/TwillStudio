@@ -259,15 +259,6 @@ fixed-size arrays with the UI. Instead:
   choke group cuts it, when it is stolen (at one voice per drum, by its own next hit) or at Stop. The
   ADSR still shapes every hit through its attack, decay and sustain. Single and slice modes still end
   at the note's end.
-- *As built (2026-12-09, after 0.9.7):* **a kit has no envelope of its own.** Each drum has a **Slot
-  attack** (a fade-in, 0 to 10 s as Attack) beside its Slot decay, and the track's Attack, Decay,
-  Sustain and Release rows are gone from a kit's Sound page (they did little: Release only at Stop,
-  Decay only with Sustain down, and all for every drum at once). The engine plays a kit drum with
-  its slot's attack and the envelope otherwise open. Older songs and kits (track chunk before
-  version 15) have their kit-wide attack copied to every drum, and a decay to silence (Sustain under
-  10%) turned into each drum's Slot decay (1.5x the envelope time, to -60 dB) unless that drum's
-  was shorter; a sustain part way and the release are dropped. The modulators, lanes and note
-  locks never offered the envelope, so nothing else reaches it.
 - *As built:* on a one-voice macro track every note retriggers, including a note that starts
   exactly where the last one ended. A note with **glide** slurs into the next pitch with no
   retrigger. **Polyphony: Legato** (one step below 1; stored as 0) slurs every overlapping or touching
@@ -388,92 +379,6 @@ plus 4 **modulator** slots.
   apart; each cut sits just before the attack at a zero crossing. Each onset keeps a strength (how
   far it stands above its surroundings, favouring loud hits) for the cap.
   Slice n plays on root + n as before, and the waveform shows the cuts.
-- *As built (2026-12-12, after 0.9.7):* **slices by hand, in the slice editor.** The Slice row's
-  third choice, **By hand**, keeps the slices as a list of cuts in the track (track chunk version
-  16). The Slicer's Sound page has an **Edit slices** row (A) in every Slice mode, which opens a
-  full-screen editor (`SliceEditor.cpp`): a heading (the sample; "Slice 3 of 8, starts at 0.586 s,
-  293 ms long"), an overview strip of the whole sample with the zoomed part boxed, and the zoomed
-  waveform across the screen with a numbered tab on each slice's start, the chosen slice shaded and
-  its marker in the track's colour, a playhead while it plays, and a ruler in seconds.
-  - Left/Right: the slice (the view follows). Up/Down, or L/R + Left/Right as in the roll: zoom,
-    around the slice's start, from the whole sample down to 4 pixels a frame (each frame a dot).
-  - A held + Left/Right: its start, a pixel a step (finer zoomed in), as one undo step; it plays
-    when A goes up. With R held too, ten pixels a step. Slice 1's start is Start. A slice is 2 ms at least.
-  - A (tap): split it at its strongest hit (an onset at least 20 ms from its ends), else its middle;
-    the second half is chosen. 64 slices at most.
-  - Y plays it; X opens its panel (Join to the one before, Slice, Slices); B goes back. The hint bar
-    leaves out Sel+X here (X is the slice's panel) and puts Y listen and X slice settings first.
-  - Every cut snaps to the nearest zero crossing within a millisecond (past its old place, in the
-    direction it moved, so a step never snaps back). No setting.
-  - Pointer: a click picks a slice (and plays it), a drag on a marker moves it, a drag elsewhere
-    pans, the wheel or a pinch zooms, a double click splits there, a right-click on a marker removes
-    it, a click on the overview moves the view there.
-  - The Slicer's Sound page puts the slicing first: Sample, Slicing mode (Equal / At transients /
-    By hand), Slices, Edit slices, then **First slice on** (the Root note, renamed here: the note
-    that plays slice 1; the slices keep their pitch), **Transpose** (semitones, -24 to +24, R: an
-    octave; track chunk version 17; pitch and speed together), Start, End, Loop, Reverse. Fine tune
-    isn't shown in a Slicer; a value it already has still applies. The same swap holds for a
-    Slicer's note locks and automation lanes (Lock: Transpose, not Lock: Fine tune). A note in
-    a sample's file name doesn't move it, as it does a Single sample's root.
-  - Any change makes the slicing By hand, starting from the slices as they were. Equal or At
-    transients drops the cuts (undo brings them back), and so does joining the last two; a Start or
-    End moved past a cut on the Sound page drops that cut. Asked for on Reddit; the first version
-    (four rows on the Sound page) gave way to the editor, as half a screen was too small to see a
-    cut.
-- *As built (2026-12-13, after 0.9.7):* **the sample editor.** A Sampler's Sound page has an **Edit
-  sample** row (A) that opens a full-screen editor (`SampleEditor.cpp`), on the same view as the
-  slice editor (`WaveEditor.cpp`: heading, overview strip, zoomed waveform, ruler; zoom from the
-  whole sample to 4 pixels a frame). It edits **Start**, **End** and, with Loop on, **Loop start**
-  and **Loop end**.
-  - Left/Right: the point (Start, Loop start, Loop end, End). A held + Left/Right: move it, a pixel a
-    step (R too: ten), one undo step, snapped to a zero crossing within 1 ms, kept in order (the
-    loop inside Start and End); it plays when A goes up. Up/Down (or L/R + Left/Right): zoom. Y: the
-    sample at its own pitch, held, so a loop keeps playing until Y again. X: the panel. B: back.
-  - **Loop tuner:** with a loop point chosen, the bottom of the screen shows the frames into Loop end
-    (left) joined to the frames from Loop start (right), as the loop plays them, scaled to fit; a
-    faint line shows what really follows Loop end. Never more than 10 ms each side.
-  - Panel: **Loop** (Off / Forward / Ping-pong), **Find a loop**, **Crossfade**, then edited copies:
-    **Normalize** (peak -0.3 dB), **Crop to Start and End**, **Fade in from Start** and **Fade out
-    to End** (length chosen with Left/Right, 1 ms to 5 s, sine-squared).
-  - **Crossfade** (Forward loops, 0-500 ms, a new setting, track chunk version 18; also on the Sound
-    page): over the loop's last stretch, the audio the same distance before Loop start fades in,
-    equal power, as a multisample zone's crossfade does. It fits the loop and what's before it.
-  - **Find a loop** (`LoopFinder.cpp`): the pitch period from autocorrelation; loop lengths whole
-    numbers of periods (any length when there's no clear pitch); each loop scored by how the stretch
-    going into Loop end compares with the stretch going into Loop start (what a crossfade blends):
-    shape (1 - correlation) first, level some, longer loops preferred; a quarter of a second at least
-    in a sample of a second or more. Nothing is offered when nothing is close (noise). Up to 8;
-    pressing again takes the next. Loop turns on (Forward) if it was off.
-  - **Edited copies** never change the original: each is a new 16-bit WAV at 48 kHz in
-    `samples/Edited/` ("Pad edit 1.wav", the next number free), put in the track as one undo step;
-    Crop moves Start, End and the loop with the audio. The editor follows the track's sample, so undo
-    shows the original again.
-  - Not for kit slots or multisample zones (yet); the Slicer keeps its own editor.
-- *As built (2026-12-13, after 0.9.7):* **Glide time, unlinking clips, Envelope type.**
-  - **Glide time** (a synth track's Sound page, under Polyphony, when it plays one note at a time):
-    how long a glide takes to get most of the way (95%) to the new note, 10 ms to 3 s, exponential;
-    180 ms at the middle, which is what every glide was before (track chunk version 19). Asked for on
-    Reddit, for long slow glides.
-  - **Unlinking a clip** (a clip placed more than once is linked: editing one changes all; asked
-    for on Reddit, as Copy and Paste was the only way). By the time notes are being edited the link
-    is easily forgotten, so the roll says so: "LINKED x2" at the right end of its ruler, and the
-    first row of its Clip panel, "Linked to 1 other" (A: unlink this one). The arrangement's clip
-    panel (touch) has the same row. In the arrangement **L + Y** unlinks the clip under the cursor,
-    or the selection's linked clips: L + Y as the counterpart of Y's duplicate, rather than a
-    combination whose meaning depends on the cursor. Unlinking gives the placement a copy of the
-    clip (notes, lanes, name); the roll follows to it; one undo step links it back.
-  - The Sound page's **Amp** row is now **Envelope type** (Low-pass gate or ADSR).
-  - **Explanations** on the Sound page: a band along the bottom of the right-hand picture says, in
-    a sentence or two, what the chosen row does, for the track as it is (app/SoundHelp.cpp). A synth's
-    Harmonics, Timbre and Morph, and its Engine row, have text for each engine; a Slicer's rows say
-    what they do in a Slicer. Always shown; no setting. A row without text shows no band.
-  - Sound page rows that open another screen (a browser, the name entry, the recorder, the plugin
-    list or window, an editor) show "..." after their names (Row::opens); so do panel rows that
-    lead to another screen or panel (InspectorField::opens): Name, Load, Render to WAV, Render
-    stems, Sound settings, Open in the roll, Main menu, Controls, About, Quit Twill.
-  - Sample and slice editors: **A + L + Left/Right** moves the point or cut exactly one sample, not
-    snapped to a zero crossing (ten with R too), for sample-level adjustments; without L moves still
-    snap.
 - **Factory kit (2026-11-15):** 22 drum samples recorded for the app from an analog drum machine
   (kicks, snares, claps, hats, toms, cymbals, cowbell, FM percussion), in `assets/factory/` as 16-bit
   48 kHz mono WAVs named by note ("36 Kick.wav"). They're built into the binary

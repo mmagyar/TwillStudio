@@ -1,4 +1,7 @@
 #include "engine/Effects.h"
+#ifdef TWILL_VITA_NEON
+#include "engine/Neon.h"
+#endif
 #include "engine/VoiceDsp.h"
 
 #include <algorithm>
@@ -93,12 +96,28 @@ void Effects::update_eq(const MixSettings& m) {
 void Effects::master_eq(const MixSettings& m, float* io, int n) {
   if (m.eq_low == 0 && m.eq_mid == 0 && m.eq_high == 0) return;  // flat: leave the signal untouched
   update_eq(m);
+#ifdef TWILL_VITA_NEON
+  for (auto& b : eq_) {
+    auto z1 = vld1_f32(b.z1);
+    auto z2 = vld1_f32(b.z2);
+    for (int i = 0; i < n; ++i) {
+      auto x = vld1_f32(io + 2 * i);
+      auto y = vmla_n_f32(z1, x, b.b0);
+      z1 = vadd_f32(vmls_n_f32(vmul_n_f32(x, b.b1), y, b.a1), z2);
+      z2 = vmls_n_f32(vmul_n_f32(x, b.b2), y, b.a2);
+      vst1_f32(io + 2 * i, y);
+    }
+    vst1_f32(b.z1, z1);
+    vst1_f32(b.z2, z2);
+  }
+#else
   for (int i = 0; i < n; ++i)
     for (int ch = 0; ch < 2; ++ch) {
       float x = io[2 * i + ch];
       for (Biquad& b : eq_) x = b.process(x, ch);
       io[2 * i + ch] = x;
     }
+#endif
 }
 
 void Effects::master_compressor(const MixSettings& m, float* io, int n) {
@@ -128,8 +147,12 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
       gr = target > gr ? target + (gr - target) * attack : target;
       g = std::pow(10.0f, (makeup - gr) / 20);
     }
+#ifdef TWILL_VITA_NEON
+    vst1_f32(io + 2 * i, vmul_n_f32(vld1_f32(io + 2 * i), g));
+#else
     io[2 * i] *= g;
     io[2 * i + 1] *= g;
+#endif
   }
   comp_gr_db_ = gr;
   comp_env_ = env;
@@ -137,20 +160,53 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
 
 void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
   constexpr int L = kLimiterDelay;
-  constexpr float kCeiling = 0.966f;  // -0.3 dBFS
   const float release = 1 - std::exp(-1.0f / (0.1f * kRate));     // 100 ms
   const float level_glide = 1 - std::exp(-1.0f / (0.005f * kRate));  // 5 ms
   const float target = m.master * boost;
   if (master_gain_ < 0) master_gain_ = target;
+  if (unity_history_ && master_gain_ == 1 && target == 1 && m.limiter && n <= L) {
+    int i = 0;
+#ifdef TWILL_VITA_NEON
+    auto peak = vdupq_n_f32(0);
+    for (; i + 4 <= 2 * n; i += 4) peak = vmaxq_f32(peak, vabsq_f32(vld1q_f32(io + i)));
+    if (neon::maximum(peak) > kCeiling) i = -1;
+#endif
+    while (i >= 0 && i < 2 * n && std::fabs(io[i]) <= kCeiling) ++i;
+    if (i == 2 * n) {
+      auto exchange = [&](int pos, int count) {
+        float* delay = lim_audio_ + 2 * lim_pos_;
+        float* samples = io + 2 * pos;
+        int j = 0;
+#ifdef TWILL_VITA_NEON
+        for (; j + 4 <= 2 * count; j += 4) {
+          auto next = vld1q_f32(samples + j);
+          vst1q_f32(samples + j, vld1q_f32(delay + j));
+          vst1q_f32(delay + j, next);
+        }
+#endif
+        for (; j < 2 * count; ++j) std::swap(samples[j], delay[j]);
+        lim_pos_ = (lim_pos_ + count) % L;
+      };
+      int first = std::min(n, L - lim_pos_);
+      exchange(0, first);
+      if (first < n) exchange(first, n - first);
+      lim_need_pos_ = (lim_need_pos_ + n) % (L + 1);
+      return;
+    }
+  }
   for (int i = 0; i < n; ++i) {
     master_gain_ += (target - master_gain_) * level_glide;
     const float l = io[2 * i] * master_gain_, r = io[2 * i + 1] * master_gain_;
     // The gain this frame needs, and the least any frame in the look-ahead window needs.
     const float peak = std::max(std::fabs(l), std::fabs(r));
-    lim_need_[lim_need_pos_] = peak > kCeiling ? kCeiling / peak : 1.0f;
+    const float expired = lim_need_[lim_need_pos_];
+    const float added = peak > kCeiling ? kCeiling / peak : 1.0f;
+    if (added < 1) unity_history_ = false;
+    lim_need_[lim_need_pos_] = added;
     lim_need_pos_ = (lim_need_pos_ + 1) % (L + 1);
-    float need = 1;
-    for (float g : lim_need_) need = std::min(need, g);
+    if (added <= lim_window_min_) lim_window_min_ = added;
+    else if (expired == lim_window_min_) lim_window_min_ = *std::min_element(std::begin(lim_need_), std::end(lim_need_));
+    const float need = lim_window_min_;
     // Down at once, back up over the release time; then averaged over the window, so the gain
     // has eased all the way down by the time the loudest frame leaves the delay line.
     lim_release_ = need < lim_release_ ? need : lim_release_ + (need - lim_release_) * release;
@@ -161,8 +217,13 @@ void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
     lim_audio_[2 * lim_pos_] = l;
     lim_audio_[2 * lim_pos_ + 1] = r;
     if (m.limiter) {
+#ifdef TWILL_VITA_NEON
+      const auto pair = vmul_n_f32(float32x2_t{out_l, out_r}, gain);
+      vst1_f32(io + 2 * i, vmax_f32(vdup_n_f32(-1), vmin_f32(vdup_n_f32(1), pair)));
+#else
       io[2 * i] = std::max(-1.0f, std::min(1.0f, out_l * gain));
       io[2 * i + 1] = std::max(-1.0f, std::min(1.0f, out_r * gain));
+#endif
     } else {
       io[2 * i] = fast_tanh(out_l);
       io[2 * i + 1] = fast_tanh(out_r);
@@ -177,11 +238,42 @@ void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
 
 namespace {
 bool silent(const float* x, int n) {
-  for (int i = 0; i < 2 * n; ++i)
+  int i = 0;
+#ifdef TWILL_VITA_NEON
+  for (; i + 4 <= 2 * n; i += 4) {
+    auto zero = vreinterpretq_u64_u32(vceqq_f32(vld1q_f32(x + i), vdupq_n_f32(0)));
+    if ((zero[0] & zero[1]) != UINT64_MAX) return false;
+  }
+#endif
+  for (; i < 2 * n; ++i)
     if (x[i] != 0) return false;
   return true;
 }
 }  // namespace
+
+bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids) {
+  if (m.eq_low != 0 || m.eq_mid != 0 || m.eq_high != 0 || m.comp_threshold > 0 ||
+      chorus_quiet_ <= kChorusFrames || reverb_quiet_ < 48000 || reverb_lofi_ != m.reverb_lofi ||
+      (!delay_pristine_ && !delay_asleep_)) return false;
+  const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
+  const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * kRate);
+  if (target != delay_time_) return false;
+  comp_gr_db_ = 0;
+  const float step = (0.1f + m.chorus_rate * 2.9f) / kRate * float(frames);
+  for (int i = 0; i < grids; ++i) {
+    chorus_phase_ += step;
+    chorus_phase_ -= std::floor(chorus_phase_);
+    if (delay_quiet_ <= kDelayFrames) delay_quiet_ += frames;
+    else if (!delay_asleep_) {
+      delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;
+      delay_asleep_ = true;
+    }
+  }
+  chorus_quiet_ = std::min(chorus_quiet_ + frames * grids, 1 << 30);
+  chorus_pos_ = (chorus_pos_ + frames * grids) % kChorusFrames;
+  delay_pos_ = (delay_pos_ + frames * grids) % kDelayFrames;
+  return true;
+}
 
 void Effects::process(const MixSettings& m, float tempo, const float* chorus_in, const float* delay_in,
                       const float* reverb_in, float* out, int n, float bar_beats) {
@@ -208,6 +300,26 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
         const float s1 = s * rc + c * rs;
         c = c * rc - s * rs;
         s = s1;
+#ifdef TWILL_VITA_NEON
+        const float32x4_t sweep = {s, c, -s, -c};
+        auto one = vdupq_n_f32(1);
+        auto ms = vmlaq_n_f32(vdupq_n_f32(12), vaddq_f32(one, sweep), depth * 0.5f);
+        auto pos = vmlsq_n_f32(vdupq_n_f32(float(chorus_pos_)), ms, kRate / 1000);
+        auto wrap = vcltq_f32(pos, vdupq_n_f32(0));
+        pos = vaddq_f32(pos, vbslq_f32(wrap, vdupq_n_f32(kChorusFrames), vdupq_n_f32(0)));
+        auto indices = vcvtq_s32_f32(pos);
+        auto f = vsubq_f32(pos, vcvtq_f32_s32(indices));
+        float32x4_t a, b;
+        for (int k = 0; k < 4; ++k) {
+          int index = indices[k] == kChorusFrames ? 0 : indices[k];
+          a[k] = chorus_buf_[2 * index + k / 2];
+          if (++index == kChorusFrames) index = 0;
+          b[k] = chorus_buf_[2 * index + k / 2];
+        }
+        auto taps = vmlaq_f32(vmulq_f32(a, vsubq_f32(one, f)), b, f);
+        auto wet = vpadd_f32(vget_low_f32(taps), vget_high_f32(taps));
+        vst1_f32(out + 2 * i, vmla_n_f32(vld1_f32(out + 2 * i), wet, 0.5f));
+#else
         const float sweep[4] = {s, c, -s, -c};  // sin(2 pi (phase + k / 4))
         for (int ch = 0; ch < 2; ++ch) {
           float wet = 0;
@@ -223,6 +335,7 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
           }
           out[2 * i + ch] += wet * 0.5f;
         }
+#endif
         if (++chorus_pos_ == kChorusFrames) chorus_pos_ = 0;
       }
     }
@@ -236,12 +349,16 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
     if (delay_time_ <= 0) delay_time_ = target;
     const float fb = m.delay_feedback * 0.9f;
     const bool in_silent = silent(delay_in, n);
-    if (in_silent && delay_quiet_ > kDelayFrames) {
+    if (!in_silent) delay_pristine_ = false;
+    if (delay_pristine_ && delay_time_ == target && delay_quiet_ <= kDelayFrames) {
+      delay_pos_ = (delay_pos_ + n) % kDelayFrames;
+      delay_quiet_ += n;
+    } else if (in_silent && delay_quiet_ > kDelayFrames) {
       if (!delay_asleep_) {  // what's left in the ring is below -140 dB (not cleared: 4.6 MB is a while
         delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;  // on the audio thread, and it can't be heard)
         delay_asleep_ = true;
       }
-      delay_time_ += (target - delay_time_) * (1 - std::pow(1 - 0.0005f, float(n)));  // the glide, all at once
+      if (target != delay_time_) delay_time_ += (target - delay_time_) * (1 - std::pow(1 - 0.0005f, float(n)));
       delay_pos_ = (delay_pos_ + n) % kDelayFrames;
     } else {
       delay_asleep_ = false;
@@ -260,9 +377,20 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
         const float f = float(rp - double(i0));
         if (i0 >= kDelayFrames) i0 -= kDelayFrames;
         const int i1 = i0 + 1 == kDelayFrames ? 0 : i0 + 1;
+#ifdef TWILL_VITA_NEON
+        auto load = [](const float* p) { return vcombine_f32(vld1_f32(p), vdup_n_f32(p[2])); };
+        auto a = load(delay_buf_.data() + 3 * i0);
+        auto b = load(delay_buf_.data() + 3 * i1);
+        auto tap = vmlaq_n_f32(vmulq_n_f32(a, 1 - f), b, f);
+        auto last = load(delay_lp_);
+        auto lp = vmlaq_n_f32(last, vsubq_f32(tap, last), 0.35f);
+        vst1_f32(delay_lp_, vget_low_f32(lp));
+        delay_lp_[2] = lp[2];
+#else
         float tap[3];  // centre, left, right
         for (int ch = 0; ch < 3; ++ch) tap[ch] = delay_buf_[size_t(3 * i0 + ch)] * (1 - f) + delay_buf_[size_t(3 * i1 + ch)] * f;
         for (int ch = 0; ch < 3; ++ch) delay_lp_[ch] += (tap[ch] - delay_lp_[ch]) * 0.35f;
+#endif
         // The input (mono sum) makes the first echo; that feeds the left, and each side the other.
         const float wc = 0.5f * (delay_in[2 * i] + delay_in[2 * i + 1]);
         const float wl = (delay_lp_[0] + delay_lp_[2]) * fb, wr = delay_lp_[1] * fb;
@@ -297,7 +425,18 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
       if (reverb_lofi_) run(reverbs_->lofi);
       else run(reverbs_->clean);
       float loudest = 0;
-      for (int i = 0; i < n; ++i) {
+      int i = 0;
+#ifdef TWILL_VITA_NEON
+      auto peak = vdupq_n_f32(0);
+      for (; i + 2 <= n; i += 2) {
+        float32x4_t wet;
+        std::memcpy(&wet, frames + i, sizeof wet);
+        peak = vmaxq_f32(peak, vabsq_f32(wet));
+        vst1q_f32(out + 2 * i, vaddq_f32(vld1q_f32(out + 2 * i), wet));
+      }
+      loudest = neon::maximum(peak);
+#endif
+      for (; i < n; ++i) {
         out[2 * i] += frames[i].l;
         out[2 * i + 1] += frames[i].r;
         loudest = std::max(loudest, std::max(std::fabs(frames[i].l), std::fabs(frames[i].r)));

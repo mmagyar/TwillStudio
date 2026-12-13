@@ -39,7 +39,13 @@ using namespace stmlib;
 
 void StringMachineEngine::Init(BufferAllocator* allocator) {
   for (int i = 0; i < kChordNumNotes; ++i) {
+#ifdef TWILL_VITA_NEON
+    StringSynthOscillator voice;
+    voice.Init();
+    voice.Store(oscillators_, i);
+#else
     divide_down_voice_[i].Init();
+#endif
   }
   chords_.Init(allocator);
   morph_lp_ = 0.0f;
@@ -50,6 +56,9 @@ void StringMachineEngine::Init(BufferAllocator* allocator) {
 }
 
 void StringMachineEngine::Reset() {
+#ifdef TWILL_VITA_NEON
+  oscillators_.size = 0;
+#endif
   chords_.Reset();
   ensemble_.Reset();
 }
@@ -99,19 +108,36 @@ void StringMachineEngine::Render(
   harmonics[kChordNumHarmonics * 2] = 0.0f;
 
   // Render string/organ sound.
-  fill(&out[0], &out[size], 0.0f);
-  fill(&aux[0], &aux[size], 0.0f);
   const float f0 = NoteToFrequency(parameters.note) * 0.998f;
-  for (int note = 0; note < kChordNumNotes; ++note) {
-    const float note_f0 = f0 * chords_.ratio(note);
-    float divide_down_gain = 4.0f - note_f0 * 32.0f;
-    CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
-    divide_down_voice_[note].Render(
-        note_f0,
-        harmonics,
-        0.25f * divide_down_gain,
-        note & 1 ? aux : out,
-        size);
+#ifdef TWILL_VITA_NEON
+  static_assert(kChordNumNotes == 4);
+  float tones[4];
+  for (int i = 0; i < 4; ++i) tones[i] = f0 * chords_.ratio(i);
+  if (!StringSynthOscillator::RenderFour(tones, harmonics, out, aux, size, oscillators_))
+#endif
+  {
+    fill(out, out + size, 0.0f);
+    fill(aux, aux + size, 0.0f);
+    for (int note = 0; note < kChordNumNotes; ++note) {
+      const float note_f0 = f0 * chords_.ratio(note);
+      float divide_down_gain = 4.0f - note_f0 * 32.0f;
+      CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
+#ifdef TWILL_VITA_NEON
+      StringSynthOscillator voice;
+      voice.Load(oscillators_, note);
+#else
+      auto& voice = divide_down_voice_[note];
+#endif
+      voice.Render(
+          note_f0,
+          harmonics,
+          0.25f * divide_down_gain,
+          note & 1 ? aux : out,
+          size);
+#ifdef TWILL_VITA_NEON
+      voice.Store(oscillators_, note);
+#endif
+    }
   }
   
   // Pass through VCF.
@@ -120,12 +146,16 @@ void StringMachineEngine::Render(
   svf_[1].set_f_q<FREQUENCY_DIRTY>(cutoff * 1.5f, 1.0f);
 
   // Mixdown.
+#ifdef TWILL_VITA_NEON
+  NaiveSvf::LowPassPair(svf_, out, aux, size, 0.66f, 0.33f);
+#else
   for (size_t i = 0; i < size; ++i) {
     const float l = svf_[0].Process<FILTER_MODE_LOW_PASS>(out[i]);
     const float r = svf_[1].Process<FILTER_MODE_LOW_PASS>(aux[i]);
     out[i] = 0.66f * l + 0.33f * r;
     aux[i] = 0.66f * r + 0.33f * l;
   }
+#endif
 
   // Ensemble FX.
   const float amount = fabsf(parameters.timbre - 0.5f) * 2.0f;

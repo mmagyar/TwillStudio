@@ -43,7 +43,6 @@ struct InspectorField {
   std::function<void()> press = nullptr;               // A; null if A does nothing
   bool heading = false;  // a section title: drawn as one, and the selection passes over it
   bool buttons = false;  // the label is a button combination ("Sel + X"), drawn as keycaps
-  bool opens = false;    // A opens another screen or panel: "..." after the label
 };
 
 struct Hint {
@@ -124,12 +123,6 @@ class App {
   Clip* open_clip();
   const Clip* open_clip() const { return const_cast<App*>(this)->open_clip(); }
   void open(int track, const Placement& pl);  // makes `pl` the track's open clip
-  // Unlinks the placement starting at `start` on the track: it plays a clip of its own, a copy of
-  // the clip it shared with other placements (one undo step). The roll, if it has it open, follows.
-  // `quiet`: no message (the caller sums up several).
-  bool unlink_clip(int track, Tick start, bool quiet = false);
-  // "Linked to 1 other" / "Linked to 2 others" for a clip placed n times (n > 1).
-  static std::string linked_label(int placements);
   void show(View v);
   // Moves through the views in order (arrangement, roll, sound, mixer), wrapping round.
   void step_view(int by);
@@ -180,7 +173,7 @@ class App {
 #endif
   static int sound_index(const Track& t);
   static const char* sound_name(const Track& t);
-  void step_sound(int track, int step);  // one undo step; plays a note to hear it
+  void step_sound(int track, int step, bool preview = true);  // one undo step; plays a note to hear it
   void invalidate(const Rect& r);
   void invalidate_all();
   Rect content_rect() const { return content_; }
@@ -214,6 +207,10 @@ class App {
   void message(const std::string& text, int seconds = 2);  // shown briefly in the hint bar
   const std::string& message_text() const { return message_; }  // the last, for tests
   bool audio_ok() const { return audio_ok_; }
+#ifdef TWILL_VITA_DEV
+  bool dev_idle() const;
+  bool dev_benchmark = false;
+#endif
   static constexpr const char* kNoSoundMessage = "No sound: the audio device didn't open (see log.txt)";
   // Adds the project file actions (save, load, new, render) to a settings panel's fields.
   // The settings menu's song, export and MIDI rows.
@@ -370,6 +367,7 @@ class App {
   int output_latency_ = 0;     // frames from rendering to the speaker
   int block_frames_ = 256;
   int audio_pref_ = -1;  // the Audio buffer the user chose: 0 Low, 1 Safe, -1 not chosen
+  bool audio_change_pending_ = false;
   bool open_audio();  // with the buffer the setting asks for; logs what the device gave
   void load_settings();
   bool auto_names_ = true;
@@ -430,7 +428,11 @@ class App {
   void forget_plugin_screen(const PluginInstance* inst);  // closed first if `inst` is its plugin
 #endif
   std::map<std::string, std::shared_ptr<Multisample>> multisamples_;
-  std::map<std::string, std::string> multisample_errors_;
+  struct PresetError {
+    std::string message;
+    bool retry_on_reclaim = false;
+  };
+  std::map<std::string, PresetError> multisample_errors_;
   std::map<std::string, int> multisample_missing_;
   std::unique_ptr<PresetLoader> loader_;
   std::deque<std::string> load_queue_;

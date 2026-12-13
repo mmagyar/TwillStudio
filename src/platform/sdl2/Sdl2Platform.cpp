@@ -3,12 +3,29 @@
 #include "platform/sdl2/AlsaCapture.h"
 #include "platform/sdl2/PowerSupply.h"
 #include "platform/sdl2/SystemMidi.h"
+#ifdef __vita__
+#include "platform/vita/Storage.h"
+#ifdef TWILL_VITA3K_WARMUP
+#include <utility>
+#include "app/DemoSong.h"
+#include "engine/Engine.h"
+#endif
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
+#include <malloc.h>
+#include <psp2/io/stat.h>
 
+extern "C" unsigned int _get_vita_heap_size();
+#endif
+
+#include <cerrno>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -29,6 +46,27 @@
 namespace twill {
 
 namespace {
+
+#ifdef TWILL_VITA3K_WARMUP
+struct AudioWarmup {
+  SampleData sample;
+  Engine engine{12};
+  float scratch[2048];
+
+  explicit AudioWarmup(int tracks) {
+    sample.frames = 4096;
+    sample.channels = 2;
+    sample.pcm.resize(sample.frames * sample.channels);
+    engine.start_workers(0, nullptr, nullptr, true);
+    engine.submit(build_snapshot(make_demo_song(), tracks, 1, [this](const std::string&) { return &sample; }));
+    engine.play();
+  }
+
+  void run() {
+    for (int i = 0; i < 3; ++i) engine.render(scratch, 1024);
+  }
+};
+#endif
 
 // The web build keeps its files in the browser's IndexedDB, mounted at /twill (web/pre.js). A
 // write lands in memory; this copies it to IndexedDB (web/pre.js runs one copy at a time).
@@ -123,6 +161,7 @@ bool env_flag(const char* name) {
   return v && *v && std::strcmp(v, "0") != 0;
 }
 
+#ifndef __vita__
 // Bytes of memory free for new work, as the kernel reckons it (MemAvailable); 0 if unknown.
 size_t available_memory() {
   FILE* f = std::fopen("/proc/meminfo", "r");
@@ -134,6 +173,7 @@ size_t available_memory() {
   std::fclose(f);
   return kb * 1024;
 }
+#endif
 
 }  // namespace
 
@@ -148,12 +188,14 @@ Sdl2Platform::Sdl2Platform() {
   handheld_ = true;
 #endif
   if (env_flag("TWILL_FULLSCREEN")) handheld_ = true;
+#ifndef __vita__
   // Handhelds share 1 GB or so with the system: samples get a share of what's free at the start.
   // Without a reading, a cautious 256 MB.
   if (handheld_) {
     const size_t free = available_memory();
     sample_budget_ = free ? budget_for(free) : size_t(256) << 20;
   }
+#endif
 }
 
 Sdl2Platform::~Sdl2Platform() {
@@ -166,9 +208,31 @@ Sdl2Platform::~Sdl2Platform() {
   if (renderer_) SDL_DestroyRenderer(renderer_);
   if (window_) SDL_DestroyWindow(window_);
   SDL_Quit();
+#ifdef __vita__
+  if (log_file_) {
+    log("heap at exit: %lu KiB allocated", static_cast<unsigned long>(mallinfo().uordblks) >> 10);
+#ifdef TWILL_VITA_DEV
+    log("Dev session closed");
+#endif
+    std::fclose(log_file_);
+  }
+#endif
 }
 
 bool Sdl2Platform::init() {
+#ifdef __vita__
+#ifdef TWILL_VITA_DEV
+  data_dir_ = "ux0:/data/TwillDev/";
+#else
+  data_dir_ = "ux0:/data/TwillStudio/";
+#endif
+  if (!make_dir(data_dir_.c_str())) return false;
+#ifdef TWILL_VITA_DEV
+  log_file_ = dev::start_log();
+#else
+  log_file_ = std::fopen((data_dir_ + "log.txt").c_str(), "w");
+#endif
+#endif
 #ifndef TWILL_HANDHELD
   // Fingers come as fingers, not as a mouse as well (take_pointer).
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
@@ -186,7 +250,7 @@ bool Sdl2Platform::init() {
   // web build, the folder web/pre.js keeps in the browser's storage.
 #ifdef __EMSCRIPTEN__
   data_dir_ = "/twill/";
-#else
+#elif !defined(__vita__)
   // TWILL_DATA_DIR: another folder (for trying things without touching the usual one).
   const char* own = std::getenv("TWILL_DATA_DIR");
   char* pref = handheld_ || (own && *own) ? nullptr : SDL_GetPrefPath("Twill Studio", "Twill Studio");
@@ -210,15 +274,27 @@ bool Sdl2Platform::init() {
     std::snprintf(built, sizeof built, " (built with %d.%d.%d)", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_PATCHLEVEL);
   log("SDL %d.%d.%d%s, video driver %s, audio driver %s", run.major, run.minor, run.patch, built,
       SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
+#ifdef __vita__
+  log("files: %s; heap available at startup: %lu KiB", data_dir_.c_str(),
+      static_cast<unsigned long>(sample_decode_budget() >> 10));
+#else
   if (sample_budget_) log("samples may take %zu MB (%zu MB free at the start)", sample_budget_ >> 20, available_memory() >> 20);
+#endif
 
   if (handheld_) {
     // Use the panel's own mode: the highest resolution the device offers.
-    SDL_DisplayMode mode;
-    SDL_GetDesktopDisplayMode(0, &mode);
+    SDL_DisplayMode mode{};
+    if (SDL_GetDesktopDisplayMode(0, &mode) != 0) {
+      log("SDL_GetDesktopDisplayMode failed: %s", SDL_GetError());
+      return false;
+    }
     window_ = SDL_CreateWindow("Twill Studio", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                mode.w, mode.h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
+#ifdef __vita__
+    name_ = "PS Vita";
+#else
     name_ = "SDL2 handheld";
+#endif
   } else {
     window_ = SDL_CreateWindow("Twill Studio", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280,
                                800, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN);
@@ -233,6 +309,9 @@ bool Sdl2Platform::init() {
     return false;
   }
   log("window open; starting the renderer");
+#ifdef __vita__
+  SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
+#endif
   renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!renderer_) {
     log("accelerated renderer unavailable (%s); trying software", SDL_GetError());
@@ -619,12 +698,89 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
     const std::string note = compressor_.disable();
     if (!note.empty()) log("%s", note.c_str());
   }
+#ifdef __vita__
+  if (block >= 1024 && have.freq == rate) {
+    render_pcm_.reset(new (std::nothrow) float[size_t(have.samples) * 2 * kRenderSlots]);
+    render_read_ = render_empty_ = render_calls_ = 0;
+    render_stop_.store(false);
+    render_space_ = SDL_CreateSemaphore(kRenderSlots);
+    render_ready_ = SDL_CreateSemaphore(0);
+    audio_info_.queued_frames = int(kRenderSlots) * have.samples;
+    if (render_pcm_ && render_space_ && render_ready_) {
+#ifdef TWILL_VITA3K_WARMUP
+      std::unique_ptr<AudioWarmup> warmup;
+      if (!warmed_ && have.samples == 1024) {
+        try {
+          warmup = std::make_unique<AudioWarmup>(max_tracks());
+        } catch (const std::bad_alloc&) {
+          log("Vita3K audio warmup skipped");
+        }
+      }
+#endif
+      try {
+#ifdef TWILL_VITA3K_WARMUP
+        render_thread_ = std::thread([this, warmup = std::move(warmup)]() mutable {
+          if (warmup) {
+            SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+            warmup->run();
+            warmup.reset();
+          }
+          render_ahead(this);
+        });
+        warmed_ = true;
+#else
+        render_thread_ = std::thread(render_ahead, this);
+#endif
+      } catch (const std::exception& error) {
+        log("Safe render thread unavailable: %s", error.what());
+      }
+    }
+    if (render_thread_.joinable()) {
+      unsigned primed = 0;
+      while (primed < kRenderSlots && SDL_SemWaitTimeout(render_ready_, 250) == 0) ++primed;
+      for (unsigned i = 0; i < primed; ++i) SDL_SemPost(render_ready_);
+      log("Safe audio: %u render slots, %d ms each, %u primed", kRenderSlots, 1000 * have.samples / rate, primed);
+    } else {
+      audio_info_.queued_frames = 0;
+      log("Safe audio using direct callback: %s", SDL_GetError());
+    }
+  }
+#endif
   SDL_PauseAudioDevice(audio_dev_, 0);
   return true;
 }
 
+#ifdef __vita__
+int Sdl2Platform::render_ahead(void* platform) {
+  auto& self = *static_cast<Sdl2Platform*>(platform);
+  const int frames = self.audio_info_.block_frames;
+  SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+  unsigned slot = 0;
+  while (SDL_SemWait(self.render_space_) == 0 && !self.render_stop_.load()) {
+    float* samples = self.render_pcm_.get() + slot * frames * 2;
+    self.audio_cb_(self.audio_user_, samples, frames);
+    SDL_SemPost(self.render_ready_);
+    slot = (slot + 1) % kRenderSlots;
+  }
+  return 0;
+}
+#endif
+
 void Sdl2Platform::audio_close() {
   if (audio_dev_) SDL_CloseAudioDevice(audio_dev_);
+#ifdef __vita__
+  if (render_thread_.joinable()) {
+    render_stop_.store(true);
+    SDL_SemPost(render_space_);
+    render_thread_.join();
+    log("Safe audio: %u empty output blocks of %u", render_empty_, render_calls_);
+  }
+  if (render_space_) SDL_DestroySemaphore(render_space_);
+  if (render_ready_) SDL_DestroySemaphore(render_ready_);
+  render_space_ = render_ready_ = nullptr;
+  render_pcm_.reset();
+  audio_info_ = {};
+#endif
   audio_dev_ = 0;
   audio_real_time_.store(false, std::memory_order_relaxed);  // no audio thread: the helpers needn't be
   compressor_.restore();
@@ -634,7 +790,7 @@ void Sdl2Platform::audio_close() {
 // systems that can record (all of Twill's launchers set it, for USB inputs; the Brick Pro's own mic can't be opened under
 // its KNULLI beta: design §6, "Recording samples").
 bool Sdl2Platform::capture_allowed() const {
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
   return false;
 #else
   if (!handheld_) return true;
@@ -1019,7 +1175,9 @@ bool set_real_time(bool on, int priority) {
 // each grid block's voices between them). TWILL_THREADS sets how many (0: none). Not on desktops,
 // which have time to spare, nor in the browser (no threads).
 int Sdl2Platform::audio_helper_threads() const {
-#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#ifdef __vita__
+  return 2;
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
   if (const char* v = std::getenv("TWILL_THREADS")) return std::max(0, std::min(7, std::atoi(v)));
   if (!handheld_) return 0;
   const long cores = sysconf(_SC_NPROCESSORS_ONLN);
@@ -1052,6 +1210,24 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
   const uint64_t start = self->micros();
 #endif
   int frames = len / int(2 * sizeof(float));
+#ifdef __vita__
+  if (self->render_thread_.joinable()) {
+    ++self->render_calls_;
+    if (frames != self->audio_info_.block_frames || SDL_SemTryWait(self->render_ready_) != 0) {
+      std::memset(stream, 0, len);
+      ++self->render_empty_;
+#ifdef TWILL_VITA_DEV
+      ++dev::empty;
+#endif
+      return;
+    }
+    const float* samples = self->render_pcm_.get() + self->render_read_ * frames * 2;
+    std::memcpy(stream, samples, len);
+    self->render_read_ = (self->render_read_ + 1) % kRenderSlots;
+    SDL_SemPost(self->render_space_);
+    return;
+  }
+#endif
   self->audio_cb_(self->audio_user_, reinterpret_cast<float*>(stream), frames);
   self->mix_monitor(reinterpret_cast<float*>(stream), frames);
 #ifdef __linux__
@@ -1077,19 +1253,55 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #endif
 }
 
-bool Sdl2Platform::read_file(const char* name, std::vector<uint8_t>& out) {
+#ifdef __vita__
+size_t Sdl2Platform::sample_decode_budget() const {
+  const size_t heap = _get_vita_heap_size();
+  const size_t used = mallinfo().uordblks;
+  return used < heap ? heap - used : 1;
+}
+#endif
+
+Platform::FileRead Sdl2Platform::read_file_result(const char* name, std::vector<uint8_t>& out) {
+#ifdef __vita__
+  try {
+    std::string opened_path;
+    const std::unique_ptr<FILE, decltype(&std::fclose)> f(vita::open_saved_file(resolve(name), &opened_path), std::fclose);
+    if (!f) return errno == ENOMEM ? FileRead::TooLarge : FileRead::Unavailable;
+    SceIoStat info{};
+    if (sceIoGetstat(opened_path.c_str(), &info) < 0 || info.st_size < 0) return FileRead::Unavailable;
+    const uint64_t length = static_cast<uint64_t>(info.st_size);
+    if (length != out.capacity()) {
+      std::vector<uint8_t>().swap(out);
+      if (length > sample_decode_budget()) {
+        log("not enough heap to read: %s", name);
+        return FileRead::TooLarge;
+      }
+      std::vector<uint8_t>(static_cast<size_t>(length)).swap(out);
+    } else {
+      out.resize(static_cast<size_t>(length));
+    }
+    const size_t size = out.size();
+    return size == 0 || std::fread(out.data(), 1, size, f.get()) == size ? FileRead::Ok : FileRead::Unavailable;
+  } catch (const std::bad_alloc&) {
+    return FileRead::TooLarge;
+  }
+#else
   FILE* f = std::fopen(resolve(name).c_str(), "rb");
-  if (!f) return false;
+  if (!f) return FileRead::Unavailable;
   out.clear();
   uint8_t buf[65536];
   size_t n;
   while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
-  bool ok = !std::ferror(f);
+  const bool ok = !std::ferror(f);
   std::fclose(f);
-  return ok;
+  return ok ? FileRead::Ok : FileRead::Unavailable;
+#endif
 }
 
 bool Sdl2Platform::write_file(const char* name, const std::vector<uint8_t>& data) {
+#ifdef __vita__
+  return vita::write_saved_file(resolve(name), data);
+#else
   // Write a temporary file, then rename it over the old one, so a crash or power loss mid-write
   // never leaves a half-written file.
   const std::string path = resolve(name), tmp = path + ".tmp";
@@ -1118,18 +1330,31 @@ bool Sdl2Platform::write_file(const char* name, const std::vector<uint8_t>& data
 #endif
   if (ok) persist();
   return ok;
+#endif
+}
+
+bool Sdl2Platform::remove_file(const char* path) {
+#ifdef __vita__
+  return vita::remove_saved_file(resolve(path));
+#else
+  return std::remove(resolve(path).c_str()) == 0;
+#endif
 }
 
 bool Sdl2Platform::list_dir(const char* path, std::vector<DirEntry>& out) {
   out.clear();
-  DIR* d = opendir(resolve(path).c_str());
+  std::string base = resolve(path);
+  DIR* d = opendir(base.c_str());
   if (!d) return false;
-  const std::string base = resolve(path);
+  if (base.empty() || base.back() != '/') base += '/';
   while (dirent* e = readdir(d)) {
     std::string name = e->d_name;
-    if (name == "." || name == ".." || name[0] == '.') continue;  // also skips macOS "._" files
+#ifdef __vita__
+    if (name[0] == '.') name = vita::recovered_name(base, name);
+#endif
+    if (name.empty() || name[0] == '.') continue;
     struct stat st;
-    bool is_dir = stat((base + "/" + name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    bool is_dir = stat((base + name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
     out.push_back(DirEntry{name, is_dir});
   }
   closedir(d);
@@ -1142,11 +1367,14 @@ bool Sdl2Platform::list_dir(const char* path, std::vector<DirEntry>& out) {
 
 bool Sdl2Platform::make_dir(const char* path) {
   const std::string full = resolve(path);
-  for (size_t i = 1; i <= full.size(); ++i)
+  const size_t first = std::max<size_t>(1, path_root_length(full) + 1);
+  for (size_t i = first; i <= full.size(); ++i)
     if (i == full.size() || full[i] == '/') {
       const std::string part = full.substr(0, i);
       struct stat st;
-      if (stat(part.c_str(), &st) != 0 && mkdir(part.c_str(), 0755) != 0) return false;
+      if (stat(part.c_str(), &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) return false;
+      } else if (mkdir(part.c_str(), 0755) != 0) return false;
     }
   persist();
   return true;
@@ -1159,6 +1387,16 @@ uint64_t Sdl2Platform::micros() const {
 void Sdl2Platform::log(const char* fmt, ...) {
   va_list args;
   va_start(args, fmt);
+#ifdef __vita__
+  if (log_file_) {
+    va_list copy;
+    va_copy(copy, args);
+    std::vfprintf(log_file_, fmt, copy);
+    va_end(copy);
+    std::fputc('\n', log_file_);
+    std::fflush(log_file_);
+  }
+#endif
   std::vfprintf(stderr, fmt, args);
   va_end(args);
   std::fputc('\n', stderr);
@@ -1251,11 +1489,20 @@ bool Sdl2Platform::can_quit() const {
 }
 
 // TWILL_SELECT_START_QUITS is set by a launcher that has no helper watching for the chord.
-bool Sdl2Platform::select_start_quits() const { return env_flag("TWILL_SELECT_START_QUITS"); }
+bool Sdl2Platform::select_start_quits() const {
+#ifdef __vita__
+  return true;
+#else
+  return env_flag("TWILL_SELECT_START_QUITS");
+#endif
+}
 
 // PipeWire's socket, where its clients find it: in $XDG_RUNTIME_DIR, or the system-wide places
 // handheld systems run it from.
 bool Sdl2Platform::prefers_long_audio_buffer() const {
+#ifdef __vita__
+  return true;
+#else
   if (!handheld_) return false;
   std::vector<std::string> dirs;
   if (const char* x = SDL_getenv("XDG_RUNTIME_DIR")) dirs.push_back(x);
@@ -1266,6 +1513,7 @@ bool Sdl2Platform::prefers_long_audio_buffer() const {
     if (::stat((d + "/pipewire-0").c_str(), &st) == 0) return true;
   }
   return false;
+#endif
 }
 
 }  // namespace twill

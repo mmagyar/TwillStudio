@@ -87,11 +87,7 @@ void Voice::Init(BufferAllocator* allocator) {
   trigger_delay_.Init(trigger_delay_line_);
 }
 
-void Voice::Render(
-    const Patch& patch,
-    const Modulations& modulations,
-    Frame* frames,
-    size_t size) {
+bool Voice::AdvanceTrigger(const Modulations& modulations) {
   // Trigger, LPG, internal envelope.
       
   // Delay trigger by 1ms to deal with sequencers or MIDI interfaces whose
@@ -118,6 +114,43 @@ void Voice::Render(
     engine_cv_ = modulations.engine;
   }
 
+  return trigger_state_ && !previous_trigger_state;
+}
+
+void Voice::ContinueMain(float trigger, Frame* frames, WaveInput* pending) {
+  Modulations mod = {};
+  mod.trigger_patched = true;
+  mod.trigger = trigger;
+  const bool rising = AdvanceTrigger(mod);
+  auto& p = held_.params;
+  p.trigger = (rising ? TRIGGER_RISING_EDGE : TRIGGER_LOW) | (trigger_state_ ? TRIGGER_HIGH : TRIGGER_LOW);
+  decay_envelope_.Process(held_.decay * 2.0f);
+  if (pending) {
+    *pending = held_;
+    return;
+  }
+  auto* engine = engines_.get(previous_engine_index_);
+  const auto& pp = engine->post_processing_settings;
+  bool enveloped = pp.already_enveloped;
+  engine->Render(p, out_buffer_, previous_engine_index_ == 19 ? nullptr : aux_buffer_, kBlockSize, &enveloped);
+  if (enveloped) {
+    lpg_envelope_.Init();
+    out_post_processor_.Process(pp.out_gain, true, 0, 0, 0, out_buffer_, &frames->out, kBlockSize, 2);
+    return;
+  }
+  lpg_envelope_.ProcessPing(held_.attack, held_.decay, held_.tail, held_.colour);
+  out_post_processor_.ProcessMain(aux_post_processor_, pp.out_gain, pp.aux_gain,
+      lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
+      out_buffer_, aux_buffer_, &frames->out, kBlockSize);
+}
+
+void Voice::Render(
+    const Patch& patch,
+    const Modulations& modulations,
+    Frame* frames,
+    size_t size, uint32_t* direct, WaveInput* pending) {
+  const bool rising_edge = AdvanceTrigger(modulations);
+
   // Engine selection.
   int engine_index = engine_quantizer_.Process(
       patch.engine,
@@ -139,8 +172,8 @@ void Voice::Render(
     reload_user_data_ = false;
   }
   EngineParameters p;
+  p.random = direct;
 
-  bool rising_edge = trigger_state_ && !previous_trigger_state;
   float note = (modulations.note + previous_note_) * 0.5f;
   previous_note_ = modulations.note;
   const PostProcessingSettings& pp_s = e->post_processing_settings;
@@ -225,7 +258,10 @@ void Voice::Render(
       1.0f);
 
   bool already_enveloped = pp_s.already_enveloped;
-  e->Render(p, out_buffer_, aux_buffer_, size, &already_enveloped);
+  if (!pending) {
+    auto* aux = direct && engine_index == 19 ? nullptr : aux_buffer_;
+    e->Render(p, out_buffer_, aux, size, &already_enveloped);
+  }
   
   bool lpg_bypass = already_enveloped || \
       (!modulations.level_patched && !modulations.trigger_patched);
@@ -240,12 +276,24 @@ void Voice::Render(
       lpg_envelope_.ProcessLP(compressed_level, short_decay, decay_tail, hf);
     } else {
       const float attack = NoteToFrequency(p.note) * float(kBlockSize) * 2.0f;
+      if (direct) held_ = {p, attack, short_decay, decay_tail, hf};
+      if (pending) {
+        *pending = held_;
+        return;
+      }
       lpg_envelope_.ProcessPing(attack, short_decay, decay_tail, hf);
     }
   } else {
+    if (direct) held_ = {p, 0, short_decay, 0, 0};
     lpg_envelope_.Init();
   }
   
+  if (direct && !lpg_bypass && pp_s.out_gain >= 0 && pp_s.aux_gain >= 0) {
+    out_post_processor_.ProcessMain(aux_post_processor_, pp_s.out_gain, pp_s.aux_gain,
+        lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
+        out_buffer_, aux_buffer_, &frames->out, size);
+    return;
+  }
   out_post_processor_.Process(
       pp_s.out_gain,
       lpg_bypass,
@@ -257,6 +305,7 @@ void Voice::Render(
       size,
       2);
 
+  if (direct && engine_index == 19) return;
   aux_post_processor_.Process(
       pp_s.aux_gain,
       lpg_bypass,
