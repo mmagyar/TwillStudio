@@ -319,6 +319,45 @@ Two experiments each alternated five fresh launches per variant in Vita3K. A sep
 
 The diagnostic logs are `.tmp/vita/span-neon/live23.log`, `open24.log` and `open25.log` in the same directory. Detailed timing records are in the corresponding isolated Vita3K profiles.
 
+### Priming and note-free spans
+
+Two more startup trials kept the three-slot Safe queue and allowed up to one second for its first slot before opening output. All 20 fresh Vita3K launches primed all three slots. In five alternating pairs, warming a disposable engine on the render thread with two helpers reduced median first audible render time from 82.417 to 30.511 ms. Total empty callbacks fell from nine to two. In another five pairs, warming without helpers for two 256-frame blocks reduced the median from 80.158 to 16.440 ms. Total empties fell from seven to two. The smaller warmup cost 133–175 ms at launch. Both candidates missed callbacks in one of five launches.
+
+The smaller diagnostic completed a ten-minute run with **zero empty callbacks out of 28,234**. The first audible block took 8.863 ms. There were 77 late renders and peak load was 179%. The 599.087-second audible capture still had 16 internal quiet intervals totaling 96 ms. With the two-block phase reference, 112,311 chunks matched, 18 were silent and 59 were skipped. No chunk was unclassified. The output was discontinuous despite a full supply of blocks at the application callback. This is one emulator run. The normal package excludes the disposable engine and extended startup wait because they add work without a demonstrated hardware benefit. See `.tmp/vita/span-neon/open26.log`, `open27.log` and `long27.log`.
+
+The following Vita3K trials each alternated five offline pairs. The CPU column sums host emulator process time over five additional pairs. The pass and percentile columns show medians across passes. The maximum is the worst block. Wins count faster candidate passes.
+
+| Run | Total s | CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 28 | 94.715 → 19.266 | 91.85 → 29.24 | 18.605 → 3.767 | 20.84 → 3.52 | 37.50 → 8.59 | 49.79 → 13.67 | 70.57 → 70.24 | 2249 → 12 | 5 |
+| 29 | 21.626 → 21.609 | 29.81 → 29.99 | 4.227 → 4.274 | 3.88 → 3.88 | 10.31 → 10.27 | 16.53 → 16.81 | 124.89 → 94.36 | 22 → 24 | 3 |
+| 30 | 21.035 → 20.447 | 30.37 → 29.95 | 4.157 → 4.148 | 3.96 → 3.86 | 9.33 → 9.87 | 15.44 → 15.25 | 78.07 → 54.25 | 16 → 19 | 5 |
+| 31 | 20.925 → 20.227 | 28.86 → 27.70 | 4.205 → 4.123 | 4.02 → 3.89 | 9.66 → 9.51 | 15.76 → 14.55 | 69.33 → 66.68 | 13 → 11 | 5 |
+| 33 | 58.782 → 9.369 | 62.03 → 21.51 | 11.760 → 1.872 | 14.38 → 2.02 | 19.71 → 3.06 | 21.81 → 5.46 | 30.34 → 39.88 | 87 → 1 | 5 |
+
+Run 28 compared the original `cdeb598` to `4743c21` with dispatch timers. The measured elapsed speedup was **4.92×**. Dispatch took 15.969 s and the remaining work took 3.297 s against a 0.947 s budget for 100×. Eliminating dispatch entirely would cap this configuration at 28.7× if all remaining work stayed fixed. That work would still need to run 3.48× faster. This is a conditional bound, not an engine-wide floor.
+
+Run 29 skipped scans of known-silent buses, specialized full dry mix blocks and bypassed redundant clip remainders. Its CPU time and late count increased, so it was rejected.
+
+Runs 30 and 31 compared `4743c21` with `d9bd8f4`. For straight tracks without timing offsets, the scheduler probes a padded interval once before checking every grid. Near loop wraps or possible notes it keeps the original per-grid checks. All ten passes were faster. Combined elapsed time fell 3.1% and CPU time fell 2.7%. Late renders increased from 29 to 30. A previous native trial saved less than 1%, so the emulator result should not be extrapolated to other platforms.
+
+All 22,500 paired song blocks matched byte for byte. Each run also matched all 24 oscillator models, ten CPU renders and five master passes. Run 32 matched all 1,640 stress callbacks. Native song, edits and voice-pressure audio and state matched. The 160 host tests and storage integration passed, including a new comparison of note starts and samples at clip offsets, wraps, swing and timing shifts. Logs are under `.tmp/vita/span-neon/` in `run28.log` through `run33.log`, `tests32.log` and `native32.log`.
+
+Run 33 compared the original `cdeb598` directly to `d9bd8f4` with dispatch timers. The five paired passes ran **6.27× faster** in total. Host emulator CPU time fell 65.3%. The slowest candidate block took 39.88 ms, above the original maximum of 30.34 ms. Host load was lower than in run 28, so the two cumulative ratios do not isolate the scheduler change. Dispatch occupied 85.6% of measured candidate time. Even with free voice dispatch, the remaining 1.352 s exceeds the 0.588 s target for 100×. That limits voice-only improvements to 43.5× against the original in this measurement. The remaining work would need to run at least 2.30× faster as well.
+
+### Live verification of d9bd8f4
+
+The normal `TWIL00001` package passed both Safe playback checks in Vita3K. Both used 48 kHz stereo, 1,024-frame blocks and three primed slots. Each run had one late render. Neither ran out of ready audio.
+
+| Audible duration | Empty callbacks | Peak render load | Matched 256-frame chunks | Silent | Skipped | Unclassified |
+| --- | --- | --- | --- | --- | --- | --- |
+| 60.340 s | 0 / 2,976 | 194% | 11,314 | 0 | 0 | 0 |
+| 600.884 s | 0 / 28,306 | 271% | 112,666 | 0 | 0 | 0 |
+
+Neither capture had an internal quiet interval of at least 1 ms. The two-block and zero-block phase references respectively matched all complete chunks within 0.000060 amplitude. The ten-minute test ended with a host one-minute load average of 0.95. This verifies continuity for these runs only. It does not establish reliability on a loaded host or a physical Vita.
+
+The local file `build/vita/TwillStudio-span-d9bd8f4.vpk` has SHA-256 `4267ccca0c9c681a9b1755edd812845d9115fa06aba5962bfc9aa8bc9d9cb16d`. The archive, embedded revision, NEON instructions and absence of Dev controller and network linkage were checked. See `.tmp/vita/span-neon/live32.log`, `long32.log`, `asm32.txt` and the captures `.tmp/vita3k/audit-span-d9bd8f4.f32` and `.tmp/vita3k/audit-span-long-d9bd8f4.f32`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
