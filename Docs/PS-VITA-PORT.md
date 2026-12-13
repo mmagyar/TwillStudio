@@ -600,6 +600,62 @@ Run 119 aligned voice output to 16 bytes. Run 121 stored all voices for each gri
 
 Run 120 used the unmodified production VPK while three benchmark builds ran on the host. It had 34 late renders and **5 empty callbacks of 2,882**. The 60.191-second capture had six quiet intervals totaling 96 ms, longest 64 ms. Against the two-block phase reference, 11,268 complete chunks matched, 18 were silent and nine were skipped. No chunks were unclassified. The ten-minute pass therefore does not establish uninterrupted playback under competing host load. See `live120.log` and `.tmp/vita3k/audit-span-busy-7e13564.f32`.
 
+### Pluck state, wavetable reuse and worker trials
+
+The control for these Vita3K trials was `7e13564`. Each row shows five alternating pairs with separate elapsed and host CPU totals, median pass and percentile values, overall maximum, late counts and elapsed wins. Run 131 used the string model on every synth track. Runs 144 and 147 used the Chords macro on every synth track. Other rows used the default song.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 129 | 8.109 → 8.198 | 19.01 → 19.10 | 1.588 → 1.611 | 1.64 → 1.66 | 2.64 → 2.88 | 5.58 → 5.84 | 39.35 → 40.08 | 3 → 3 | 1 |
+| 130 | 7.961 → 8.023 | 18.71 → 18.65 | 1.604 → 1.603 | 1.66 → 1.65 | 2.63 → 2.66 | 5.33 → 5.30 | 54.02 → 44.20 | 1 → 1 | 1 |
+| 131 | 9.688 → 9.643 | 25.01 → 24.99 | 1.931 → 1.927 | 2.13 → 2.12 | 3.17 → 3.11 | 3.98 → 4.15 | 42.50 → 38.86 | 2 → 2 | 3 |
+| 132 | 7.928 → 8.015 | 18.52 → 18.95 | 1.568 → 1.584 | 1.66 → 1.67 | 2.67 → 2.69 | 5.27 → 5.78 | 45.61 → 39.88 | 1 → 1 | 0 |
+| 133 | 7.927 → 8.921 | 18.64 → 21.45 | 1.579 → 1.783 | 1.64 → 1.91 | 2.80 → 3.20 | 5.58 → 6.01 | 46.35 → 36.31 | 1 → 1 | 0 |
+| 136 | 7.842 → 8.053 | 19.25 → 19.54 | 1.566 → 1.616 | 1.68 → 1.70 | 2.53 → 2.66 | 5.12 → 5.61 | 44.71 → 35.52 | 1 → 1 | 0 |
+| 137 | 7.817 → 7.943 | 18.71 → 19.18 | 1.561 → 1.590 | 1.66 → 1.69 | 2.49 → 2.51 | 5.53 → 5.96 | 49.39 → 42.78 | 1 → 1 | 0 |
+| 138 | 7.972 → 7.967 | 19.23 → 18.92 | 1.575 → 1.568 | 1.68 → 1.69 | 2.54 → 2.67 | 5.51 → 5.72 | 47.65 → 33.04 | 2 → 2 | 2 |
+| 139 | 7.917 → 8.002 | 19.02 → 18.94 | 1.590 → 1.611 | 1.68 → 1.68 | 2.69 → 2.70 | 4.91 → 6.03 | 40.33 → 36.49 | 1 → 1 | 0 |
+| 140 | 7.993 → 8.032 | 19.18 → 18.74 | 1.598 → 1.611 | 1.68 → 1.69 | 2.61 → 2.64 | 5.19 → 5.72 | 43.38 → 42.37 | 1 → 1 | 2 |
+| 141 | 7.950 → 7.916 | 19.06 → 19.03 | 1.605 → 1.584 | 1.67 → 1.67 | 2.60 → 2.61 | 5.87 → 5.44 | 47.66 → 35.12 | 2 → 1 | 4 |
+| 142 | 7.942 → 8.123 | 19.04 → 19.97 | 1.568 → 1.611 | 1.67 → 1.71 | 2.56 → 2.61 | 5.30 → 5.67 | 42.43 → 41.69 | 1 → 2 | 0 |
+| 143 | 7.869 → 8.010 | 19.01 → 19.33 | 1.589 → 1.587 | 1.66 → 1.71 | 2.69 → 2.68 | 5.51 → 5.72 | 46.08 → 40.49 | 1 → 1 | 1 |
+| 144 | 4.941 → 5.260 | 10.69 → 11.18 | 0.985 → 1.062 | 0.99 → 1.06 | 1.58 → 1.65 | 3.08 → 3.73 | 40.81 → 42.33 | 1 → 1 | 0 |
+| 145 | 7.962 → 8.049 | 19.06 → 18.69 | 1.582 → 1.630 | 1.69 → 1.69 | 2.50 → 2.59 | 5.85 → 5.23 | 41.25 → 34.72 | 1 → 3 | 1 |
+| 146 | 7.929 → 8.039 | 19.03 → 19.18 | 1.535 → 1.565 | 1.60 → 1.68 | 2.50 → 2.51 | 5.51 → 5.76 | 42.19 → 39.10 | 1 → 1 | 0 |
+| 147 | 4.969 → 5.115 | 10.60 → 10.88 | 0.977 → 1.023 | 0.97 → 1.05 | 1.59 → 1.57 | 3.00 → 3.33 | 45.96 → 34.11 | 2 → 1 | 0 |
+| 148 | 7.914 → 7.904 | 18.69 → 19.23 | 1.588 → 1.599 | 1.66 → 1.66 | 2.52 → 2.52 | 5.29 → 5.55 | 42.55 → 37.65 | 2 → 2 | 3 |
+| 149 | 7.999 → 7.931 | 18.79 → 18.83 | 1.586 → 1.590 | 1.68 → 1.67 | 2.71 → 2.75 | 5.73 → 5.79 | 39.04 → 44.89 | 1 → 1 | 3 |
+| 150 | 7.881 → 8.932 | 18.89 → 22.44 | 1.568 → 1.779 | 1.67 → 1.94 | 2.55 → 2.86 | 5.21 → 5.28 | 45.99 → 32.26 | 1 → 1 | 0 |
+| 151 | 7.871 → 8.349 | 18.75 → 20.35 | 1.570 → 1.672 | 1.68 → 1.76 | 2.61 → 2.76 | 5.57 → 5.46 | 39.68 → 38.16 | 1 → 1 | 0 |
+| 152 | 7.878 → 7.868 | 18.90 → 18.88 | 1.578 → 1.580 | 1.68 → 1.69 | 2.58 → 2.50 | 5.34 → 5.12 | 41.72 → 39.94 | 1 → 1 | 3 |
+| 153 | 7.929 → 8.137 | 18.85 → 18.89 | 1.573 → 1.615 | 1.67 → 1.73 | 2.57 → 2.66 | 5.26 → 5.41 | 45.28 → 38.40 | 1 → 1 | 0 |
+| 154 | 7.895 → 7.924 | 19.06 → 19.17 | 1.579 → 1.587 | 1.67 → 1.68 | 2.59 → 2.60 | 5.39 → 5.45 | 42.34 → 43.27 | 1 → 1 | 1 |
+| 155 | 7.848 → 8.047 | 19.02 → 19.80 | 1.565 → 1.612 | 1.65 → 1.70 | 2.52 → 2.58 | 5.38 → 5.52 | 43.37 → 37.77 | 2 → 1 | 0 |
+
+Runs 129 and 130 kept Pluck filter, dispersion and output history in vector storage between calls. Run 130 also reused the delay geometry when controls were unchanged. Both lost four default-song pairs. Run 131 saved less than 0.5% elapsed on the string-heavy fixture. Retaining fixed excitation values (132) and processing the three excitation filters together (133) lost all five pairs each. Scratch builds 123–128 failed to compile before these comparisons and contributed no timings.
+
+The counters in runs 134 and 135 explain why a faster three-string loop has limited coverage. In one eight-bar pass, 330,039 calls reached the steady-state checks after excluding unsupported trigger and control conditions. Only 148,017 ran all three strings together. In 150,783 calls only the first two strings passed the preliminary checks. The third string had zero frequency in 157,859 calls. These counts overlap. All five passes gave the same breakdown. No calls reached these checks in the first two bars. The three-string path handled 33/98,194 calls in bars 3–4, 50,944/113,774 in bars 5–6 and 97,040/118,071 in bars 7–8.
+
+Runs 136 and 137 handled two strings together when the third frequency was zero, with runtime and compile-time selection respectively. The third string still used its ordinary path. Run 138 skipped that third string only if it had never been excited. Run 139 used narrower two-lane filters. Run 140 kept two random streams but only one feedback loop when two strings had never been excited. None reduced both total elapsed and P99. Run 141 cached pan coefficients, moved group sends out of the grid loop and restricted arpeggio timing to the chiptune model. Elapsed and CPU changes were below 0.5%.
+
+Runs 142 and 143 built one 128-position coefficient table per settled group when all voices read the same four factory waves. The packed table used 4 KiB and the float table used 8 KiB. Run 144 repeated the packed version on the Chords fixture. Runs 145 and 146 kept the float and packed tables per thread across tasks. Run 147 repeated the float version on the Chords fixture. All six increased elapsed time.
+
+Runs 148–151 applied `-marm`, `-funroll-loops`, `-O2` and `-fno-trapping-math` respectively to seven render and DSP translation units. The first two saved less than 1% elapsed and raised host CPU and P99. The last two lost every pair. The production compiler settings stayed unchanged.
+
+Reserving the first task for the render thread (152) saved 0.13% elapsed and won three pairs. Reserving the last task (153) lost all five. Yielding up to 100 times before sleeping while waiting for helpers (154) increased elapsed time, CPU and P99. Run 155 compared Pad phase against a cached segment boundary before converting it to an integer. It lost all five pairs.
+
+All 25 timed runs matched **112,500 paired audio blocks**. Each run also passed 24 oscillator comparisons, ten whole-song CPU comparisons and five master checks. None justified a production change. The raw timing logs are `.tmp/vita/span-neon/run129.log` through `run155.log`, excluding the counter runs. These offline tests measure late renders. They do not measure empty playback callbacks.
+
+### Host CPU placement during Safe playback
+
+Run 156 alternated five fresh launches per CPU layout using the unmodified `7e13564` package. Linux `taskset` restricted each launch and its capture processes. CPUs 0, 1 and 2 occupy three physical cores. CPUs 0, 1 and 4 share two because 0 and 4 are siblings. All launches primed three slots. The three-core runs had five late renders and 0/2,196 empty callbacks. The two-core runs had six late renders and 0/2,181 empty callbacks. The six-second audible spans matched 5,894 and 5,902 complete 256-frame chunks respectively without silence or skips.
+
+Run 157 used two logical CPUs for each of two one-minute runs. With CPUs 0 and 1, two renders were late and 0/2,966 callbacks were empty. With CPUs 0 and 4, one render was late and 1/2,967 callbacks was empty. All 11,310 and 11,313 complete audible chunks matched their phase references within 0.000060, with no silent, skipped or unclassified chunks. The comparison excludes leading and trailing silence, so it cannot locate the empty callback.
+
+Run 158 repeated the one-minute layouts in reverse order with the separate full-callback recorder. Both runs had one late render. CPUs 0 and 4 had one empty callback out of 2,969, before audible playback. CPUs 0 and 1 had none out of 2,968. After silent prefixes of 140 and 139 callbacks, both recordings matched **2,896,896 stereo frames byte for byte** at the callback boundary. The two host captures each matched 11,310 complete chunks without silence or skips.
+
+These layouts limit where the host processes can run. They do not model a Vita clock speed or reproduce the competing builds in run 120. The one-minute results are individual observations. See `.tmp/vita/span-neon/placement156.log` through `placement158.log` and the matching `.tmp/vita3k/placement*.f32` captures.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
