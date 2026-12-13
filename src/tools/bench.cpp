@@ -8,19 +8,28 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <thread>
 #include <vector>
 
 #include "app/App.h"
+#include "app/ArrangementView.h"
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "gfx/Canvas.h"
 #include "engine/PlaitsVoice.h"
+#include "model/ProjectFile.h"
 #include "platform/null/NullPlatform.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+double thread_cpu_us() {
+  timespec ts{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+  return double(ts.tv_sec) * 1e6 + double(ts.tv_nsec) / 1e3;
+}
 
 // TWILL_RT=1: real-time scheduling for the rendering thread and the helpers, as the app has on a
 // handheld (needs root, as the handhelds run apps).
@@ -47,6 +56,81 @@ void time(const char* what, int reps, F&& f) {
   for (int i = 0; i < reps; ++i) f(i);
   double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count() / reps;
   std::printf("%-34s %9.1f us\n", what, us);
+}
+
+// Moving a small selection on a long track: the track has almost all the placements and the other
+// two one each, so the selection is always three clips.
+void arrangement_moves() {
+  constexpr twill::Tick bar = 4 * twill::kTicksPerQuarter;
+  for (int placements : {16, 100, 1000}) {
+    twill::NullPlatform platform(1024, 768, 2.0f);
+    twill::Project project;
+    for (int t = 0; t < 3; ++t) {
+      project.tracks.emplace_back();
+      twill::Clip& clip = project.add_clip(t, bar);
+      const int count = t == 0 ? placements - 2 : 1;
+      for (int i = 0; i < count; ++i)
+        project.tracks[t].arrangement.push_back(twill::Placement{twill::Tick(i) * 2 * bar, clip.id, 0, bar});
+    }
+    platform.write_file(twill::App::kAutosaveName, twill::save_project(project));
+    twill::App app(platform);
+    app.start();
+    const bool loaded = app.project().tracks.size() >= 3 &&
+                        app.project().tracks[0].arrangement.size() == size_t(placements - 2) &&
+                        app.project().tracks[1].arrangement.size() == 1 &&
+                        app.project().tracks[2].arrangement.size() == 1;
+    if (!loaded) {
+      std::printf("arrangement move, %d placements: fixture failed to load\n", placements);
+      app.stop();
+      continue;
+    }
+    twill::Canvas canvas;
+    canvas.resize(1024, 768);
+    twill::InputState in;
+    auto frame = [&](uint32_t held) {
+      platform.set_held(held);
+      platform.advance_ms(16);
+      platform.poll_input(in);
+      app.frame(in, canvas);
+      canvas.take_dirty();
+    };
+    frame(0);
+    frame(twill::kY);
+    frame(twill::kY | twill::kDown);
+    frame(twill::kY);
+    frame(twill::kY | twill::kDown);
+    frame(0);
+    twill::ArrangementView& view = app.arrangement();
+    for (int warmup = 0; warmup < 3; ++warmup) {
+      view.move_selection(1);
+      view.move_selection(-1);
+    }
+    std::vector<double> times;
+    bool valid = view.selected_count() == 3;
+    for (int i = 0; i < 60; ++i) {
+      uint64_t revision = app.history().revision();
+      const double right_start = thread_cpu_us();
+      const bool moved_right = view.move_selection(1);
+      times.push_back(thread_cpu_us() - right_start);
+      valid = valid && moved_right && app.history().revision() > revision &&
+              app.project().tracks[0].arrangement.front().start == bar &&
+              app.project().tracks[1].arrangement.front().start == bar &&
+              app.project().tracks[2].arrangement.front().start == bar;
+      revision = app.history().revision();
+      const double left_start = thread_cpu_us();
+      const bool moved_left = view.move_selection(-1);
+      times.push_back(thread_cpu_us() - left_start);
+      valid = valid && moved_left && app.history().revision() > revision &&
+              app.project().tracks[0].arrangement.front().start == 0 &&
+              app.project().tracks[1].arrangement.front().start == 0 &&
+              app.project().tracks[2].arrangement.front().start == 0;
+    }
+    std::sort(times.begin(), times.end());
+    std::printf("arrangement move, %d placements, 3 selected: median %.1f us CPU, %.1f-%.1f us (%zu moves)%s\n",
+                placements, times[times.size() / 2], times.front(), times.back(), times.size(),
+                valid ? "" : ", move failed");
+    app.stop();
+  }
 }
 
 }  // namespace
@@ -94,6 +178,8 @@ int main(int argc, char** argv) {
   frame(0);
   time("full frame: piano roll", 20, [&](int i) { frame(i % 2 ? twill::kRight : 0); });
   app.stop();
+
+  arrangement_moves();
 
   // Each macro-oscillator engine alone: one held voice, 2 s of audio. Percent of one core.
   if (std::getenv("TWILL_ENGINES")) {

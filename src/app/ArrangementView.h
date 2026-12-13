@@ -45,6 +45,7 @@ class ArrangementView {
   // Independent copies at the cursor (Y makes linked ones), keeping their places relative to each
   // other: the first copied clip's track and bar go to the cursor. Clips in the way are replaced.
   void paste();
+  bool move_selection(int step);  // by bars; false if there's no room
   int selected_count() const { return int(sel_.size()); }
   void open_main_menu();  // see App::kMainMenuTitle; call App::open_main_menu()
   void open_track_settings(int track, int select_row = 1);  // opens on Engine (row 1), under Name
@@ -81,7 +82,6 @@ class ArrangementView {
   int selected_index(int track, Tick start) const;  // the placement, or -1
   void selection_span(Tick& first, Tick& end) const;  // the earliest start, the latest end
   void delete_selection();
-  bool move_selection(int step);  // by bars; false if there's no room
   void duplicate_selection();     // linked, after the latest end, rounded up to a bar
   // Removes the placements on `track` that overlap [start, end), except the selection's.
   static void clear_room(std::vector<Placement>& arr, Tick start, Tick end);
