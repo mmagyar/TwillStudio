@@ -3012,12 +3012,17 @@ void test_ui_arrangement_move_selection_before_start() {
   const uint32_t id1 = tracks[1].arrangement.at(0).clip_id;
   const uint32_t id2 = tracks[2].arrangement.at(0).clip_id;
   ui.app.history().set_arrangement(0, {Placement{0, id0, 0, bar}});
-  ui.app.history().set_arrangement(1, {Placement{0, id1, 0, bar}});
-  ui.app.history().set_arrangement(2, {Placement{0, id2, 0, bar}});
+  ui.app.history().set_arrangement(1, {Placement{bar, id1, 0, bar}});
+  ui.app.history().set_arrangement(2, {Placement{2 * bar, id2, 0, bar}});
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kRight);
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kRight);
   ui.step(twill::kY);
   ui.step(twill::kY | twill::kDown);
   ui.step(twill::kY);
   ui.step(twill::kY | twill::kDown);
+  ui.step(twill::kY);
   ui.step(0);
   CHECK_MSG(ui.app.arrangement().selected_count() == 3, "%d selected", ui.app.arrangement().selected_count());
   const float tempo = ui.app.project().tempo;
@@ -3033,9 +3038,10 @@ void test_ui_arrangement_move_selection_before_start() {
   CHECK_MSG(ui.app.arrangement().selected_count() == 3, "%d selected", ui.app.arrangement().selected_count());
   ui.tap(twill::kB, twill::kSelect);
   CHECK(ui.app.project().tempo == tempo);
+  const Tick starts[] = {0, bar, 2 * bar};
   for (int t = 0; t < 3; ++t)
     CHECK(ui.app.project().tracks[size_t(t)].arrangement.size() == 1 &&
-          ui.app.project().tracks[size_t(t)].arrangement.front().start == 0);
+          ui.app.project().tracks[size_t(t)].arrangement.front().start == starts[t]);
 }
 
 // Y duplicates when it's let go of, not when it goes down; a Y whose press went to Select + Y
