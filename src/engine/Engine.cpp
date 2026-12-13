@@ -1227,16 +1227,36 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     v.params.level = 1;
     v.params.envelope = 1;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
+#ifdef TWILL_VITA_NEON
+    constexpr int run = PlaitsVoice::kStringBlocks;
+    float packed[run * kSubBlock];
+    int buffered = 0;
+    bool attempt = model == 19 && v.params.fm_amount == 0 &&
+                   v.params.timbre_amount == 0 && v.params.morph_amount == 0;
+#endif
     for (int j = start; j < batch_size_; ++j) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
       if (v.track < 0) {
         out.tl = -1;
         continue;
       }
-      v.synth.render_span(v.params, main, nullptr, j != start);
+#ifdef TWILL_VITA_NEON
+      if (!buffered && attempt && j >= start + PlaitsVoice::kStringWarmup && j + run <= batch_size_ &&
+          (v.gate <= 0 || v.gate > run * n) && v.quiet <= kQuietBlocksToFree - run &&
+          clock_ + uint64_t((j + run) * n) - v.started <= uint64_t(kMaxRingSamples)) {
+        attempt = v.synth.run_strings(packed);
+        if (attempt) buffered = run;
+      }
+      const float* mono = main;
+      if (buffered) {
+        mono = packed + (run - buffered) * kSubBlock;
+        --buffered;
+      } else
+#endif
+        v.synth.render_span(v.params, main, nullptr, j != start);
       float peak = 0;
 #ifdef TWILL_VITA_NEON
-      neon::pan<true>(main, main, gl, gr, out.l, out.r, kSubBlock, peak);
+      neon::pan<true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
 #else
       for (int i = 0; i < kSubBlock; ++i) {
         out.l[i] = main[i] * gl;

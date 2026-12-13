@@ -192,6 +192,26 @@ class Voice {
       Frame* frames,
       size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr);
   void ContinueMain(float trigger, Frame* frames, WaveInput* pending);
+#ifdef TWILL_VITA_NEON
+  bool RunStrings(float trigger, Frame* frames) {
+    if (previous_engine_index_ != 19) return false;
+    constexpr int blocks = StringEngine::kRunBlocks;
+    float samples[blocks * kBlockSize];
+    if (!string_engine_.Run(held_.params, samples)) return false;
+    Modulations mod = {};
+    mod.trigger_patched = true;
+    mod.trigger = trigger;
+    for (int i = 0; i < blocks; ++i) {
+      AdvanceTrigger(mod);
+      decay_envelope_.Process(held_.decay * 2.0f);
+    }
+    lpg_envelope_.Init();
+    out_post_processor_.Process(string_engine_.post_processing_settings.out_gain, true, 0, 0, 0,
+                                samples, &frames->out, blocks * kBlockSize, 2);
+    std::copy_n(samples + (blocks - 1) * kBlockSize, kBlockSize, out_buffer_);
+    return true;
+  }
+#endif
   inline int active_engine() const { return previous_engine_index_; }
     
  private:

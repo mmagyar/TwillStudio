@@ -78,6 +78,9 @@ class PlaitsVoice {
   friend class Engine;
   void render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat);
 #ifdef TWILL_VITA_NEON
+  static constexpr int kStringBlocks = 8;
+  static constexpr int kStringWarmup = 7;
+  bool run_strings(float* dst);
   static void render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
                            int count, float* gl, float* gr, float** left, float** right,
                            float* peak, bool repeat);

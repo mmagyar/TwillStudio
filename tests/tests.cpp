@@ -4579,6 +4579,40 @@ void test_wavetable_storage() {
   CHECK(std::all_of(next, next + remaining, [](uint8_t x) { return x == 0x5a; }));
 }
 
+void test_pluck_batch_releases() {
+  auto p = make_project();
+  auto& t = p.tracks[0];
+  t.voices = 3;
+  twill::Engine reference(16), batched(16);
+  batched.start_workers(2, nullptr, nullptr, true);
+  float a[4096], b[4096];
+  float high = 0;
+  for (int step = 0; step < 24; ++step) {
+    t.macro.engine = step == 11 ? 6 : step == 18 ? 13 : 19;
+    t.macro.output = step % 7 == 6 ? twill::MacroOutput::Aux : twill::MacroOutput::Main;
+    t.macro.harmonics = step % 5 == 4 ? 0.94f : 0.46f;
+    t.macro.morph_amount = step % 8 == 3 ? 0.3f : 0;
+    for (auto* engine : {&reference, &batched}) {
+      engine->collect_garbage();
+      engine->submit(twill::build_snapshot(p, 16, step + 1));
+      if (step % 3 == 0)
+        for (int pitch : {43, 52, 65}) engine->live_note(0, uint8_t(pitch), 110);
+      if (step % 3 == 1) engine->live_note(0, 52, 0);
+      if (step % 3 == 2)
+        for (int pitch : {43, 65}) engine->live_note(0, uint8_t(pitch), 0);
+    }
+    for (int frames : {1024, 2048, 960, 1024, 701, 11, 1, 960, 2048}) {
+      reference.render(a, frames);
+      batched.render(b, frames);
+      CHECK(std::memcmp(a, b, 2 * frames * sizeof(float)) == 0);
+      CHECK(reference.active_voices() == batched.active_voices());
+      CHECK(reference.take_track_peak(0) == batched.take_track_peak(0));
+      high = std::max(high, reference.take_master_peak());
+    }
+  }
+  CHECK(high > 0);
+}
+
 void test_pluck_string_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -6687,6 +6721,7 @@ int main(int argc, char** argv) {
       {"wavetable_storage", test_wavetable_storage},
       {"pad_register_changes", test_pad_register_changes},
       {"main_output_continuity", test_main_output_continuity},
+      {"pluck_batch_releases", test_pluck_batch_releases},
       {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},

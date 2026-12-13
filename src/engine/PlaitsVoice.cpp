@@ -53,6 +53,16 @@ PlaitsVoice::~PlaitsVoice() {
 }
 
 #ifdef TWILL_VITA_NEON
+bool PlaitsVoice::run_strings(float* dst) {
+  static_assert(kStringBlocks == plaits::StringEngine::kRunBlocks);
+  static_assert(kStringWarmup > plaits::kTriggerDelay + 1);
+  plaits::Voice::Frame frames[kStringBlocks * kBlockSize];
+  if (!voice_->RunStrings(gate_ ? 1.0f : 0.0f, frames)) return false;
+  rendered_high_ = gate_;
+  neon::unpack(frames, dst, nullptr, kStringBlocks * kBlockSize);
+  return true;
+}
+
 void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
                                int count, float* gl, float* gr, float** left, float** right,
                                float* peak, bool repeat) {
