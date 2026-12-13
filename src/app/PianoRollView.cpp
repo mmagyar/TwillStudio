@@ -107,9 +107,13 @@ void PianoRollView::rebuild_rows() {
   const Project& p = app_.project();
   const Clip* clip = app_.open_clip();
   rows_.clear();
+  pitch_rows_.fill(-1);
   // Kits: one row per slot (drum mode), first slot at the bottom.
   if (kit_track(p.tracks[size_t(app_.track())])) {
-    for (int pitch = kKitFirstNote + kKitSlots - 1; pitch >= kKitFirstNote; --pitch) rows_.push_back(pitch);
+    for (int pitch = kKitFirstNote + kKitSlots - 1; pitch >= kKitFirstNote; --pitch) {
+      pitch_rows_[size_t(pitch)] = int(rows_.size());
+      rows_.push_back(pitch);
+    }
     return;
   }
   for (int pitch = 127; pitch >= 0; --pitch) {
@@ -117,14 +121,15 @@ void PianoRollView::rebuild_rows() {
     if (!keep && clip)
       for (const Note& n : clip->notes)
         if (n.pitch == pitch) keep = true;
-    if (keep) rows_.push_back(pitch);
+    if (keep) {
+      pitch_rows_[size_t(pitch)] = int(rows_.size());
+      rows_.push_back(pitch);
+    }
   }
 }
 
 int PianoRollView::row_of(int pitch) const {
-  for (size_t i = 0; i < rows_.size(); ++i)
-    if (rows_[i] == pitch) return int(i);
-  return -1;
+  return pitch >= 0 && pitch < int(pitch_rows_.size()) ? pitch_rows_[size_t(pitch)] : -1;
 }
 
 int PianoRollView::shifted_pitch(int pitch, int rows, bool octave) const {

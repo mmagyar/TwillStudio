@@ -14,6 +14,7 @@
 // Zooming changes the grid step and keeps cells the same width, so the cursor always moves one
 // cell. In scale mode ("fold") only the scale's notes get rows (plus any notes already off-scale).
 #pragma once
+#include <array>
 #include <vector>
 
 #include "app/App.h"
@@ -23,7 +24,7 @@ namespace twill {
 
 class PianoRollView {
  public:
-  explicit PianoRollView(App& app) : app_(app) {}
+  explicit PianoRollView(App& app) : app_(app) { pitch_rows_.fill(-1); }
 
   void handle_input();
   void tick();  // per frame: playhead
@@ -105,6 +106,7 @@ class PianoRollView {
   Tick last_length_ = kTicksPerQuarter / 4;
   std::vector<uint32_t> selection_;
   std::vector<int> rows_;  // pitches, top row first
+  std::array<int, 128> pitch_rows_;
   bool a_used_ = false, b_used_ = false, y_used_ = false;
   bool y_selected_all_ = false;  // Y + A selected everything: releasing Y leaves it so
   Tick y_anchor_tick_ = 0;

@@ -2641,6 +2641,154 @@ void test_ui_roll_add_move_resize_delete_undo() {
   CHECK(!ui.app.history().can_undo());
 }
 
+void test_ui_roll_pitch_rows() {
+  using twill::Rect;
+  UiDriver ui;
+  ui.app.show(twill::App::View::PianoRoll);
+  ui.app.set_track(3);
+  ui.step(0);
+  twill::PianoRollView& roll = ui.app.roll();
+  const Rect keys = roll.keys_rect();
+  auto cell = [&](int pitch) { return roll.cell_rect(roll.cursor(), pitch); };
+  auto reveal_row = [&](int row, int visible) {
+    for (int i = 0; i < 200; ++i) {
+      const int top = roll.top_row();
+      if (row >= top && row < top + visible) return;
+      const int delta = row < top ? row - top : row - (top + visible - 1);
+      const int distance = delta < 0 ? -delta : delta;
+      const float notches = (float(distance) + 0.03f) / 3.0f;
+      ui.wheel(keys.x + keys.w / 2, keys.y + keys.h / 2, delta > 0 ? -notches : notches);
+    }
+    CHECK_MSG(false, "row %d never visible (top %d)", row, roll.top_row());
+  };
+  auto reveal_pair = [&](int above, int below, int visible) {
+    reveal_row(0, visible);
+    for (int i = 0; i < 200; ++i) {
+      if (!cell(above).empty() && !cell(below).empty()) return;
+      reveal_row(roll.top_row() + visible, visible);
+    }
+    CHECK_MSG(false, "pitches %d and %d never visible together", above, below);
+  };
+  auto set_fold = [&](bool on) {
+    roll.open_clip_settings();
+    CHECK(ui.go_to_row("Fold to scale"));
+    const int row = ui.app.inspector_selection();
+    CHECK(row >= 0 && ui.app.inspector_fields()[size_t(row)].label == "Fold to scale");
+    if (row >= 0) {
+      const std::string value = ui.app.inspector_fields()[size_t(row)].value();
+      if (value != (on ? "On" : "Off")) ui.tap(twill::kRight);
+      CHECK(ui.app.inspector_fields()[size_t(row)].value() == (on ? "On" : "Off"));
+    }
+    ui.tap(twill::kX);
+    ui.step(0);
+  };
+
+  const Rect cursor_36 = cell(36), below_36 = cell(35);
+  CHECK(!cursor_36.empty() && !below_36.empty());
+  const int row_h = below_36.y - cursor_36.y;
+  CHECK(row_h > 0);
+  if (row_h <= 0) return;
+  const int visible = keys.h / row_h;
+  auto unfolded_row = [](int pitch) { return 127 - pitch; };
+  auto kit_row = [](int pitch) { return 51 - pitch; };
+
+  reveal_row(0, visible);
+  CHECK(roll.top_row() == 0);
+  CHECK(roll.cell_rect(roll.cursor(), 200).empty());
+  CHECK(roll.cell_rect(roll.cursor(), -1).empty());
+  CHECK(!cell(127).empty());
+  CHECK(!cell(126).empty());
+  CHECK(cell(126).y - cell(127).y == row_h);
+  reveal_row(127, visible);
+  CHECK(!cell(0).empty());
+  CHECK(!cell(1).empty());
+  CHECK(cell(0).y - cell(1).y == row_h);
+  reveal_row(unfolded_row(38), visible);
+  const Rect unfolded_38 = cell(38), unfolded_37 = cell(37), unfolded_36 = cell(36);
+  CHECK(!unfolded_38.empty() && !unfolded_37.empty() && !unfolded_36.empty());
+  CHECK(unfolded_37.y - unfolded_38.y == row_h);
+  CHECK(unfolded_36.y - unfolded_37.y == row_h);
+  const Rect hidden_key = cell(37);
+  ui.click(keys.x + keys.w / 2, hidden_key.y + hidden_key.h / 2);
+  CHECK(roll.cursor_pitch() == 37);
+
+  set_fold(true);
+  CHECK(roll.cursor_pitch() == 36);
+  reveal_pair(38, 36, visible);
+  const Rect folded_38 = cell(38), folded_36 = cell(36);
+  CHECK(!folded_38.empty() && !folded_36.empty());
+  CHECK(cell(37).empty());
+  CHECK(folded_36.y - folded_38.y == row_h);
+  reveal_row(unfolded_row(54), visible);
+  CHECK(!cell(2).empty());
+  CHECK(cell(54).empty());
+  reveal_row(0, visible);
+  CHECK(!cell(127).empty());
+  CHECK(cell(126).empty());
+  CHECK(cell(125).y - cell(127).y == row_h);
+
+  twill::Track kit = ui.app.project().tracks[0];
+  kit.instrument = twill::InstrumentType::Sampler;
+  kit.sampler.mode = twill::SamplerMode::Kit;
+  ui.app.history().change_track(0, kit);
+  ui.app.set_track(0);
+  ui.step(0);
+  reveal_row(0, visible);
+  const Rect kit_51 = cell(51), kit_50 = cell(50);
+  CHECK(!kit_51.empty() && !kit_50.empty());
+  const int kit_h = kit_50.y - kit_51.y;
+  CHECK(kit_h > 0);
+  if (kit_h <= 0) return;
+  const int kit_visible = keys.h / kit_h;
+  CHECK(cell(120).empty());
+  const int kit_51_y = kit_51.y;
+  reveal_row(kit_row(36), kit_visible);
+  CHECK(!cell(36).empty());
+  CHECK(cell(36).y - kit_51_y == (kit_row(36) - roll.top_row()) * kit_h);
+
+  ui.app.set_track(3);
+  ui.step(0);
+  reveal_row(kit_row(37), visible);
+  CHECK(cell(37).empty());
+  reveal_pair(38, 36, visible);
+  const Rect folded_again_38 = cell(38), folded_again_36 = cell(36);
+  CHECK(!folded_again_38.empty() && !folded_again_36.empty());
+  CHECK(cell(37).empty());
+  CHECK(folded_again_36.y - folded_again_38.y == row_h);
+
+  set_fold(false);
+  reveal_row(unfolded_row(38), visible);
+  const Rect unfolded_again_38 = cell(38), unfolded_again_37 = cell(37), unfolded_again_36 = cell(36);
+  CHECK(!unfolded_again_38.empty() && !unfolded_again_37.empty() && !unfolded_again_36.empty());
+  CHECK(unfolded_again_37.y - unfolded_again_38.y == row_h);
+  CHECK(unfolded_again_36.y - unfolded_again_37.y == row_h);
+  reveal_row(unfolded_row(120), visible);
+  CHECK(!cell(120).empty());
+
+  ui.app.set_track(0);
+  ui.step(0);
+  reveal_row(0, visible);
+  CHECK(!cell(51).empty());
+  CHECK(cell(120).empty());
+
+  ui.app.set_track(3);
+  ui.step(0);
+  reveal_row(unfolded_row(37), visible);
+  CHECK(!cell(37).empty());
+
+  const Rect note_cell = cell(37);
+  ui.click(note_cell.x + note_cell.w / 2, note_cell.y + note_cell.h / 2);
+  bool added = false;
+  for (const twill::Note& n : ui.clip().notes) added = added || n.pitch == 37;
+  CHECK(added);
+  set_fold(true);
+  reveal_pair(38, 36, visible);
+  const Rect folded_note_38 = cell(38), folded_note_37 = cell(37), folded_note_36 = cell(36);
+  CHECK(!folded_note_38.empty() && !folded_note_37.empty() && !folded_note_36.empty());
+  CHECK(folded_note_37.y - folded_note_38.y == row_h);
+  CHECK(folded_note_36.y - folded_note_37.y == row_h);
+}
+
 void test_ui_rectangle_select_and_delete() {
   UiDriver ui;
   ui.tap(twill::kRight, twill::kSelect);
@@ -6735,6 +6883,7 @@ int main(int argc, char** argv) {
       {"ui_undo_paste_alone", test_ui_undo_paste_alone},
       {"ui_note_panel_start_length_snap", test_ui_note_panel_start_length_snap},
       {"ui_rectangle_select_and_delete", test_ui_rectangle_select_and_delete},
+      {"ui_roll_pitch_rows", test_ui_roll_pitch_rows},
       {"ui_arrangement_new_clip_and_undo", test_ui_arrangement_new_clip_and_undo},
       {"ui_time_signature", test_ui_time_signature},
       {"ui_sound_view_kit", test_ui_sound_view_kit},

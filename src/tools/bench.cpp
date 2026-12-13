@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "app/App.h"
+#include "app/PianoRollView.h"
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "gfx/Canvas.h"
@@ -93,6 +94,45 @@ int main(int argc, char** argv) {
   frame(twill::kSelect | twill::kRight);
   frame(0);
   time("full frame: piano roll", 20, [&](int i) { frame(i % 2 ? twill::kRight : 0); });
+
+  {
+    twill::PianoRollView& roll = app.roll();
+    twill::Clip* clip = app.open_clip();
+    std::vector<twill::Note> dense;
+    dense.reserve(128 * 128);
+    constexpr int kStarts = 128;
+    constexpr twill::Tick kStep = 4000;
+    for (int i = 0; i < kStarts; ++i)
+      for (int pitch = 127; pitch >= 0; --pitch) {
+        twill::Note n;
+        n.id = uint32_t(dense.size() + 1);
+        n.start = twill::Tick(i) * kStep;
+        n.length = 20;
+        n.pitch = uint8_t(pitch);
+        dense.push_back(n);
+      }
+    constexpr int kReps = 1000;
+    size_t checksum = 0;
+    std::printf("dense piano roll: %zu notes, %d pitch lookups each\n", dense.size(), kReps);
+    time("pitch lookup: dense clip notes", kReps, [&](int) {
+      for (const twill::Note& n : dense) checksum += size_t(roll.cell_rect(n.start, n.pitch).y);
+    });
+    std::printf("dense piano roll: checksum %zu\n", checksum);
+    if (clip) {
+      const std::vector<twill::Note> saved = clip->notes;
+      const twill::Tick saved_length = clip->length;
+      clip->notes = dense;
+      clip->length = twill::Tick(kStarts) * kStep + 20;
+      clip->sort();
+      app.invalidate_all();
+      frame(0);
+      time("full frame: dense piano roll", 20, [&](int i) { frame(i % 2 ? twill::kRight : twill::kLeft); });
+      clip->notes = saved;
+      clip->length = saved_length;
+      app.invalidate_all();
+      frame(0);
+    }
+  }
   app.stop();
 
   // Each macro-oscillator engine alone: one held voice, 2 s of audio. Percent of one core.
