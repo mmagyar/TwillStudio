@@ -1526,6 +1526,20 @@ int Engine::span_length(int frames, bool playing, double tps) {
   double from = tick_;
   bool note = false;
   note_probe_ = &note;
+  if (cap >= 8) {
+    const double until = anchor_tick_ + double(clock_ + cap * kSubBlock - anchor_clock_) * tps;
+    if ((!snap_->loop || until < snap_->loop_end) &&
+        std::all_of(snap_->tracks.begin(), snap_->tracks.end(), [](const SnapTrack& t) {
+          return !t.audible || (t.swing <= kSwingStraight && t.timing_ms == 0);
+        })) {
+      schedule(from - 1.0, until + 1.0);
+      if (!note) {
+        note_probe_ = nullptr;
+        return cap;
+      }
+      note = false;
+    }
+  }
   int grids = 1;
   for (; grids < cap; ++grids) {
     const uint64_t end = clock_ + (grids + 1) * kSubBlock;

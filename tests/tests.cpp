@@ -384,6 +384,37 @@ void test_swing_in_loop() {
     }
 }
 
+void test_batch_note_boundaries() {
+  auto p = make_project(1, 197, 0);
+  p.tempo = 137;
+  p.loop = true;
+  p.loop_start = 43;
+  p.loop_end = 731;
+  p.tracks[0].arrangement = {{17, p.clips[0].id, 117, 679}};
+  p.clips[0].notes = {note_at(0, 40), note_at(1, 42), note_at(93, 44), note_at(196, 46)};
+  for (int mode : {0, 1, 2}) {
+    p.tracks[0].swing = mode == 1 ? 62 : twill::kSwingStraight;
+    p.tracks[0].timing_ms = mode == 2 ? -13 : 0;
+    Recorder expected, actual;
+    const auto reference = render(p, 1.0f, &expected, 251);
+    CHECK(!expected.ons.empty());
+    twill::Engine e(16);
+    e.start_workers(2, nullptr, nullptr, true);
+    e.set_observer(&actual);
+    e.submit(twill::build_snapshot(p, 16, 1));
+    e.play();
+    std::vector<float> audio(reference.size());
+    for (size_t pos = 0; pos < audio.size() / 2; pos += 1021)
+      e.render(audio.data() + pos * 2, int(std::min<size_t>(1021, audio.size() / 2 - pos)));
+    CHECK(audio == reference);
+    CHECK(actual.ons.size() == expected.ons.size());
+    for (size_t i = 0; i < std::min(actual.ons.size(), expected.ons.size()); ++i) {
+      CHECK(actual.ons[i].sample == expected.ons[i].sample);
+      CHECK(actual.ons[i].pitch == expected.ons[i].pitch);
+    }
+  }
+}
+
 void test_placement_loops_its_clip() {
   // A half-bar clip placed at bar 2 for two bars: plays four times.
   twill::Project p = make_project(1, 2 * Q, 0);
@@ -6499,6 +6530,7 @@ int main(int argc, char** argv) {
       {"kit_slot_sends", test_kit_slot_sends},
       {"reverb_types", test_reverb_types},
       {"delay_width", test_delay_width},
+      {"batch_note_boundaries", test_batch_note_boundaries},
       {"worker_threads_same_output", test_worker_threads_same_output},
       {"delay_divisions", test_delay_divisions},
       {"effect_automation", test_effect_automation},
