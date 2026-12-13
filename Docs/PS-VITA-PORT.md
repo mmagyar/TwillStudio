@@ -398,6 +398,56 @@ Five alternating pairs of fresh launches in run 48 compared the two normal packa
 
 The verified local file `build/vita/TwillStudio-span-df04ea1.vpk` has SHA-256 `9463f73d7708e69a41df78701b1fc325592eec7a0cb07eb894dd2ae3f18978ca`. The archive contains the production title ID. The build used NEON without Dev controller or network linkage. These measurements are from Vita3K, not a physical Vita. Evidence is under `.tmp/vita/span-neon/` in `run34.log` through `run37.log`, `run39.log` through `run47.log`, `tests44.log`, `native44.log`, `asm44.txt`, `live44.log`, `long44.log` and `open48.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-df04ea1`, `audit-span-long-df04ea1` and `prodstart-*`.
 
+### Batching dry output
+
+The Vita mixer in `b5332ed` processes a batch of voices together when none have sends, the effects are idle and the EQ and compressor are off. It advances the chorus phase once per grid to preserve rounding. The mixer writes directly into the limiter delay while the gain history is at unity and the input is below the ceiling. Delay wrap or gain changes use the ordinary limiter. Preview, outgoing MIDI clock, pending note-offs, automation, modulation and active effect tails keep the ordinary processing path.
+
+Timing runs 49, 50, 51 and 53 compared with `df04ea1`. Run 49 kept the ordinary limiter. Run 50 added the direct limiter write and dry NEON sum. Runs 51 and 53 measured the final implementation. Run 54 compared the original `cdeb598` with `b5332ed` and timed voice dispatch. Each row covers five alternating pairs of 900 blocks, with five separate pairs for host process CPU. The pass and percentile columns show medians. Maximum and late counts cover all five passes.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 49 | 9.213 → 9.056 | 21.34 → 21.49 | 1.832 → 1.804 | 1.96 → 1.94 | 3.02 → 2.89 | 5.77 → 6.10 | 48.61 → 40.89 | 2 → 2 | 5 |
+| 50 | 9.239 → 8.865 | 21.61 → 21.06 | 1.850 → 1.791 | 1.97 → 1.89 | 2.98 → 2.87 | 5.89 → 6.03 | 49.32 → 38.77 | 2 → 2 | 5 |
+| 51 | 9.181 → 8.796 | 21.62 → 21.20 | 1.830 → 1.734 | 1.98 → 1.86 | 2.98 → 2.90 | 5.68 → 5.70 | 39.69 → 38.48 | 1 → 1 | 5 |
+| 53 | 9.159 → 8.760 | 21.29 → 20.86 | 1.834 → 1.748 | 1.98 → 1.87 | 2.88 → 2.73 | 5.32 → 5.63 | 50.19 → 39.53 | 1 → 1 | 5 |
+| 54 | 58.803 → 8.732 | 61.65 → 20.63 | 11.751 → 1.730 | 14.21 → 1.87 | 20.50 → 2.84 | 24.40 → 5.99 | 39.96 → 41.24 | 143 → 1 | 5 |
+
+The final two incremental trials saved 4.3% elapsed and 2.0% host CPU. Both had slightly higher P99 and unchanged late counts. All 22,500 block comparisons, 24 oscillator models per run, separate CPU renders and master comparisons matched. Offline timing has no output queue.
+
+Run 54 measured **6.73×** cumulative speedup. Work outside voice dispatch took 0.828416 s of 8.731893 s. That remainder alone exceeded the 0.588031 s budget for 100×. With unchanged non-voice work, free voice rendering would reach 71.0×. This limit assumes the same schedule and remaining processing costs.
+
+Runs 52 and 56 each matched audio, playhead, elapsed ticks, active voice count and track and master meters for 3,280 callbacks. They exercised irregular blocks, voice pressure, master gain, EQ, compressor, delay, chorus and reverb changes. Run 56 also switched automation, preview and outgoing MIDI clock during playback. All 25 clock messages matched at the same samples. The native `dry_span_wake` test compared the state after skipping silent grids by sending impulses through all three effects and checking the output against ordinary processing.
+
+### Reuse of individual voices
+
+Two native probes measured six loops before panning, on the aligned main-output synth path. Of 6,551,925 complete 12-sample voice blocks, 4,381,738 were distinct within their tracks. Storing those unique mono blocks as signed 16-bit samples alone would take 100.3 MiB. This count excludes split grids and sampler voices.
+
+Indexing the previous loop by track, pitch, note start and song position matched 233,172 of 5,489,151 observed blocks (4.25%). Only 56,982 blocks belonged to matching runs of at least 85 grids. Pluck matched 1,762 of 1,710,306 blocks. These are output matches, not proof the oscillator, filter and random states also matched. The comparison already needed the synthesized samples. No playback cache was added.
+
+A separate 960-frame fixture removed split grids. It matched 235,019 of 5,532,386 blocks from the preceding loop. The 960- and 1,024-frame captures differed at 7,656 channel samples, first at frame 102,460. Each matched its own `df04ea1` baseline across 44,236,800 bytes. Changing the callback size would change the reference. The native probes and outputs are in `.tmp/vita/span-neon/{oracle,sequence}/` and the counts in `oracle.log`, `sequence.log` and `aligned.log`.
+
+### Playback snapshot lifetime
+
+A native AddressSanitizer probe forced reclamation at the first opportunity after the renderer returned a snapshot to the UI. The renderer then read the old tempo from freed memory in `Engine::render_block`. Commit `317e18e` compares the tempos before releasing the snapshot. The same probe passed 128 updates. The forced interleaving is confined to `.tmp/vita/span-neon/reclaim/`. This test does not identify the cause of earlier physical crashes.
+
+Run 58 repeated the 3,280 ARM stress callbacks against `df04ea1`, including 25 outgoing clock messages. All comparisons matched. The host build passed 162 tests and storage integration. Run 59 used the original renderer and the corrected candidate with dispatch timers. The units and aggregation match the dry-output table.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 59 | 58.631 → 8.699 | 61.93 → 20.40 | 11.743 → 1.747 | 14.31 → 1.86 | 19.65 → 2.77 | 22.52 → 6.37 | 31.36 → 39.85 | 101 → 1 | 5 |
+
+All 4,500 blocks, 24 oscillator comparisons, ten CPU renders and five master comparisons matched. The five passes took 58.631427 s originally and 8.698819 s after optimization, **6.74× faster** with 67.1% less emulator process CPU time. The worst block rose from 31.36 to 39.85 ms. Voice dispatch took 7.883253 s (90.6%). Everything else took 0.815566 s against a total 100× budget of 0.586314 s. Even with free voice dispatch the remaining work would need another 1.39× speedup. Holding it fixed gives a 71.9× ceiling. Neither calculation rules out a different architecture.
+
+### Safe playback after dry mixing
+
+Both production builds used three primed Safe slots, 1,024 frames and 48 kHz stereo. The 60.340-second captures matched all 11,314 complete 256-frame chunks with no silence or skips. Each had one late render. `b5332ed` had no empty callbacks in 2,973 and `317e18e` had none in 2,971.
+
+The 600.063-second `b5332ed` recording **failed continuity**. There were 36 late renders and no empty callbacks in 28,293. The capture had 17 silent chunks (90.67 ms), 67 skipped chunks and 112,495 matching chunks. The first skip occurred at 345.4 seconds. Local builds overlapped part of the recording. The measurements do not identify which component lost audio.
+
+The final `317e18e` capture ran for **600.905 seconds** without an empty callback in 28,307. One render was late and peak load reached 205%. All 112,670 complete chunks matched the zero-block phase reference within 0.000060 amplitude, with no silent, skipped or unclassified chunks. The two long runs had different host loads. The clean recording does not establish that the snapshot change fixed the earlier gaps.
+
+The verified local production file `build/vita/TwillStudio-span-317e18e.vpk` has SHA-256 `dba203bd2c15029997f5d13044b76b455d8c01f94c8ea3c2bdbd8ee1c5284950`. It uses title `TWIL00001` and NEON without Dev controller or network linkage. These are Vita3K measurements. A 333 MHz physical Vita has not been tested with this build. Evidence is under `.tmp/vita/span-neon/` in `run49.log` through `run54.log`, `run56.log`, `run58.log`, `run59.log`, `tests57.log`, `native54.log`, `asm57.txt`, `live51.log`, `long51.log`, `live57.log` and `long57.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-317e18e` and `audit-span-long-317e18e`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
