@@ -176,6 +176,7 @@ Remove the local `update.pub` and reconfigure with generation zero when returnin
 
     ./build/macos/twill_tests                 # or: ctest --test-dir build/macos
     ./build/macos/twill_tests --update-golden # after an intended change to the sound
+    ctest --test-dir build/host --output-on-failure  # a Linux host build
 
 On a device: copy `build/knulli/twill_tests` and `tests/golden/` over and run it with
 `--golden-dir <dir>`.

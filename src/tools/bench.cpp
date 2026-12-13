@@ -204,6 +204,7 @@ Workload arrangement_workload(Session& s) {
     }
   }
   for (const twill::Clip& c : p.clips) w.notes += int(c.notes.size());
+  w.selected = int(s.app.arrangement().selected_count());
   return w;
 }
 
@@ -302,6 +303,10 @@ CaseResult run_edits(Session& s, const char* name, int reps, const Workload& wor
 }
 
 void show_roll(Session& s) {
+  if (s.app.project().tracks.empty()) {
+    check(false, "the piano roll fixture has no track");
+    return;
+  }
   const auto& arrangement = s.app.project().tracks[0].arrangement;
   if (arrangement.empty()) {
     check(false, "the piano roll fixture has no clip");
@@ -374,7 +379,8 @@ void editor_benchmarks(int w, int h, float scale) {
       s.canvas.take_dirty();
     }
     const Workload workload = roll_workload(s);
-    if (all) check(workload.selected == workload.notes, std::string(name) + ": not every note was selected");
+    if (all) check(workload.notes > 0 && workload.selected == workload.notes,
+                   std::string(name) + ": not every note was selected");
     run_frames(s, name, reps, workload,
                [](int i) { return i % 2 ? uint32_t(twill::kLeft) : uint32_t(twill::kRight); });
   };
@@ -395,7 +401,8 @@ void editor_benchmarks(int w, int h, float scale) {
     s.frame(0);
     s.canvas.take_dirty();
     const Workload workload = roll_workload(s);
-    check(workload.selected == workload.notes, std::string(name) + ": not every note was selected");
+    check(workload.notes > 0 && workload.selected == workload.notes,
+          std::string(name) + ": not every note was selected");
     std::map<uint32_t, int> pitches;
     if (const twill::Clip* clip = s.app.open_clip())
       for (const twill::Note& n : clip->notes) pitches[n.id] = n.pitch;
@@ -477,7 +484,7 @@ void editor_benchmarks(int w, int h, float scale) {
     else select_all_before_last_arrangement(s);
     const Workload workload = arrangement_workload(s);
     const int selected_before = s.app.arrangement().selected_count();
-    check(accepted ? selected_before == workload.clips : selected_before > 0 && selected_before < workload.clips,
+    check(selected_before == (accepted ? workload.clips : workload.clips - workload.tracks),
           std::string(name) + ": the selection does not match the case");
     std::vector<std::vector<twill::Tick>> before;
     for (const twill::Track& t : s.app.project().tracks) {

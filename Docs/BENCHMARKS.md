@@ -15,7 +15,7 @@ Build the Release host benchmark and tests as [BUILDING.md](../BUILDING.md#tools
 Run the command three times on one host and compare the workload lines.
 The editor exit status is 0 only when every editor case redrew and every edit matched its expected result.
 A skipped view redraw, an unexpected edit result, or a failed fixture reports `FAIL` and exits 1.
-Run the tests with `ctest --test-dir build/host --output-on-failure`.
+Run the tests as [BUILDING.md's Tests section](../BUILDING.md#tests) describes.
 The baseline host passed both `twill_tests` and `twill_vita_storage_tests`.
 
 `./build/host/twill_bench <width> <height> <scale>` changes the view size.
@@ -42,7 +42,7 @@ The large arrangement shows 14 visible clips at its start.
 - Arrangement redraws cover the small and large projects with empty and full selections. The full selection is scrolled with the wheel.
 - A clip moves right into an empty bar and left again. Every edit is applied.
 - The full arrangement selection moves right one bar and back. Every edit is applied.
-- All but the last clips cannot move right into the unselected last clips. Every edit is rejected with `No room to move them`.
+- The selection holds 120 of 128 clips, and all but the last clips cannot move right into the unselected last clips. Every edit is rejected with `No room to move them`.
 
 Every case reports its workload, operation count, redraw count, and median and 95th percentile time per operation in microseconds.
 The three baseline runs had identical workload and outcome counts: 100 operations per case, 100 redraws per case, and 100 applied or 100 rejected edits per edit case.
@@ -66,20 +66,20 @@ Median and 95th percentile spreads are shown below; p95 varies most with host sc
 
 Each cell is the run's median / 95th percentile in microseconds per operation.
 
-| Case                                                               | Run 1            | Run 2           | Run 3            |
-| ------------------------------------------------------------------ | ---------------: | --------------: | ---------------: |
-| piano roll redraw: small sparse, unfolded, empty selection         | 495.4 / 1053.9   | 300.0 / 414.7   | 391.2 / 456.5    |
-| piano roll redraw: large sparse, unfolded, empty selection         | 894.4 / 2414.6   | 617.5 / 739.0   | 396.8 / 785.8    |
-| piano roll redraw: large sparse, folded, empty selection           | 944.7 / 4490.6   | 887.0 / 987.8   | 472.7 / 1035.5   |
-| piano roll redraw: large dense, unfolded, empty selection          | 1779.1 / 7214.5  | 1592.7 / 2924.7 | 1093.7 / 2579.8  |
-| piano roll redraw: large dense, folded, empty selection            | 1737.1 / 3837.9  | 1376.7 / 1855.6 | 1221.1 / 1929.4  |
-| piano roll redraw: large dense, unfolded, full selection           | 1694.1 / 4339.1  | 1246.0 / 1873.5 | 1618.6 / 2280.1  |
-| piano roll redraw: large dense, folded, full selection             | 1774.7 / 5247.2  | 1411.6 / 1881.5 | 1579.4 / 3055.7  |
-| piano roll edit: large dense, unfolded, full selection pitch move  | 8644.9 / 22830.8 | 6299.4 / 8166.1 | 6910.6 / 10078.0 |
-| piano roll edit: large dense, folded, full selection pitch move    | 8648.2 / 16076.0 | 6434.8 / 8264.6 | 5434.0 / 8475.8  |
-| arrangement redraw: small sparse, empty selection                  | 835.6 / 993.4    | 579.6 / 1116.6  | 850.5 / 1021.2   |
-| arrangement redraw: large sparse, empty selection                  | 1822.7 / 3886.5  | 1570.5 / 2039.4 | 1343.6 / 2719.2  |
-| arrangement redraw: large sparse, full selection                   | 552.7 / 1093.4   | 789.5 / 1035.1  | 789.1 / 1074.3   |
-| arrangement edit: large, clip move accepted                        | 2872.9 / 3674.9  | 2408.3 / 3246.4 | 2621.5 / 4045.5  |
-| arrangement edit: large, all clips move one bar                    | 2980.7 / 4640.1  | 2606.0 / 4281.6 | 2599.1 / 3040.4  |
-| arrangement edit: large, all but the last clips blocked at the end | 1107.3 / 3936.3  | 800.2 / 1127.0  | 932.4 / 1112.5   |
+| Case                                                               | Run 1           | Run 2           | Run 3           |
+| ------------------------------------------------------------------ | --------------: | --------------: | --------------: |
+| piano roll redraw: small sparse, unfolded, empty selection         | 264.6 / 466.2   | 246.1 / 261.6   | 249.7 / 349.5   |
+| piano roll redraw: large sparse, unfolded, empty selection         | 448.9 / 690.2   | 503.5 / 867.4   | 397.1 / 593.1   |
+| piano roll redraw: large sparse, folded, empty selection           | 496.8 / 843.9   | 570.2 / 877.4   | 469.5 / 705.2   |
+| piano roll redraw: large dense, unfolded, empty selection          | 994.9 / 1748.9  | 1048.0 / 1714.0 | 1169.3 / 1670.4 |
+| piano roll redraw: large dense, folded, empty selection            | 1151.8 / 1749.0 | 1055.6 / 1679.4 | 1099.6 / 1599.2 |
+| piano roll redraw: large dense, unfolded, full selection           | 997.6 / 1752.9  | 1020.4 / 1680.3 | 977.6 / 1426.8  |
+| piano roll redraw: large dense, folded, full selection             | 1018.3 / 1732.1 | 1153.5 / 1705.1 | 1003.6 / 1492.9 |
+| piano roll edit: large dense, unfolded, full selection pitch move  | 5092.2 / 8207.7 | 5335.6 / 7985.4 | 4885.1 / 7045.8 |
+| piano roll edit: large dense, folded, full selection pitch move    | 5373.9 / 8149.3 | 5278.7 / 8150.9 | 5746.3 / 7585.6 |
+| arrangement redraw: small sparse, empty selection                  | 560.9 / 604.8   | 840.6 / 1252.8  | 569.5 / 622.9   |
+| arrangement redraw: large sparse, empty selection                  | 1092.3 / 2194.1 | 2050.1 / 4974.2 | 1088.9 / 1562.7 |
+| arrangement redraw: large sparse, full selection                   | 523.9 / 787.9   | 723.9 / 924.3   | 559.6 / 814.3   |
+| arrangement edit: large, clip move accepted                        | 1782.9 / 3253.8 | 2244.7 / 3071.5 | 1736.8 / 2584.8 |
+| arrangement edit: large, all clips move one bar                    | 1700.8 / 3269.4 | 1656.5 / 3075.3 | 1660.0 / 2051.8 |
+| arrangement edit: large, all but the last clips blocked at the end | 747.6 / 1100.8  | 780.1 / 1089.5  | 584.5 / 849.5   |
