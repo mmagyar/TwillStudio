@@ -69,7 +69,9 @@ class Ensemble {
     const float b = depth_ * 16.0f;
     constexpr uint32_t shift = 32 - kSineLUTBits;
     uint32_t previous[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
-    float offsets[3];
+    float fraction[3];
+    int integral[3];
+    float32x2_t older[3];
     for (size_t j = 0; j < size; ++j) {
       engine_.Start(&c);
       c.Read(left[j]);
@@ -83,10 +85,16 @@ class Ensemble {
         uint32_t fast = (phase_2_ + step) >> shift;
         uint32_t key = (slow << kSineLUTBits) | fast;
         if (key != previous[k]) {
-          offsets[k] = (lut_sine[slow] * a + lut_sine[fast] * b) + 192.0f;
+          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + 192.0f;
+          integral[k] = int(offset);
+          fraction[k] = offset - float(integral[k]);
+          older[k] = c.StereoPair(integral[k] + 1);
           previous[k] = key;
         }
-        return c.StereoTap(offsets[k]);
+        auto curr = c.StereoPair(integral[k]);
+        auto val = vmla_n_f32(curr, vsub_f32(older[k], curr), fraction[k]);
+        older[k] = curr;
+        return val;
       };
       auto wet = vmul_n_f32(tap(0, 0), 0.33f);
       wet = vmla_n_f32(wet, tap(1, 1417339207u), 0.33f);

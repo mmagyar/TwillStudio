@@ -19,12 +19,20 @@ struct Four {
   Four trunc() const { return vcvtq_f32_s32(vcvtq_s32_f32(v)); }
 };
 
-template <bool Scale>
+template <bool Scale, bool Packed = false>
 inline Four cubic(int16x4_t a, int16x4_t b, int16x4_t c, int16x4_t d, Four f) {
   auto ab = vtrn_s16(a, b);
   auto cd = vtrn_s16(c, d);
   auto even = vtrn_s32(vreinterpret_s32_s16(ab.val[0]), vreinterpret_s32_s16(cd.val[0]));
   auto odd = vtrn_s32(vreinterpret_s32_s16(ab.val[1]), vreinterpret_s32_s16(cd.val[1]));
+  if constexpr (Packed) {
+    auto m = vreinterpret_s16_s32(even.val[0]), x = vreinterpret_s16_s32(odd.val[0]);
+    auto y = vreinterpret_s16_s32(even.val[1]), z = vreinterpret_s16_s32(odd.val[1]);
+    auto slope = vsub_s16(y, m), v = vshl_n_s16(vsub_s16(x, y), 1);
+    auto w = vadd_s16(slope, v), t = vadd_s16(vadd_s16(w, v), vsub_s16(z, x));
+    auto half = [](int16x4_t q) { return Four(vcvtq_n_f32_s32(vmovl_s16(q), 1)); };
+    return ((half(t) * f - half(vadd_s16(w, t))) * f + half(slope)) * f + Four(vcvtq_f32_s32(vmovl_s16(x)));
+  }
   auto floats = [](int32x2_t t) { return Four(vcvtq_f32_s32(vmovl_s16(vreinterpret_s16_s32(t)))); };
   Four m = floats(even.val[0]), x = floats(odd.val[0]), y = floats(even.val[1]), z = floats(odd.val[1]);
   if constexpr (Scale) {

@@ -46,6 +46,7 @@
 #include "model/ProjectFile.h"
 #include "platform/null/NullPlatform.h"
 #include "plaits/dsp/engine/wavetable_engine.h"
+#include "plaits/resources.h"
 
 namespace {
 
@@ -4516,6 +4517,23 @@ void test_chiptune_arpeggio() {
   CHECK_MSG(near(freq(out, 3 * 4800 + 600, 3 * 4800 + 4400), root), "held: %.1f Hz", freq(out, 3 * 4800 + 600, 3 * 4800 + 4400));
 }
 
+void test_factory_wave_coefficients() {
+  constexpr int length = 128;
+  constexpr int stride = length + 4;
+  static_assert(WAV_INTEGRATED_WAVES_SIZE % stride == 0);
+  for (int base = 0; base < WAV_INTEGRATED_WAVES_SIZE; base += stride) {
+    for (int i = 0; i < length; ++i) {
+      const auto* wave = plaits::wav_integrated_waves + base + i;
+      const int a = wave[0], b = wave[1], c = wave[2], d = wave[3];
+      const int twice_linear = c - a;
+      const int twice_quadratic = 2 * a - 5 * b + 4 * c - d;
+      const int twice_cubic = d - a + 3 * (b - c);
+      for (int coefficient : {twice_linear, -twice_quadratic, twice_cubic})
+        CHECK(coefficient >= INT16_MIN && coefficient <= INT16_MAX);
+    }
+  }
+}
+
 void test_wavetable_storage() {
   alignas(16) uint8_t memory[4096] = {};
   stmlib::BufferAllocator allocator(memory, sizeof memory);
@@ -6600,6 +6618,7 @@ int main(int argc, char** argv) {
       {"audio_load", test_audio_load},
       {"keep_awake", test_keep_awake},
       {"audio_buffer_setting", test_audio_buffer_setting},
+      {"factory_wave_coefficients", test_factory_wave_coefficients},
       {"wavetable_storage", test_wavetable_storage},
       {"main_output_continuity", test_main_output_continuity},
       {"pluck_string_continuity", test_pluck_string_continuity},

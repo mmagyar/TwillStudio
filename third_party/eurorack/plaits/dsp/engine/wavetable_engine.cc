@@ -71,6 +71,9 @@ void WavetableEngine::Reset() {
 }
 
 void WavetableEngine::LoadUserData(const uint8_t* user_data) {
+#ifdef TWILL_VITA_NEON
+  factory_ = user_data == nullptr;
+#endif
   for (int bank = 0; bank < kNumBanks; ++bank) {
     for (int wave = 0; wave < kNumWavesPerBank; ++wave) {
       int i = bank * kNumWavesPerBank + wave;

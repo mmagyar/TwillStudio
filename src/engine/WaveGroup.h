@@ -85,6 +85,8 @@ struct WaveGroup {
       return gather([&](int i) { return (1.0f / (freq[i] * 131072.0f)) * (0.95f - freq[i]); });
     };
     auto cutoffs = [&]() { return gather([&](int i) { return std::min(128.0f * freq[i], 1.0f); }); };
+    bool factory = true;
+    for (int i = 0; i < count; ++i) factory &= engine[i]->factory_;
     bool steady = true;
     for (int i = 0; i < count; ++i) steady &= freq[i] + df[i] == freq[i];
     F wave_gain = gains(), cutoff = cutoffs();
@@ -137,6 +139,8 @@ struct WaveGroup {
       auto plane = [&](int offset) {
         auto wave = [&](int n) {
           auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
+          if (factory) return twill::neon::cubic<false, true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
+                                                              vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
           return twill::neon::cubic<false>(vld1_s16(ptr(0)), vld1_s16(ptr(1)), vld1_s16(ptr(2)),
                                            vld1_s16(ptr(last)), f);
         };
