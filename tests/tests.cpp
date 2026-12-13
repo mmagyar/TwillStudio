@@ -2906,7 +2906,7 @@ void test_ui_arrangement_move_selection_rejected() {
   const uint32_t id2 = tracks[2].arrangement.at(0).clip_id;
   ui.app.history().set_arrangement(0, {Placement{bar, id0, 0, bar}, Placement{4 * bar, id0, 0, bar}});
   ui.app.history().set_arrangement(1, {Placement{bar, id1, 0, 2 * bar}, Placement{5 * bar, id1, 0, bar}});
-  ui.app.history().set_arrangement(2, {Placement{bar, id2, 0, bar}, Placement{2 * bar + 1, id2, 0, bar}});
+  ui.app.history().set_arrangement(2, {Placement{bar, id2, 0, bar}, Placement{3 * bar - 1, id2, 0, bar}});
   ui.tap(twill::kRight);
   ui.step(twill::kY);
   ui.step(twill::kY | twill::kDown);
@@ -2934,12 +2934,73 @@ void test_ui_arrangement_move_selection_rejected() {
   };
   CHECK(starts(0) == std::vector<Tick>({0, 4 * bar}));
   CHECK(starts(1) == std::vector<Tick>({0, 5 * bar}));
-  CHECK(starts(2) == std::vector<Tick>({0, 2 * bar + 1}));
+  CHECK(starts(2) == std::vector<Tick>({0, 3 * bar - 1}));
   CHECK(ui.app.project().tracks[1].arrangement.front().length == 2 * bar);
   ui.tap(twill::kB, twill::kSelect);
   CHECK(starts(0) == std::vector<Tick>({bar, 4 * bar}));
   CHECK(starts(1) == std::vector<Tick>({bar, 5 * bar}));
-  CHECK(starts(2) == std::vector<Tick>({bar, 2 * bar + 1}));
+  CHECK(starts(2) == std::vector<Tick>({bar, 3 * bar - 1}));
+}
+
+void test_ui_arrangement_move_selection_long_neighbour() {
+  using twill::Placement;
+  UiDriver ui;
+  const Tick bar = 4 * Q;
+  auto& tracks = ui.app.project().tracks;
+  const uint32_t id = tracks[0].arrangement.at(0).clip_id;
+  ui.app.history().set_arrangement(0, {Placement{bar, id, 0, 3 * bar}, Placement{5 * bar, id, 0, bar}});
+  for (int i = 0; i < 6 && ui.app.arrangement().cursor_bar() != 5; ++i) ui.tap(twill::kRight);
+  CHECK(ui.app.arrangement().cursor_bar() == 5);
+  for (int i = 0; i < 40; ++i) ui.step(twill::kY);
+  CHECK_MSG(ui.app.arrangement().selected_count() == 1, "%d selected", ui.app.arrangement().selected_count());
+  ui.step(0);
+  ui.step(twill::kB);
+  ui.step(twill::kB | twill::kLeft);
+  ui.step(twill::kB);
+  ui.step(0);
+  auto starts = [&] {
+    std::vector<Tick> v;
+    for (const Placement& pl : ui.app.project().tracks[0].arrangement) v.push_back(pl.start);
+    return v;
+  };
+  CHECK(starts() == std::vector<Tick>({bar, 4 * bar}));
+  const twill::Project before = ui.app.project();
+  const uint64_t revision = ui.app.history().revision();
+  ui.step(twill::kB);
+  ui.step(twill::kB | twill::kLeft);
+  ui.step(twill::kB);
+  ui.step(0);
+  CHECK(ui.app.project().tracks == before.tracks);
+  CHECK(ui.app.history().revision() == revision);
+  CHECK_MSG(ui.app.arrangement().selected_count() == 1, "%d selected", ui.app.arrangement().selected_count());
+}
+
+void test_ui_arrangement_move_selection_past_stationary() {
+  using twill::Placement;
+  UiDriver ui;
+  const Tick bar = 4 * Q;
+  auto& tracks = ui.app.project().tracks;
+  const uint32_t id0 = tracks[0].arrangement.at(0).clip_id;
+  const uint32_t id1 = tracks[1].arrangement.at(0).clip_id;
+  ui.app.history().set_arrangement(0, {Placement{bar, id0, 0, bar}});
+  ui.app.history().set_arrangement(1, {Placement{2 * bar, id1, 0, bar}});
+  ui.tap(twill::kRight);
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kDown);
+  ui.step(twill::kY);
+  ui.step(0);
+  CHECK_MSG(ui.app.arrangement().selected_count() == 1, "%d selected", ui.app.arrangement().selected_count());
+  for (int i = 0; i < 2; ++i) {
+    ui.step(twill::kB);
+    ui.step(twill::kB | twill::kRight);
+    ui.step(twill::kB);
+    ui.step(0);
+  }
+  CHECK(ui.app.project().tracks[0].arrangement.size() == 1 &&
+        ui.app.project().tracks[0].arrangement.front().start == 3 * bar);
+  CHECK(ui.app.project().tracks[1].arrangement.size() == 1 &&
+        ui.app.project().tracks[1].arrangement.front().start == 2 * bar);
+  CHECK_MSG(ui.app.arrangement().selected_count() == 1, "%d selected", ui.app.arrangement().selected_count());
 }
 
 void test_ui_arrangement_move_selection_before_start() {
@@ -6924,6 +6985,8 @@ int main(int argc, char** argv) {
       {"ui_arrangement_selection", test_ui_arrangement_selection},
       {"ui_arrangement_move_selection_touching", test_ui_arrangement_move_selection_touching},
       {"ui_arrangement_move_selection_rejected", test_ui_arrangement_move_selection_rejected},
+      {"ui_arrangement_move_selection_long_neighbour", test_ui_arrangement_move_selection_long_neighbour},
+      {"ui_arrangement_move_selection_past_stationary", test_ui_arrangement_move_selection_past_stationary},
       {"ui_arrangement_move_selection_before_start", test_ui_arrangement_move_selection_before_start},
       {"ui_arrangement_y_on_release", test_ui_arrangement_y_on_release},
       {"ui_arrangement_y_hold_selects", test_ui_arrangement_y_hold_selects},

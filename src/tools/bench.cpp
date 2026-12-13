@@ -7,16 +7,13 @@
 #endif
 #include <chrono>
 #include <cstdio>
-#include <ctime>
 #include <cstdlib>
-#include <string>
+#include <ctime>
 #include <thread>
 #include <vector>
 
 #include "app/App.h"
-#define private public
 #include "app/ArrangementView.h"
-#undef private
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "gfx/Canvas.h"
@@ -29,13 +26,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 double thread_cpu_us() {
-#if defined(__linux__) || defined(__APPLE__)
   timespec ts{};
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
   return double(ts.tv_sec) * 1e6 + double(ts.tv_nsec) / 1e3;
-#else
-  return std::chrono::duration<double, std::micro>(Clock::now().time_since_epoch()).count();
-#endif
 }
 
 // TWILL_RT=1: real-time scheduling for the rendering thread and the helpers, as the app has on a
@@ -69,14 +62,11 @@ void time(const char* what, int reps, F&& f) {
 // two one each, so the selection is always three clips.
 void arrangement_moves() {
   constexpr twill::Tick bar = 4 * twill::kTicksPerQuarter;
-  for (int placements : {100, 1000}) {
+  for (int placements : {16, 100, 1000}) {
     twill::NullPlatform platform(1024, 768, 2.0f);
     twill::Project project;
-    project.loop = false;
     for (int t = 0; t < 3; ++t) {
-      twill::Track track;
-      track.name = "Track " + std::to_string(t + 1);
-      project.tracks.push_back(track);
+      project.tracks.emplace_back();
       twill::Clip& clip = project.add_clip(t, bar);
       const int count = t == 0 ? placements - 2 : 1;
       for (int i = 0; i < count; ++i)
@@ -85,8 +75,32 @@ void arrangement_moves() {
     platform.write_file(twill::App::kAutosaveName, twill::save_project(project));
     twill::App app(platform);
     app.start();
+    const bool loaded = app.project().tracks.size() >= 3 &&
+                        app.project().tracks[0].arrangement.size() == size_t(placements - 2) &&
+                        app.project().tracks[1].arrangement.size() == 1 &&
+                        app.project().tracks[2].arrangement.size() == 1;
+    if (!loaded) {
+      std::printf("arrangement move, %d placements: fixture failed to load\n", placements);
+      app.stop();
+      continue;
+    }
+    twill::Canvas canvas;
+    canvas.resize(1024, 768);
+    twill::InputState in;
+    auto frame = [&](uint32_t held) {
+      platform.set_held(held);
+      platform.advance_ms(16);
+      platform.poll_input(in);
+      app.frame(in, canvas);
+      canvas.take_dirty();
+    };
+    frame(0);
+    frame(twill::kY);
+    frame(twill::kY | twill::kDown);
+    frame(twill::kY);
+    frame(twill::kY | twill::kDown);
+    frame(0);
     twill::ArrangementView& view = app.arrangement();
-    view.sel_ = {{0, 0}, {1, 0}, {2, 0}};
     for (int warmup = 0; warmup < 3; ++warmup) {
       view.move_selection(1);
       view.move_selection(-1);
@@ -94,16 +108,23 @@ void arrangement_moves() {
     std::vector<double> times;
     bool valid = view.selected_count() == 3;
     for (int i = 0; i < 60; ++i) {
+      uint64_t revision = app.history().revision();
       const double right_start = thread_cpu_us();
-      valid = view.move_selection(1) && valid;
+      const bool moved_right = view.move_selection(1);
       times.push_back(thread_cpu_us() - right_start);
+      valid = valid && moved_right && app.history().revision() > revision &&
+              app.project().tracks[0].arrangement.front().start == bar &&
+              app.project().tracks[1].arrangement.front().start == bar &&
+              app.project().tracks[2].arrangement.front().start == bar;
+      revision = app.history().revision();
       const double left_start = thread_cpu_us();
-      valid = view.move_selection(-1) && valid;
+      const bool moved_left = view.move_selection(-1);
       times.push_back(thread_cpu_us() - left_start);
+      valid = valid && moved_left && app.history().revision() > revision &&
+              app.project().tracks[0].arrangement.front().start == 0 &&
+              app.project().tracks[1].arrangement.front().start == 0 &&
+              app.project().tracks[2].arrangement.front().start == 0;
     }
-    valid = valid && app.project().tracks[0].arrangement.front().start == 0 &&
-            app.project().tracks[1].arrangement.front().start == 0 &&
-            app.project().tracks[2].arrangement.front().start == 0;
     std::sort(times.begin(), times.end());
     std::printf("arrangement move, %d placements, 3 selected: median %.1f us CPU, %.1f-%.1f us (%zu moves)%s\n",
                 placements, times[times.size() / 2], times.front(), times.back(), times.size(),
