@@ -576,6 +576,30 @@ A diagnostic build recorded every stereo sample after the Safe callback copied i
 
 The verified local production file `build/vita/TwillStudio-span-7e13564.vpk` has SHA-256 `a01ff155ea5e383c685b6aedb2ed3b4dff4fb74f98c60cc93d63f13011d68aab`. It contains no recorder, Dev controller or network linkage. These Vita3K results do not establish physical 333 MHz performance. See `.tmp/vita/span-neon/` for `normal101.log`, `live101.log`, `long101.log`, `open106.log`, `run107.log`, `live108.log`, `live109.log` and `full108.ts`.
 
+### Split grids, mix layout and host load
+
+The 1,024-frame callback can end partway through a 12-frame synthesis grid. Two experiments tried to avoid a serial bottleneck there. One appended the partial grid to the previous worker dispatch after probing for notes, loop boundaries and spare workspace. The other issued a separate parallel dispatch when a grid began but would finish in the next callback. Both kept the callback size unchanged.
+
+Runs 110 and 111 included the Pad and dispatch improvements against `a9d545f`. Runs 112 onward isolated the changes against `7e13564`. Each row shows five alternating pairs with separate elapsed and host CPU totals, median pass and percentile values, overall maximum, late counts and elapsed wins.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 110 | 8.276 → 7.753 | 18.92 → 19.26 | 1.645 → 1.530 | 1.76 → 1.61 | 2.55 → 2.41 | 5.27 → 5.16 | 49.74 → 37.35 | 2 → 3 | 5 |
+| 111 | 8.338 → 7.947 | 19.19 → 19.28 | 1.689 → 1.598 | 1.77 → 1.68 | 2.68 → 2.59 | 5.55 → 5.28 | 50.03 → 48.12 | 2 → 1 | 5 |
+| 112 | 7.920 → 7.837 | 18.49 → 19.28 | 1.594 → 1.569 | 1.68 → 1.64 | 2.60 → 2.55 | 5.95 → 5.43 | 49.36 → 41.20 | 1 → 1 | 4 |
+| 113 | 7.945 → 7.790 | 18.57 → 19.25 | 1.614 → 1.566 | 1.70 → 1.64 | 2.68 → 2.67 | 5.43 → 5.16 | 49.00 → 45.56 | 2 → 1 | 5 |
+| 115 | 7.929 → 7.748 | 18.78 → 19.04 | 1.572 → 1.544 | 1.67 → 1.64 | 2.59 → 2.58 | 5.24 → 4.89 | 46.13 → 36.84 | 1 → 1 | 5 |
+| 116 | 7.953 → 7.896 | 19.24 → 19.33 | 1.580 → 1.572 | 1.65 → 1.65 | 2.61 → 2.58 | 5.53 → 5.39 | 43.00 → 38.37 | 1 → 1 | 3 |
+| 119 | 8.017 → 8.011 | 18.65 → 18.94 | 1.625 → 1.585 | 1.68 → 1.68 | 2.59 → 2.59 | 5.80 → 5.42 | 48.58 → 38.41 | 1 → 1 | 3 |
+| 121 | 7.950 → 7.903 | 18.78 → 19.26 | 1.566 → 1.572 | 1.65 → 1.66 | 2.50 → 2.50 | 5.48 → 5.47 | 48.22 → 38.82 | 2 → 1 | 4 |
+| 122 | 7.907 → 7.934 | 18.85 → 19.06 | 1.560 → 1.581 | 1.66 → 1.67 | 2.54 → 2.51 | 5.86 → 5.62 | 47.55 → 35.47 | 1 → 1 | 1 |
+
+Appending the partial grid (110, 113, 115) won ten isolated pairs and reduced elapsed time by 2.1%, but increased host CPU by 2.5%. The second dispatch (111, 112, 116) saved less than 1% in isolation and also raised CPU. The extra event probe and worker state were left out. Run 114 matched 8,080 stress callbacks and 25 MIDI clocks.
+
+Run 119 aligned voice output to 16 bytes. Run 121 stored all voices for each grid together. Run 122 grouped them in tiles of four grids. The first grid-major prototype (117) still read the old layout on the ordinary effects path. The comparison caught 48 mismatches by block 225. That run was excluded and the queued tile variant (118) was replaced before execution. Both corrected layouts matched, but none of the three variants saved 1% elapsed time and all increased CPU. The nine valid timing runs matched 40,500 paired blocks. Logs are under `.tmp/vita/span-neon/`.
+
+Run 120 used the unmodified production VPK while three benchmark builds ran on the host. It had 34 late renders and **5 empty callbacks of 2,882**. The 60.191-second capture had six quiet intervals totaling 96 ms, longest 64 ms. Against the two-block phase reference, 11,268 complete chunks matched, 18 were silent and nine were skipped. No chunks were unclassified. The ten-minute pass therefore does not establish uninterrupted playback under competing host load. See `live120.log` and `.tmp/vita3k/audit-span-busy-7e13564.f32`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
