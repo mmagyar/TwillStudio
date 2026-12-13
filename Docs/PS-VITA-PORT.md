@@ -777,6 +777,98 @@ All 20 host captures matched their phase references after accounting for the lis
 
 Trial 204 alternated the normal `20ab959` package and the diagnostic for five more 22-second pairs on CPUs 1–3. Production reported 9/5,743 empty callbacks and 20 late renders. Two production captures had silence immediately after the first 1,024 frames, lasting 21.33 and 42.67 ms respectively. The other three had no interior silence. In total 20,896 chunks matched, 12 were silent and two were skipped. The diagnostic reported 9/5,755 empty callbacks and 13 late renders. Eight misses needed the first audible buffer and one needed the second. Its host traces had 20,901 matched chunks, four silent and one skipped. Production logs alone cannot locate all nine misses.
 
+### Separating Pluck noise from feedback
+
+When dispersion noise has zero gain, the next string sample does not depend on the noise state.
+Trial 208 updated the random streams and filter state in a second pass to reduce the live values inside the feedback loop.
+Trial 209 also combined the feedback steps into one loop over 96 samples.
+Trial 210 advanced all three random streams between grids with a precomputed linear recurrence.
+Each compared five alternating passes against `20ab959`.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 208 | 8.495 → 8.511 | 19.55 → 20.16 | 1.677 → 1.681 | 1.77 → 1.73 | 2.90 → 2.88 | 5.61 → 5.79 | 48.74 → 36.97 | 1 → 1 | 2 |
+| 209 | 8.416 → 8.361 | 22.04 → 20.71 | 1.677 → 1.663 | 1.75 → 1.74 | 2.81 → 2.86 | 5.85 → 6.26 | 51.28 → 41.05 | 1 → 1 | 3 |
+| 210 | 10.012 → 9.914 | 20.96 → 21.67 | 1.820 → 1.807 | 1.83 → 1.87 | 3.16 → 3.27 | 6.84 → 6.55 | 48.06 → 43.47 | 6 → 4 | 4 |
+
+All 13,500 paired blocks matched, along with 24 oscillator tests, ten CPU renders and five master comparisons per trial.
+None saved 1% elapsed time.
+Trial 209 reduced host CPU 6.0% but won only three pairs and increased P99.
+The production loop remains unchanged.
+
+### Preparing the first Safe render in Vita3K
+
+`06bdd1f` adds [an opt-in Vita3K warmup](../BUILDING.md#optional-vita3k-audio-warmup).
+The UI prepares a separate 12-voice engine with silent sample data.
+The Safe producer renders three 1,024-frame Demo blocks into private scratch space and destroys that engine before producing real audio.
+The player's 64 voices, project, random streams, song clock and queues are separate.
+No discarded audio is replayed.
+The direct callback and Low never run the warmup.
+The normal hardware build leaves it off.
+
+This isolates preparation from the producer's 250 ms priming wait.
+The discarded renders still count against that wait.
+Every run used the same three Safe slots.
+The control and candidates shared logical CPUs 1–3 with a concurrent native Demo renderer as in trial 199.
+Each row covers five launches, rotating the order within each trial.
+The first-render time is the median render cost of the first buffer containing sound.
+Empty counts include startup.
+Silent and skipped chunks exclude leading and trailing silence.
+
+| Trial | Version | Seconds each | First render ms | Three slots primed | Late | Empty callbacks | Matched / silent / skipped chunks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 207 | Control | 6 | 60.088 | 5/5 | 20 | 7/1,984 | 5,893 / 16 / 1 |
+| 207 | Solo warmup | 6 | 34.736 | 5/5 | 15 | 0/1,968 | 5,926 / 0 / 0 |
+| 207 | Two warmup helpers | 6 | 35.273 | 5/5 | 18 | 0/1,897 | 5,926 / 0 / 0 |
+| 211 | Control | 22 | 95.774 | 5/5 | 29 | 23/5,702 | 20,831 / 25 / 2 |
+| 211 | Solo warmup | 22 | 38.906 | 5/5 | 36 | 0/5,676 | 20,920 / 6 / 3 |
+| 213 | Normal 20ab959 | 6 | — | 5/5 | 37 | 38/1,827 | 5,784 / 61 / 2 |
+| 213 | Opt-in candidate | 6 | — | 5/5 | 42 | 11/1,800 | 5,891 / 35 / 3 |
+| 215 | Opt-in candidate | 6 | — | 5/5 | 42 | 7/1,751 | 5,886 / 17 / 5 |
+| 215 | Start warmup at bar five | 6 | — | 2/5 | 40 | 10/1,783 | 5,905 / 19 / 5 |
+
+The timing builds in 207 and 211 held the temporary engine until audio closed.
+Solo preparation took 2.2–8.0 ms and its discarded renders took 131.6–196.4 ms.
+Two additional helpers took 61.3–80.0 ms just to prepare with no further reduction in misses.
+Trials 213 and 215 used the candidate with immediate cleanup and no per-buffer diagnostic timers.
+In 213 the candidate missed fewer callbacks in four pairs but still missed at least one in every launch.
+The alternative starting in the denser fifth bar exceeded the priming timeout in three launches.
+It was rejected.
+Host load varied between trials.
+A clean application queue did not ensure a gap-free host capture.
+
+### Checking both 06bdd1f packages
+
+Clean builds with Dev disabled used title `TWIL00001`, NEON and no Dev controller, libsodium or SceNet linkage.
+Both passed archive and revision checks.
+The host suite passed 166 tests and the storage integration target.
+The zero-helper batch test compared six seconds of audio with unbatched output at two callback sizes.
+
+| Local file in build/vita | Bytes | SHA-256 |
+| --- | --- | --- |
+| TwillStudio-span-06bdd1f.vpk | 3,738,774 | `7d96cedc694fb05f405b5cba51e379f61b6cc359b3fad638b251c96944615dab` |
+| TwillStudio-vita3k-06bdd1f.vpk | 3,739,868 | `53d7469b79670988805b81f0230b61c40b0e9bffe3c443ae03284d89a3ee11ab` |
+
+Trial 218 alternated five 22-second launches per package under the same concurrent rendering workload.
+All ten primed three slots.
+Warmup reduced empty callbacks in every pair, from 27/5,613 to 2/5,600 overall.
+Late renders fell from 66 to 61.
+The normal host captures had 20,809 matched chunks, 46 silent and five skipped.
+Warmup had 20,889 matched, 16 silent and six skipped.
+No chunks were unclassified.
+
+| Ordinary Safe playback | Seconds | Peak load | Late | Empty callbacks | Matched / silent / skipped chunks |
+| --- | --- | --- | --- | --- | --- |
+| Default | 60.244 | 323% | 5 | 1/2,944 | 11,296 / 0 / 2 |
+| Warmup | 60.324 | 220% | 5 | 1/2,945 | 11,304 / 7 / 2 |
+| Warmup | 600.847 | 137% | 3 | 0/28,297 | 112,658 / 1 / 0 |
+
+All three sessions used 48 kHz stereo with 1,024-frame blocks and three primed slots.
+The long host capture contained 5.33 ms of silence despite zero application underruns.
+The warmup changes startup work only.
+The last direct rendering speed comparison remains 7.27×.
+Neither package was tested on a physical Vita.
+
 Across the 55 instrumented launches in 199–204, 68 empty callbacks needed the first audible buffer, 14 needed the second and one needed the third. These counts apply to the controlled native-render workload. Concurrent builds also produced gaps later in playback. The diagnostic changes remain outside the normal package. Evidence is in `.tmp/vita/span-neon/duel199.log` through `duel204.log` and the corresponding `.tmp/vita3k/live-duel*/` guest logs.
 
 ### Earlier single-thread experiments

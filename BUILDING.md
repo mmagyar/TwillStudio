@@ -103,6 +103,15 @@ Input files and sample decoding must fit in the available Vita heap. See [the Vi
 The port supports audio output. MIDI, microphone capture, and touch are disabled.
 Vita uses the standard SDL2 64-voice pool with no separate synth cap. Low requests 512 frames and Safe requests 1024 frames.
 
+### Optional Vita3K audio warmup
+
+For cold playback stalls in Vita3K, configure with `cmake --preset vita -DTWILL_VITA_DEV=OFF -DTWILL_VITA3K_WARMUP=ON`, then run `cmake --build --preset vita`.
+This replaces the local `build/vita/TwillStudio.vpk` and uses the same title ID and data directory. Test it in a separate emulator profile.
+
+The first 1,024-frame Safe open runs three discarded blocks on a temporary engine before filling the usual three slots.
+This adds startup time and temporarily uses more memory. It can reduce early misses under CPU contention. Low bypasses it.
+The option defaults to off. CMake remembers the choice, so set `-DTWILL_VITA3K_WARMUP=OFF` when returning to hardware builds.
+
 ### Vita Dev diagnostics
 
 Build `TwillDev.vpk` with `cmake --preset vita -DTWILL_VITA_DEV=ON` followed by `cmake --build --preset vita`.
