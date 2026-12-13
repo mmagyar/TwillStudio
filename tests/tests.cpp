@@ -2734,6 +2734,7 @@ void test_ui_roll_selection_highlights() {
   ui.tap(twill::kR, twill::kSelect);
   redraw();
   CHECK(roll.selection().size() == 2);
+  if (roll.selection().size() != 2) return;
   const twill::Note* pasted0 = note(roll.selection()[0]);
   const twill::Note* pasted1 = note(roll.selection()[1]);
   CHECK(pasted0 && pasted1);
