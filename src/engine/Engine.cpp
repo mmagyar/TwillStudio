@@ -1622,6 +1622,7 @@ void Engine::render_block(float* out, int frames) {
   Command cmd;
   Snapshot* s;
   while (incoming_.pop(s)) {
+    const bool reanchor = !snap_ || (tempo_override_ <= 0 && snap_->tempo != s->tempo);
     if (snap_) {
       // Hand the old snapshot back for the UI thread to free; hold it if the queue is full.
       bool held = outgoing_.push(snap_);
@@ -1638,7 +1639,7 @@ void Engine::render_block(float* out, int frames) {
       }
     }
     // A tempo change takes effect from here: re-anchor the tick position.
-    if (!snap_ || (tempo_override_ <= 0 && snap_->tempo != s->tempo)) {
+    if (reanchor) {
       anchor_tick_ = tick_;
       anchor_clock_ = clock_;
     }
