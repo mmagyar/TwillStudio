@@ -64,6 +64,7 @@ class String {
       size_t size, bool unexcited = false, uint32_t* random = nullptr);
 
  private:
+  friend class StringEngine;
   void Prepare(float f0, float amount, float brightness, float damping);
   bool prepared_;
   float last_f0_, last_amount_, last_brightness_, last_damping_;

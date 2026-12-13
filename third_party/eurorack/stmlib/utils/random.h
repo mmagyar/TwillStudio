@@ -57,6 +57,22 @@ class Random {
   }
 
 #ifdef TWILL_VITA_NEON
+  template <size_t N>
+  static inline uint32x4_t ParallelSeeds(uint32_t state) {
+    constexpr auto jump = [](uint32_t x, size_t count) {
+      for (size_t i = 0; i < count; ++i) x = 1664525u * x + 1013904223u;
+      return x;
+    };
+    constexpr uint32x4_t offset = {0, jump(0, N), jump(0, 2 * N), 0};
+    constexpr uint32x4_t scale = {1, jump(1, N) - offset[1], jump(1, 2 * N) - offset[2], 0};
+    return vmlaq_n_u32(offset, scale, state);
+  }
+
+  static inline float32x4_t ParallelFloat(uint32x4_t& state) {
+    state = vmlaq_n_u32(vdupq_n_u32(1013904223u), state, 1664525u);
+    return vcvtq_n_f32_u32(state, 32);
+  }
+
   static inline float32x4_t Four(uint32_t& state) {
     constexpr uint32_t a = 1664525u, b = 1013904223u;
     constexpr uint32_t b2 = b * a + b, b3 = b2 * a + b;

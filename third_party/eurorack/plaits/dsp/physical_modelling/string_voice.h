@@ -57,6 +57,7 @@ class StringVoice {
       size_t size, uint32_t* random = nullptr);
   
  private:
+  friend class StringEngine;
   stmlib::Svf excitation_filter_;
   String string_;
   size_t remaining_noise_samples_;

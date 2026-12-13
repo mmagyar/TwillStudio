@@ -4501,6 +4501,33 @@ void test_wavetable_storage() {
   CHECK(std::all_of(next, next + remaining, [](uint8_t x) { return x == 0x5a; }));
 }
 
+void test_pluck_string_continuity() {
+  twill::PlaitsVoice reference, candidate;
+  twill::MacroParams p;
+  constexpr int n = twill::PlaitsVoice::kBlockSize;
+  float main[n], aux[n], actual[n], other[n];
+  for (int i = 0; i < 15000; ++i) {
+    const int phase = i % 2500;
+    if (i % 233 == 0) {
+      reference.note_on();
+      candidate.note_on();
+      p.note = float(28 + (i / 233) % 54);
+    }
+    p.engine = phase < 2350 ? 19 : phase < 2400 ? 6 : phase < 2450 ? 13 : 19;
+    p.harmonics = phase < 1800 ? 0.5f : phase < 2000 ? 0.97f : phase < 2100 ? 0.13f : 0.71f;
+    p.morph = 0.1f + float(i / 2500) * 0.1f;
+    p.timbre = float(i / 2500) * 0.2f;
+    reference.render(p, main, aux, n);
+    if (p.engine == 19 && phase % 109 < 102) {
+      candidate.render_main(p, actual);
+    } else {
+      candidate.render(p, actual, other, n);
+      CHECK(std::memcmp(aux, other, sizeof aux) == 0);
+    }
+    CHECK(std::memcmp(main, actual, sizeof main) == 0);
+  }
+}
+
 void test_main_output_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -6547,6 +6574,7 @@ int main(int argc, char** argv) {
       {"audio_buffer_setting", test_audio_buffer_setting},
       {"wavetable_storage", test_wavetable_storage},
       {"main_output_continuity", test_main_output_continuity},
+      {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},
       {"ui_roll_fine_nudge", test_ui_roll_fine_nudge},

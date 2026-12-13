@@ -66,6 +66,8 @@ enum FrequencyApproximation {
 
 class DCBlocker {
  public:
+  float& last_input() { return x_; }
+  float& last_output() { return y_; }
   DCBlocker() { }
   ~DCBlocker() { }
   

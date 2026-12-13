@@ -51,6 +51,7 @@ class StringEngine : public Engine {
       bool* already_enveloped);
 
  private:
+  bool Steady(const EngineParameters& p, float* out);
   StringVoice voice_[kNumStrings];
 
   float f0_[kNumStrings];
