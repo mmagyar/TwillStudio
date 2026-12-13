@@ -224,32 +224,33 @@ void ArrangementView::delete_selection() {
 bool ArrangementView::move_selection(int step) {
   const Tick by = step * bar_ticks();
   const auto& tracks = app_.project().tracks;
+  std::map<int, std::vector<Tick>> selected;
+  for (const auto& it : sel_) selected[it.first].push_back(it.second);
+  for (auto& [t, starts] : selected) std::sort(starts.begin(), starts.end());
   // All or nothing: none before bar 1, none onto a clip that isn't moving.
   std::map<int, std::vector<Placement>> after;
-  for (int t = 0; t < int(tracks.size()); ++t) {
+  for (const auto& [t, starts] : selected) {
+    if (t < 0 || t >= int(tracks.size())) continue;
     bool any = false;
     std::vector<Placement> arr = tracks[size_t(t)].arrangement;
     for (Placement& pl : arr)
-      if (std::find(sel_.begin(), sel_.end(), std::make_pair(t, pl.start)) != sel_.end()) {
+      if (std::binary_search(starts.begin(), starts.end(), pl.start)) {
         pl.start += by;
         any = true;
         if (pl.start < 0) return false;
       }
     if (!any) continue;
-    for (size_t i = 0; i < arr.size(); ++i)
-      for (size_t j = i + 1; j < arr.size(); ++j)
-        if (arr[i].start < arr[j].start + arr[j].length && arr[j].start < arr[i].start + arr[i].length) {
-          app_.message("No room to move them");
-          return false;
-        }
+    std::sort(arr.begin(), arr.end(), [](const Placement& a, const Placement& b) { return a.start < b.start; });
+    for (size_t i = 1; i < arr.size(); ++i)
+      if (arr[i - 1].start + arr[i - 1].length > arr[i].start) {
+        app_.message("No room to move them");
+        return false;
+      }
     after[t] = std::move(arr);
   }
   EditHistory& h = app_.history();
   h.begin_group();
-  for (auto& [t, arr] : after) {
-    std::sort(arr.begin(), arr.end(), [](const Placement& a, const Placement& b) { return a.start < b.start; });
-    h.set_arrangement(t, arr);
-  }
+  for (auto& [t, arr] : after) h.set_arrangement(t, arr);
   h.end_group();
   for (auto& it : sel_) it.second += by;
   return true;
