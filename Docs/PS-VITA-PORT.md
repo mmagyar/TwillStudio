@@ -656,6 +656,79 @@ Run 158 repeated the one-minute layouts in reverse order with the separate full-
 
 These layouts limit where the host processes can run. They do not model a Vita clock speed or reproduce the competing builds in run 120. The one-minute results are individual observations. See `.tmp/vita/span-neon/placement156.log` through `placement158.log` and the matching `.tmp/vita3k/placement*.f32` captures.
 
+### Rendering eight Pluck grids together
+
+`20ab959` reduced default-song elapsed time by **2.1%** and host emulator CPU by **3.7%** against `7e13564` in Vita3K. It won all ten alternating pairs (174 and 175). P95 fell in both trials, but P99 rose in both. The late count stayed at three across the ten passes. Bars 1–2 took 1.0% longer. Bars 3–4, 5–6 and 7–8 took 2.4%, 2.4% and 3.5% less time respectively. With all five synth tracks set to Pluck (179 and 181), all ten pairs were faster. Elapsed time fell 14.0% and CPU fell 16.6%. Late renders increased from three to four.
+
+The Vita path keeps string filter history in NEON lanes for eight consecutive 12-frame grids. It prepares the delay taps once, filters 96 excitation samples per string and processes the limiter across the run. Each grid still advances its random streams separately. An unexcited third string at zero frequency can stay dormant. The code preserves the last grid in the shared scratch memory that other models can reuse.
+
+The run stays inside an existing voice job. The first seven grids use ordinary rendering so a delayed retrigger has passed. The run requires stable unmodulated controls, Main output and enough remaining grids to finish without crossing gate release or voice retirement. Sends, meters, voice retirement and mix order still update per grid. Safe still uses three 1,024-frame slots and two helpers.
+
+The table reports five alternating pairs per row. Elapsed and host CPU are totals in seconds. Pass and block percentiles are medians, Max is the largest block, and Wins counts faster candidate passes. Runs 163, 169, 179 and 181 used the Pluck-heavy song. All other rows used the default song. Only 182 compared against the original `cdeb598`.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 159 | 7.898 → 8.047 | 19.44 → 19.19 | 1.568 → 1.591 | 1.65 → 1.64 | 2.51 → 2.54 | 5.69 → 7.11 | 42.01 → 34.61 | 2 → 2 | 0 |
+| 160 | 7.787 → 7.836 | 19.09 → 19.12 | 1.525 → 1.542 | 1.62 → 1.64 | 2.47 → 2.59 | 5.22 → 5.56 | 41.95 → 39.60 | 1 → 1 | 0 |
+| 161 | 8.904 → 8.843 | 21.64 → 20.99 | 1.731 → 1.736 | 1.84 → 1.83 | 2.96 → 3.08 | 5.93 → 6.20 | 43.16 → 34.70 | 2 → 1 | 4 |
+| 162 | 9.032 → 8.999 | 21.49 → 20.87 | 1.785 → 1.768 | 1.92 → 1.86 | 2.89 → 3.07 | 6.09 → 6.30 | 52.99 → 46.41 | 2 → 1 | 3 |
+| 163 | 10.196 → 9.622 | 26.30 → 24.36 | 2.053 → 1.923 | 2.25 → 2.09 | 3.34 → 3.06 | 4.04 → 3.97 | 40.45 → 35.25 | 1 → 1 | 5 |
+| 164 | 8.452 → 8.251 | 20.21 → 19.50 | 1.676 → 1.644 | 1.79 → 1.71 | 2.77 → 2.73 | 5.81 → 5.86 | 50.86 → 40.41 | 1 → 1 | 5 |
+| 165 | 8.287 → 8.191 | 20.18 → 19.94 | 1.648 → 1.634 | 1.73 → 1.72 | 2.70 → 2.65 | 5.25 → 6.28 | 48.28 → 35.15 | 1 → 1 | 4 |
+| 168 | 8.242 → 8.175 | 19.76 → 19.89 | 1.653 → 1.626 | 1.75 → 1.71 | 2.69 → 2.69 | 5.48 → 5.77 | 41.77 → 36.58 | 1 → 2 | 4 |
+| 169 | 10.196 → 9.603 | 27.07 → 24.23 | 2.046 → 1.915 | 2.21 → 2.10 | 3.26 → 3.03 | 4.00 → 3.65 | 44.80 → 33.16 | 2 → 1 | 5 |
+| 172 | 8.459 → 8.314 | 19.82 → 19.82 | 1.693 → 1.649 | 1.80 → 1.73 | 2.74 → 2.65 | 5.81 → 5.75 | 41.76 → 45.03 | 2 → 1 | 5 |
+| 173 | 8.300 → 8.303 | 19.85 → 20.17 | 1.667 → 1.650 | 1.77 → 1.73 | 2.66 → 2.65 | 5.49 → 6.06 | 46.07 → 32.86 | 2 → 1 | 3 |
+| 174 | 8.392 → 8.187 | 19.75 → 19.31 | 1.690 → 1.616 | 1.79 → 1.69 | 2.69 → 2.60 | 5.75 → 6.21 | 48.04 → 35.33 | 1 → 1 | 5 |
+| 175 | 8.629 → 8.482 | 20.17 → 19.15 | 1.663 → 1.633 | 1.76 → 1.70 | 2.70 → 2.60 | 5.86 → 6.30 | 41.84 → 41.88 | 2 → 2 | 5 |
+| 179 | 10.304 → 8.822 | 26.46 → 21.86 | 2.042 → 1.737 | 2.24 → 1.90 | 3.24 → 2.88 | 4.10 → 3.70 | 45.34 → 34.74 | 1 → 1 | 5 |
+| 181 | 10.178 → 8.796 | 26.26 → 22.11 | 2.012 → 1.722 | 2.22 → 1.89 | 3.31 → 2.89 | 3.96 → 3.85 | 82.49 → 70.44 | 2 → 3 | 5 |
+| 182 | 58.339 → 8.019 | 62.12 → 19.08 | 11.635 → 1.612 | 14.27 → 1.66 | 19.31 → 2.59 | 21.89 → 6.19 | 29.91 → 38.44 | 75 → 1 | 5 |
+
+Direct oscillator calls for five models (159) or only Pad and Pluck (160) lost every pair. The first three-string kernel used eight grids (161, 163, 168, 169) or sixteen (162). Run 165 specialized the eight-grid loop at compile time. Run 164 also handled a dormant third string. Separate eight-grid output loops with and without that option (172 and 173) gave smaller gains. The final implementation shares the existing output loop.
+
+The 16 timed runs matched all 72,000 paired audio blocks. Each also passed 24 oscillator comparisons, ten whole-song CPU renders and five master tests. A source comparison caught a missing render call in the scratch timing wrapper for 180 before launch. The corrected wrapper ran as 182. Run 178 matched 10,480 ARM stress callbacks, including 2,400 with changing Pluck parameters, pitches, outputs and model switches. All 25 MIDI clocks matched. Both host test targets passed with 166 application tests. Zeroing the first sample in the eighth batched Pluck grid in a separate host build made `pluck_batch_releases` fail. Native default, edited and pressure audio and state matched the previous build.
+
+Run 182 measured **7.27×** against the original (58.339471 → 8.019324 s), with 69.3% lower host CPU. The earlier 7.57× came from another session. The paired comparisons above isolate the new change. Voice dispatch took 7.201300 s (89.8%). The remaining 0.818024 s exceeded the 100× budget of 0.583395 s, both in aggregate and in each pair. With that remainder unchanged, free voice rendering would cap speedup at 71.3×. This constrains voice-only changes, not other engine designs.
+
+### Competing host builds and CPU placement
+
+Three simultaneous Vita builds ran during some or all of each capture below. Runs 166, 170, 171 and 176 used production `7e13564`. Run 177 used the separate callback recorder. Each launch primed three slots. The last three columns count 256-frame chunks in the audible host capture. No chunks were unclassified.
+
+| Run | Build CPUs | Playback CPUs | Late | Empty callbacks | Matched | Silent | Skipped |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 166 | Default | Default | 36 | 3/2,927 | 11,247 | 11 | 19 |
+| 170 | 0–2, 4–6 | Default | 44 | 8/2,912 | 11,270 | 24 | 8 |
+| 171 | 0–2, 4–6 | 3, 7 | 48 | 9/2,892 | 11,259 | 34 | 3 |
+| 176 | 0, 1, 4, 5 | 2, 3, 6, 7 | 9 | 2/2,966 | 11,312 | 8 | 2 |
+| 177 | 0, 1, 4, 5 | 2, 3, 6, 7 | 13 | 15/2,945 | 11,254 | 25 | 0 |
+
+The restricted builds used Linux nice value 16. CPU sets applied only to these test processes. Neither reducing build priority nor separating physical cores guaranteed continuity. Build phases varied, so these captures do not isolate a causal effect. In 177, nine empty callbacks preceded sound. Six more occurred at indices 125, 126 and 128–131, immediately after the first audible callback at 124. All 2,882,560 nonempty stereo frames matched the one-block reference byte for byte. Six missed callbacks account for 24 of the 25 silent host chunks. The logs are in `.tmp/vita/span-neon/` and captures in `.tmp/vita3k/audit-busy*.f32`.
+
+### Live verification of 20ab959
+
+The clean production build is `build/vita/TwillStudio-span-20ab959.vpk` (3,738,772 bytes, SHA-256 `bf2f381e2dd5e77620114ff96bc594ec70f99a2ab4ef0c34b57be1523a2c605f`). It has title ID `TWIL00001`, NEON enabled and no Dev controller, libsodium or SceNet linkage. All measurements here used Vita3K. This package has not been tested on hardware.
+
+- Safe played for 60.340 seconds with two late renders and 0/2,976 empty callbacks. All 11,314 complete host chunks matched the two-block phase reference.
+- Safe played for 600.884 seconds with one late render and 0/28,309 empty callbacks. All 112,666 complete host chunks matched the zero-block reference within 0.000060. Neither capture had silent, skipped or unclassified chunks.
+- Five alternating fresh launches per build had 0/2,191 empty callbacks and six late renders for `7e13564`, versus 0/2,180 and eight late renders for `20ab959`. All 5,898 and 5,894 audible chunks respectively matched without skips or silence.
+
+The outer qualification supervisor timed out after 150 seconds without a stage change. The independently bounded capture kept running. The replacement monitor tracked file growth through completion, verified the emulator exit and sink cleanup, then ran the launch pairs. See `.tmp/vita/span-neon/live174.log`, `long174.log` (partial), `continue183.log` and `.tmp/vita3k/live-audit-span-long-20ab959.Tblqeh/`.
+
+Three concurrent builds restricted to CPUs 0 and 4 at nice 16 still exposed a playback failure. With playback on 1–3 and 5–7, run 187 had four late renders and 2/2,968 empty callbacks. Two 21.33 ms gaps began at 4.800 and 4.843 seconds. The host trace matched 11,306 chunks with eight silent and none skipped. With unrestricted playback, run 188 had one late render, 0/2,950 empty callbacks and 11,318 matched chunks without gaps. These two observations cover different build phases. They do not establish that unrestricted placement prevents gaps.
+
+### Parallel dry mixing
+
+Three experiments divided large dry spans into three contiguous time ranges after voice rendering. Each range preserved voice addition order. Run 184 buffered sums and merged meters before serial output. Run 185 overlapped output of the first range with summation of the others. Run 186 wrote interleaved samples directly and used the ordinary master stage. All used `20ab959` as the control.
+
+| Run | Elapsed s | Host CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 184 | 8.141 → 8.105 | 19.25 → 19.74 | 1.622 → 1.597 | 1.70 → 1.68 | 2.68 → 2.65 | 5.46 → 5.36 | 47.32 → 33.79 | 1 → 1 | 4 |
+| 185 | 8.122 → 8.013 | 19.11 → 19.74 | 1.630 → 1.607 | 1.71 → 1.66 | 2.58 → 2.55 | 5.79 → 5.63 | 44.72 → 44.75 | 1 → 1 | 4 |
+| 186 | 8.171 → 8.124 | 19.52 → 19.75 | 1.640 → 1.632 | 1.71 → 1.68 | 2.74 → 2.80 | 5.41 → 6.11 | 49.25 → 41.63 | 2 → 1 | 4 |
+
+All 13,500 paired blocks matched, as did each run's 24 oscillator checks, ten CPU renders and five master tests. The largest elapsed saving was 1.3% in run 185, with 3.3% more host CPU. All three increased CPU time. Production retains serial dry mixing.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
