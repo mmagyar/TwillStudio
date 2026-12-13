@@ -56,6 +56,7 @@ class PianoRollView {
   Rect lane_rect() const { return layout().lane; }
   Rect keys_rect() const { return layout().keys; }
   const std::vector<uint32_t>& selection() const { return selection_; }
+  const std::vector<int>& rows() const { return rows_; }
   int top_row() const { return top_row_; }
   Tick scroll() const { return scroll_; }
   Tick grid_ticks() const { return snap(); }

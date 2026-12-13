@@ -2641,6 +2641,86 @@ void test_ui_roll_add_move_resize_delete_undo() {
   CHECK(!ui.app.history().can_undo());
 }
 
+void test_ui_roll_fold_rows() {
+  UiDriver ui;
+  ui.app.set_track(3);
+  ui.step(0);
+  const uint32_t cid = ui.app.open_clip()->id;
+  twill::Clip empty = *ui.app.open_clip();
+  empty.notes.clear();
+  ui.app.history().change_clip(empty);
+  ui.app.history().set_key_scale(0, twill::ScaleType::Major);
+  ui.tap(twill::kRight, twill::kSelect);
+  CHECK(ui.app.view() == twill::App::View::PianoRoll);
+  twill::PianoRollView& roll = ui.app.roll();
+  auto rows = [&]() -> const std::vector<int>& { return roll.rows(); };
+  auto descending = [&]() {
+    for (size_t i = 1; i < rows().size(); ++i)
+      if (rows()[i - 1] <= rows()[i]) return false;
+    return true;
+  };
+  auto count_pitch = [&](int pitch) { return std::count(rows().begin(), rows().end(), pitch); };
+  auto fold = [&](bool on) {
+    ui.tap(twill::kMenu);
+    CHECK(ui.app.inspector_title() == "Clip");
+    CHECK(ui.go_to_row("Fold to scale"));
+    const std::string was = ui.app.inspector_fields()[size_t(ui.app.inspector_selection())].value();
+    if ((was == "On") != on) ui.tap(twill::kRight);
+    ui.tap(twill::kB);
+    ui.step(0);
+  };
+
+  fold(true);
+  CHECK_MSG(rows().size() == 75, "%zu rows", rows().size());
+  CHECK(rows().front() == 127 && rows().back() == 0);
+  CHECK(descending());
+  for (int pitch : rows()) {
+    const int degree = (pitch % 12 + 12) % 12;
+    CHECK(degree == 0 || degree == 2 || degree == 4 || degree == 5 || degree == 7 || degree == 9 || degree == 11);
+  }
+  CHECK(count_pitch(61) == 0);
+
+  twill::EditHistory& h = ui.app.history();
+  const uint32_t first = h.add_note(cid, note_at(0, 61, Q / 4));
+  const uint32_t second = h.add_note(cid, note_at(Q / 2, 61, Q / 4));
+  ui.step(0);
+  CHECK_MSG(rows().size() == 76, "%zu rows", rows().size());
+  CHECK(count_pitch(61) == 1);
+  CHECK(descending());
+  auto at = std::find(rows().begin(), rows().end(), 61);
+  CHECK(at != rows().end() && at != rows().begin() && at + 1 != rows().end());
+  if (at != rows().end() && at != rows().begin() && at + 1 != rows().end())
+    CHECK(*(at - 1) == 62 && *(at + 1) == 60);
+
+  fold(false);
+  CHECK_MSG(rows().size() == 128, "%zu rows", rows().size());
+  CHECK(count_pitch(61) == 1);
+  fold(true);
+  CHECK(rows().size() == 76);
+
+  CHECK(h.remove_note(cid, first));
+  ui.step(0);
+  CHECK(count_pitch(61) == 1);
+  CHECK(h.remove_note(cid, second));
+  ui.step(0);
+  CHECK(count_pitch(61) == 0);
+  CHECK(rows().size() == 75);
+
+  CHECK(h.undo());
+  ui.step(0);
+  CHECK(count_pitch(61) == 1);
+  CHECK(h.undo());
+  ui.step(0);
+  CHECK(count_pitch(61) == 1);
+  CHECK(h.undo());
+  ui.step(0);
+  CHECK(count_pitch(61) == 1);
+  CHECK(h.undo());
+  ui.step(0);
+  CHECK(count_pitch(61) == 0);
+  CHECK(rows().size() == 75);
+}
+
 void test_ui_rectangle_select_and_delete() {
   UiDriver ui;
   ui.tap(twill::kRight, twill::kSelect);
@@ -6730,6 +6810,7 @@ int main(int argc, char** argv) {
       {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},
+      {"ui_roll_fold_rows", test_ui_roll_fold_rows},
       {"ui_roll_fine_nudge", test_ui_roll_fine_nudge},
       {"ui_copy_paste", test_ui_copy_paste},
       {"ui_undo_paste_alone", test_ui_undo_paste_alone},
