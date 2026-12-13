@@ -4606,6 +4606,37 @@ void test_pluck_string_continuity() {
   }
 }
 
+void test_pad_register_changes() {
+  twill::PlaitsVoice whole, split;
+  twill::MacroParams p;
+  constexpr int n = twill::PlaitsVoice::kBlockSize;
+  float main[n], aux[n], actual[n], other[n];
+  float maximum = 0;
+  for (int model : {6, 13, 6}) {
+    p.engine = model;
+    for (int pitch : {43, 107, 69, 119, 41}) {
+      p.note = float(pitch);
+      p.harmonics = float(pitch % 11) / 10;
+      whole.note_on();
+      split.note_on();
+      for (int i = 0; i < 112; ++i) {
+        p.morph = float(i % 23) / 22;
+        whole.render(p, main, aux, n);
+        if (i % 3 == 0) {
+          split.render_main(p, actual);
+        } else {
+          split.render(p, actual, other, 1);
+          split.render(p, actual + 1, other + 1, n - 1);
+          CHECK(std::memcmp(aux, other, sizeof aux) == 0);
+        }
+        CHECK(std::memcmp(main, actual, sizeof main) == 0);
+        for (float sample : main) maximum = std::max(maximum, std::fabs(sample));
+      }
+    }
+  }
+  CHECK(maximum > 0);
+}
+
 void test_main_output_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -6654,6 +6685,7 @@ int main(int argc, char** argv) {
       {"wavetable_batch_edits", test_wavetable_batch_edits},
       {"factory_wave_coefficients", test_factory_wave_coefficients},
       {"wavetable_storage", test_wavetable_storage},
+      {"pad_register_changes", test_pad_register_changes},
       {"main_output_continuity", test_main_output_continuity},
       {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},

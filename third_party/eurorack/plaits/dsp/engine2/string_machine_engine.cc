@@ -39,7 +39,13 @@ using namespace stmlib;
 
 void StringMachineEngine::Init(BufferAllocator* allocator) {
   for (int i = 0; i < kChordNumNotes; ++i) {
+#ifdef TWILL_VITA_NEON
+    StringSynthOscillator voice;
+    voice.Init();
+    voice.Store(oscillators_, i);
+#else
     divide_down_voice_[i].Init();
+#endif
   }
   chords_.Init(allocator);
   morph_lp_ = 0.0f;
@@ -51,7 +57,7 @@ void StringMachineEngine::Init(BufferAllocator* allocator) {
 
 void StringMachineEngine::Reset() {
 #ifdef TWILL_VITA_NEON
-  registration_.size = 0;
+  oscillators_.size = 0;
 #endif
   chords_.Reset();
   ensemble_.Reset();
@@ -107,7 +113,7 @@ void StringMachineEngine::Render(
   static_assert(kChordNumNotes == 4);
   float tones[4];
   for (int i = 0; i < 4; ++i) tones[i] = f0 * chords_.ratio(i);
-  if (!StringSynthOscillator::RenderFour(divide_down_voice_, tones, harmonics, out, aux, size, registration_))
+  if (!StringSynthOscillator::RenderFour(tones, harmonics, out, aux, size, oscillators_))
 #endif
   {
     fill(out, out + size, 0.0f);
@@ -116,12 +122,21 @@ void StringMachineEngine::Render(
       const float note_f0 = f0 * chords_.ratio(note);
       float divide_down_gain = 4.0f - note_f0 * 32.0f;
       CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
-      divide_down_voice_[note].Render(
+#ifdef TWILL_VITA_NEON
+      StringSynthOscillator voice;
+      voice.Load(oscillators_, note);
+#else
+      auto& voice = divide_down_voice_[note];
+#endif
+      voice.Render(
           note_f0,
           harmonics,
           0.25f * divide_down_gain,
           note & 1 ? aux : out,
           size);
+#ifdef TWILL_VITA_NEON
+      voice.Store(oscillators_, note);
+#endif
     }
   }
   

@@ -1088,7 +1088,7 @@ void Engine::pack_groups() {
       used[group.first[i]] = true;
     }
   }
-  for (int i = 0; i < n_jobs_; ++i) {
+  for (int i = n_jobs_ - 1; i >= 0; --i) {
     if (used[i]) continue;
     auto& group = groups_[grouped_++];
     group.count = 1;

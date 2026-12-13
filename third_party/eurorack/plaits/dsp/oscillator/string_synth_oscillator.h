@@ -67,28 +67,47 @@ class StringSynthOscillator {
   }
   
 #ifdef TWILL_VITA_NEON
-  struct StaticRegistration {
+  struct FourVoices {
     float32x4_t target[5];
+    float32x4_t phase, next, value[5];
+    int32x4_t segment;
     size_t size = 0;
   };
 
-  static bool RenderFour(StringSynthOscillator* voices, const float* freq, const float* reg,
-                         float* out, float* aux, size_t size, StaticRegistration& cache) {
+  void Load(const FourVoices& state, int i) {
+    phase_ = state.phase[i];
+    next_sample_ = state.next[i];
+    segment_ = state.segment[i];
+    frequency_ = state.value[0][i];
+    saw_8_gain_ = state.value[1][i];
+    saw_4_gain_ = state.value[2][i];
+    saw_2_gain_ = state.value[3][i];
+    saw_1_gain_ = state.value[4][i];
+  }
+
+  void Store(FourVoices& state, int i) const {
+    state.phase[i] = phase_;
+    state.next[i] = next_sample_;
+    state.segment[i] = segment_;
+    state.value[0][i] = frequency_;
+    state.value[1][i] = saw_8_gain_;
+    state.value[2][i] = saw_4_gain_;
+    state.value[3][i] = saw_2_gain_;
+    state.value[4][i] = saw_1_gain_;
+  }
+
+  static bool RenderFour(const float* freq, const float* reg, float* out, float* aux,
+                         size_t size, FourVoices& cache) {
     for (int i = 0; i < 4; ++i) {
       if (freq[i] * 8.0f > 0.5f) {
         cache.size = 0;
         return false;
       }
     }
-    auto read = [&](float StringSynthOscillator::*field) {
-      return float32x4_t{voices[0].*field, voices[1].*field, voices[2].*field, voices[3].*field};
-    };
-    float32x4_t phase = read(&StringSynthOscillator::phase_);
-    float32x4_t next = read(&StringSynthOscillator::next_sample_);
-    int32x4_t segment = {voices[0].segment_, voices[1].segment_, voices[2].segment_, voices[3].segment_};
-    float32x4_t value[] = {read(&StringSynthOscillator::frequency_), read(&StringSynthOscillator::saw_8_gain_),
-                           read(&StringSynthOscillator::saw_4_gain_), read(&StringSynthOscillator::saw_2_gain_),
-                           read(&StringSynthOscillator::saw_1_gain_)};
+    auto phase = cache.phase;
+    auto next = cache.next;
+    auto segment = cache.segment;
+    auto& value = cache.value;
     float32x4_t step[] = {vmulq_n_f32(vld1q_f32(freq), 8.0f),
                           vdupq_n_f32((reg[0] + 2.0f * reg[1]) * 0.25f),
                           vdupq_n_f32((reg[2] - reg[1] + 2.0f * reg[3]) * 0.25f),
@@ -156,17 +175,9 @@ class StringSynthOscillator {
       out[j] = pair[0];
       aux[j] = pair[1];
     }
-    for (int i = 0; i < 4; ++i) {
-      auto& v = voices[i];
-      v.phase_ = phase[i];
-      v.next_sample_ = next[i];
-      v.segment_ = segment[i];
-      v.frequency_ = value[0][i];
-      v.saw_8_gain_ = value[1][i];
-      v.saw_4_gain_ = value[2][i];
-      v.saw_2_gain_ = value[3][i];
-      v.saw_1_gain_ = value[4][i];
-    }
+    cache.phase = phase;
+    cache.next = next;
+    cache.segment = segment;
     return true;
   }
 #endif
