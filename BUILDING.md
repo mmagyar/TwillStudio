@@ -182,12 +182,17 @@ On a device: copy `build/knulli/twill_tests` and `tests/golden/` over and run it
 
 ## Tools
 
-- `twill_bench`: canvas, full-frame, editor and engine benchmark, no display needed. The editor
-  workloads and their recorded baseline are in [Docs/BENCHMARKS.md](Docs/BENCHMARKS.md).
+- `twill_bench`: canvas, full-frame, editor and song-engine benchmark, no display needed.
+  `TWILL_ENGINES=1` adds the per-engine breakdown. The editor workloads and their recorded baseline are in [Docs/BENCHMARKS.md](Docs/BENCHMARKS.md).
 - `twill_macro_lab render <dir>`: renders each of the 24 macro-oscillator engines to a WAV.
 - `twill_macro_lab bench [frames]`: cost per voice for each engine, as a share of one core.
 
 Both run over SSH on a handheld: copy them from `build/knulli/` to the device's `/tmp`.
+
+For a desktop host, configure and build the benchmark and tests with:
+
+    cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/host --target twill_bench twill_tests twill_vita_storage_tests
 
 ## Releases
 
