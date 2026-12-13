@@ -358,6 +358,46 @@ Neither capture had an internal quiet interval of at least 1 ms. The two-block a
 
 The local file `build/vita/TwillStudio-span-d9bd8f4.vpk` has SHA-256 `4267ccca0c9c681a9b1755edd812845d9115fa06aba5962bfc9aa8bc9d9cb16d`. The archive, embedded revision, NEON instructions and absence of Dev controller and network linkage were checked. See `.tmp/vita/span-neon/live32.log`, `long32.log`, `asm32.txt` and the captures `.tmp/vita3k/audit-span-d9bd8f4.f32` and `.tmp/vita3k/audit-span-long-d9bd8f4.f32`.
 
+### Parallel Pluck strings
+
+The `d9bd8f4` profile in run 39 covered 96.5% of elapsed render time. Five paired passes took 9.448 s without timers and 10.539 s with them (11.5% overhead). Setup took 3.1%, voice dispatch 78.9%, mixing 7.4%, effects 3.4% and master plus meters 3.7%. Waiting for helpers accounted for 12.5% of total elapsed time inside dispatch. Pluck accounted for 32.8% of overlapping job durations, Pad 25.7% and Chords 24.9%. With those job durations held fixed, even perfect balancing across three threads would need at least 19.910 / 3 = 6.637 s for voice work. Adding the measured 2.224 s outside dispatch gives 8.861 s, at most 1.19× faster than that instrumented run. Timed jobs include scheduling stalls, so this bound applies only to redistributing the same measured jobs.
+
+`df04ea1` runs the three independent strings inside a Pluck voice in parallel on ARM NEON. It advances their noise generators from different positions in the same random sequence. Each string retains its own delay line, DC blocker and damping filter. The original path handles note attacks, active excitation, changing delay lengths, nonzero dispersion noise amounts, auxiliary output and incompatible settings. The main render thread and both helpers still share the normal 64-voice pool.
+
+The following runs used five alternating pairs per row and the same timing columns as the note-free span tests. Runs 34–37, 40, 42 and 43 used `d9bd8f4` as control. Run 44 used that control with every synth track switched to Pluck. Run 45 compared the original `cdeb598` to `df04ea1` with dispatch timers on the default song. Runs 46 and 47 used `df04ea1` as control.
+
+| Run | Total s | CPU s | Pass s | P50 ms | P95 ms | P99 ms | Max ms | Late | Wins |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 34 | 9.631 → 9.614 | 21.92 → 21.86 | 1.928 → 1.928 | 2.05 → 2.06 | 3.17 → 3.19 | 5.72 → 6.04 | 53.12 → 40.59 | 1 → 3 | 4 |
+| 35 | 9.314 → 9.229 | 22.32 → 21.89 | 1.872 → 1.854 | 2.01 → 2.00 | 3.02 → 2.99 | 5.38 → 5.46 | 49.55 → 47.24 | 1 → 1 | 4 |
+| 36 | 9.447 → 9.469 | 21.91 → 22.08 | 1.911 → 1.917 | 2.06 → 2.07 | 3.01 → 3.06 | 5.39 → 5.98 | 53.55 → 43.79 | 1 → 1 | 2 |
+| 37 | 9.415 → 9.232 | 22.06 → 21.40 | 1.903 → 1.849 | 2.05 → 1.97 | 3.06 → 3.04 | 5.72 → 5.32 | 51.70 → 44.63 | 2 → 2 | 5 |
+| 40 | 9.350 → 9.226 | 21.90 → 21.65 | 1.862 → 1.829 | 2.02 → 1.98 | 3.00 → 2.90 | 5.41 → 6.02 | 52.13 → 43.57 | 3 → 2 | 4 |
+| 42 | 9.361 → 9.227 | 21.86 → 21.50 | 1.876 → 1.855 | 2.01 → 1.98 | 2.96 → 2.85 | 5.75 → 6.03 | 49.57 → 43.49 | 1 → 1 | 5 |
+| 43 | 9.415 → 9.199 | 21.91 → 21.32 | 1.886 → 1.844 | 2.04 → 1.97 | 3.08 → 2.95 | 5.16 → 5.88 | 45.72 → 39.41 | 2 → 2 | 5 |
+| 44 | 10.985 → 10.265 | 27.41 → 25.01 | 2.179 → 2.045 | 2.42 → 2.26 | 3.69 → 3.27 | 4.54 → 4.72 | 42.83 → 33.32 | 1 → 1 | 5 |
+| 45 | 58.180 → 9.107 | 61.01 → 21.16 | 11.647 → 1.817 | 14.19 → 1.96 | 19.69 → 2.93 | 22.75 → 5.92 | 27.39 → 43.39 | 93 → 1 | 5 |
+| 46 | 9.349 → 9.313 | 21.29 → 21.56 | 1.863 → 1.852 | 1.99 → 1.97 | 2.97 → 2.99 | 5.54 → 5.74 | 50.73 → 43.43 | 1 → 1 | 3 |
+| 47 | 9.249 → 9.245 | 21.68 → 21.46 | 1.855 → 1.844 | 1.98 → 1.99 | 2.99 → 2.96 | 5.80 → 5.65 | 51.03 → 42.40 | 1 → 1 | 2 |
+
+Runs 34 and 35 tested four-sample ensemble taps and cached Pad registration, pitch and filter settings. Run 36 moved send levels, peaks and retirement counts out of individual grid buffers. Run 37 tested the first three-string implementation. Run 42 additionally batched four delay reads at a time. Runs 46 and 47 tried a dedicated dry-span mixer and fused metering with the limiter delay exchange. None of those variants replaced the measured final string path.
+
+Runs 40 and 43 tested the final path. Across the ten pairs, elapsed time fell 1.8% and host CPU time fell 1.9%. Nine passes were faster but P99 increased in both sets. The default-song difference is near the approximately 2% noise seen in earlier identical-engine comparisons. The Pluck-heavy fixture in run 44 showed a clearer effect: 6.6% less elapsed time and 8.8% less host CPU time. All five passes were faster and P99 increased from 4.54 to 4.72 ms.
+
+Run 45 measured **6.39×** cumulative elapsed speedup and 65.3% less host CPU time. The maximum increased from 27.39 to 43.39 ms. Voice dispatch took 85.6% of elapsed time. With the measured 1.312 s of remaining work held constant, even free voice dispatch would limit this comparison to 44.3×. The 100× budget for the five passes was 0.582 s. The remaining work alone would need to run 2.26× faster. This does not establish an engine-wide lower bound.
+
+The 11 rows matched all 49,500 paired song blocks, 24 oscillator models per run, CPU renders and master checks. In run 41 the dedicated ARM comparison matched 120,000 blocks across note, model and output changes. It used the vector path in 72,913 blocks. All 1,640 additional stress callbacks matched. Native song, edit and pressure audio and state matched. The host passed 161 tests and storage integration. The host uses the scalar path.
+
+### Live verification of df04ea1
+
+The normal package used the same three primed Safe slots, 48 kHz stereo and 1,024-frame blocks. In the 600.905-second Vita3K capture, one render was late, peak load reached 194% and **zero of 28,309 callbacks were empty**. All 112,670 complete chunks matched the two-block phase reference within 0.000060 amplitude. There were no silent, skipped or unclassified chunks.
+
+The separate 60.340-second run recorded one late render, 304% peak load and one empty callback out of 2,969. All 11,314 complete chunks in the audible span matched the zero-block phase reference with no silence or skips. This comparison excludes leading and trailing silence and cannot locate the empty callback.
+
+Five alternating pairs of fresh launches in run 48 compared the two normal packages over about six seconds of playback per launch. `d9bd8f4` recorded five late renders and no empty callbacks out of 2,175. `df04ea1` recorded six late renders and no empty callbacks out of 2,185. All ten audible captures matched their phase references with no silent or skipped chunks. These runs did not reproduce the shorter run's empty callback. They cannot establish that it never happens.
+
+The verified local file `build/vita/TwillStudio-span-df04ea1.vpk` has SHA-256 `9463f73d7708e69a41df78701b1fc325592eec7a0cb07eb894dd2ae3f18978ca`. The archive contains the production title ID. The build used NEON without Dev controller or network linkage. These measurements are from Vita3K, not a physical Vita. Evidence is under `.tmp/vita/span-neon/` in `run34.log` through `run37.log`, `run39.log` through `run47.log`, `tests44.log`, `native44.log`, `asm44.txt`, `live44.log`, `long44.log` and `open48.log`. Captures are under `.tmp/vita3k/` with the labels `audit-span-df04ea1`, `audit-span-long-df04ea1` and `prodstart-*`.
+
 ### Earlier single-thread experiments
 
 The initial limiter and settings-copy changes did not produce a repeatable whole-song speedup. The original engine was `d8b819a` for this comparison.
