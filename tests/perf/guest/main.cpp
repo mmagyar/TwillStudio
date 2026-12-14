@@ -33,6 +33,10 @@ uint64_t digest_bytes(uint64_t hash, const void* data, size_t size) {
 
 extern "C" int guest_main() {
   const size_t size = size_t(perf_pcm_end - perf_pcm_start);
+  if (size > sizeof g_pcm) {
+    semihost_write0("guest_error=pcm_too_large\n");
+    return 1;
+  }
   auto* pcm = reinterpret_cast<uint8_t*>(g_pcm);
   for (size_t i = 0; i < size; ++i) pcm[i] = perf_pcm_start[i];
 

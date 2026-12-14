@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -41,6 +41,12 @@ type Failure = { case: string; field: string; expected: unknown; actual: unknown
 type CaseResult = { failures: Failure[]; text: string | null; result: Record<string, unknown> | null };
 type DockerResult = { status: number; stdout: string; stderr: string };
 type DockerOptions = { cpus?: string | null; workdir?: string; timeoutMs?: number };
+type EnvironmentLock = {
+  packages: Record<string, string>;
+  probes: Record<string, string>;
+  guest_flags: string[];
+  host_build_type: string;
+};
 
 class Infra extends Error {}
 
@@ -65,6 +71,13 @@ function sortedStrings(value: Record<string, string>): Record<string, string> {
 
 function sortedNumbers(value: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+function mergeInputs(fixtures: Record<string, string>, reported: Record<string, string>): Record<string, string> {
+  for (const name of Object.keys(reported)) {
+    if (name in fixtures) throw new Infra(`the case reported input ${name}, which is a fixture`);
+  }
+  return { ...fixtures, ...reported };
 }
 
 function sameKeys(expected: Record<string, unknown>, actual: Record<string, unknown>): boolean {
@@ -122,14 +135,21 @@ function lockPath(): string {
   return join(perfDir, "environment.lock.json");
 }
 
+function environmentSeed(): string {
+  return readFileSync(join(perfDir, "Dockerfile"), "utf8") + readFileSync(lockPath(), "utf8");
+}
+
 function environmentDigest(): string {
-  return "sha256:" + sha256(readFileSync(lockPath()));
+  return "sha256:" + sha256(environmentSeed());
+}
+
+function readLock(): EnvironmentLock {
+  return readJson<EnvironmentLock>(lockPath());
 }
 
 function ensureImage() {
   checkDocker();
-  const seed = readFileSync(join(perfDir, "Dockerfile")).toString() + readFileSync(lockPath()).toString();
-  image = `twill-perf:lock-${sha256(seed).slice(0, 12)}`;
+  image = `twill-perf:lock-${sha256(environmentSeed()).slice(0, 12)}`;
   if (spawnSync("docker", ["image", "inspect", image], { encoding: "utf8" }).status === 0) return;
   log(`bootstrap: building ${image} from tests/perf/Dockerfile`);
   const result = spawnSync(
@@ -145,7 +165,7 @@ function ensureImage() {
 }
 
 function verifyEnvironment() {
-  const lock = readJson<{ packages: Record<string, string>; probes: Record<string, string> }>(lockPath());
+  const lock = readLock();
   const packages = mustDocker(
     ["dpkg-query", "-W", "-f=${Package}=${Version}\n", ...Object.keys(lock.packages)],
     "environment package probe",
@@ -268,8 +288,9 @@ function prepare(cpus: string | null) {
 }
 
 function build(cpus: string | null) {
+  const lock = readLock();
   mustDocker(
-    ["cmake", "-S", ".", "-B", buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DTWILL_PERF=ON"],
+    ["cmake", "-S", ".", "-B", buildDir, "-G", "Ninja", `-DCMAKE_BUILD_TYPE=${lock.host_build_type}`, "-DTWILL_PERF=ON"],
     "cmake configure",
     { cpus },
   );
@@ -281,16 +302,7 @@ function build(cpus: string | null) {
   mkdirSync(hostPath(guestDir), { recursive: true });
   const cxx = [
     "arm-linux-gnueabihf-g++",
-    "-O2",
-    "-marm",
-    "-mcpu=cortex-a15",
-    "-mfpu=neon",
-    "-mfloat-abi=hard",
-    "-ffp-contract=off",
-    "-fno-exceptions",
-    "-fno-rtti",
-    "-fno-stack-protector",
-    "-DTWILL_VITA_NEON=1",
+    ...lock.guest_flags,
     "-Isrc",
     "-Ithird_party/eurorack",
     "-c",
@@ -328,11 +340,11 @@ function build(cpus: string | null) {
       "_binary_sampler_pcm_bin_start=perf_pcm_start",
       "--redefine-sym",
       "_binary_sampler_pcm_bin_end=perf_pcm_end",
-      "sampler-pcm.bin",
+      basename(registry.fixtures.sampler_pcm),
       containerPath(`${guestDir}/pcm.o`),
     ],
     "embed the PCM fixture",
-    { cpus, workdir: "/work/tests/perf/fixtures/00" },
+    { cpus, workdir: containerPath(dirname(registry.fixtures.sampler_pcm)) },
   );
   mustDocker(
     ["arm-linux-gnueabihf-g++", "-nostdlib", "-T", "tests/perf/guest/guest.ld", "-o", `${guestDir}/guest.elf`, `${guestDir}/start.o`, `${guestDir}/semihost.o`, `${guestDir}/runtime.o`, `${guestDir}/main.o`, `${guestDir}/pcm.o`],
@@ -518,7 +530,7 @@ function runCase(
   if (!existsSync(outputHostPath)) throw new Infra(`${rankDef.rank}/${caseDef.id}: the case wrote no output file`);
   const output = readFileSync(outputHostPath);
   const digest = "sha256:" + sha256(output);
-  const inputs = sortedStrings({ ...fixtures.inputs, ...measurement.inputs });
+  const inputs = sortedStrings(mergeInputs(fixtures.inputs, measurement.inputs));
   const failures = compare(reference.reference, measurement, inputs, digest, output.length);
   const resultObject = canonicalResult(reference.reference, reference.hash, measurement, inputs, digest, failures);
   const text = JSON.stringify(resultObject, null, 2) + "\n";
@@ -562,18 +574,31 @@ type Load = { children: ReturnType<typeof spawn>[]; ready: Promise<void> };
 function startLoad(): Load {
   const count = Math.max(1, availableParallelism());
   const children: ReturnType<typeof spawn>[] = [];
-  let started = 0;
-  let resolveReady: () => void = () => {};
-  const ready = new Promise<void>((resolvePromise) => {
-    resolveReady = resolvePromise;
+  let settled = false;
+  let settle: (error?: Error) => void = () => {};
+  const ready = new Promise<void>((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(new Infra("the load generator did not start within 10 seconds"));
+    }, 10_000);
+    settle = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) rejectPromise(error);
+      else resolvePromise();
+    };
   });
+  let started = 0;
   for (let i = 0; i < count; ++i) {
     const child = spawn(process.execPath, ["-e", "process.stdout.write('ready\\n'); for (;;) {}"], {
       stdio: ["ignore", "pipe", "ignore"],
     });
+    child.on("error", (error) => settle(new Infra(`cannot start the load generator: ${error.message}`)));
     child.stdout?.on("data", () => {
       started++;
-      if (started === count) resolveReady();
+      if (started === count) settle();
     });
     children.push(child);
   }
@@ -595,11 +620,11 @@ async function commandVerify(selector: string, cpus: string | null) {
     const resultsDir = `build/perf/verify/run-${index}`;
     rmSync(hostPath(resultsDir), { recursive: true, force: true });
     let load: Load | null = null;
-    if (index >= 3) {
-      load = startLoad();
-      await load.ready;
-    }
     try {
+      if (index >= 3) {
+        load = startLoad();
+        await load.ready;
+      }
       const { failures, texts } = runRanks(selector, resultsDir, cpus);
       if (failures.length) {
         printFailures(failures);
@@ -633,24 +658,88 @@ async function commandVerify(selector: string, cpus: string | null) {
   log(`verify ${selector}: six runs matched byte for byte`);
 }
 
+type ExpectedDifference = { field: string; expected?: unknown; actual?: unknown; differs?: boolean };
+type Control = {
+  name: string;
+  rank: string;
+  caseId: string;
+  inject?: string;
+  overrides?: Record<string, string>;
+  expected: (reference: Reference) => ExpectedDifference[];
+};
+
+function hasExpected(failures: Failure[], expected: ExpectedDifference): boolean {
+  return failures.some((failure) => {
+    if (failure.field !== expected.field) return false;
+    if ("expected" in expected && failure.expected !== expected.expected) return false;
+    if ("actual" in expected && failure.actual !== expected.actual) return false;
+    if (expected.differs && failure.actual === failure.expected) return false;
+    return true;
+  });
+}
+
 async function commandSelfcheck(cpus: string | null) {
   prepare(cpus);
-  const controls: { name: string; rank: string; caseId: string; inject?: string; overrides?: Record<string, string>; fields: string[] }[] = [
-    { name: "excess-operation", rank: "00", caseId: "editor", inject: "excess-op", fields: ["counters.roll_notes_drawn"] },
-    { name: "altered-sample", rank: "00", caseId: "audio-kernel", inject: "altered-sample", fields: ["output_digest"] },
+  const controls: Control[] = [
+    {
+      name: "excess-operation",
+      rank: "00",
+      caseId: "editor",
+      inject: "excess-op",
+      expected: (reference) => [
+        {
+          field: "counters.canvas_fills",
+          expected: reference.limits.canvas_fills,
+          actual: reference.limits.canvas_fills + 1,
+        },
+        {
+          field: "counters.canvas_pixels",
+          expected: reference.limits.canvas_pixels,
+          actual: reference.limits.canvas_pixels + 1,
+        },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
+      ],
+    },
+    {
+      name: "altered-sample",
+      rank: "00",
+      caseId: "audio-kernel",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
     {
       name: "lost-queue-event",
       rank: "00",
       caseId: "queue",
       inject: "lost-queue-event",
-      fields: ["counters.queue_events_applied", "counters.note_events", "output_digest"],
+      expected: (reference) => [
+        {
+          field: "counters.queue_events_applied",
+          expected: reference.limits.queue_events_applied,
+          actual: reference.limits.queue_events_applied - 1,
+        },
+        { field: "counters.note_events", expected: reference.limits.note_events, actual: reference.limits.note_events - 2 },
+        {
+          field: "counters.engine_notes_started",
+          expected: reference.limits.engine_notes_started,
+          actual: reference.limits.engine_notes_started - 2,
+        },
+        {
+          field: "counters.engine_voice_requests",
+          expected: reference.limits.engine_voice_requests,
+          actual: reference.limits.engine_voice_requests - 2,
+        },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
+      ],
     },
     {
       name: "missing-fixture",
       rank: "00",
       caseId: "queue",
       overrides: { queue_tape: "tests/perf/fixtures/00/missing-queue-tape.txt" },
-      fields: ["inputs.queue_tape"],
+      expected: (reference) => [
+        { field: "inputs.queue_tape", expected: reference.inputs.queue_tape, actual: "missing" },
+      ],
     },
   ];
   let rejected = 0;
@@ -658,17 +747,20 @@ async function commandSelfcheck(cpus: string | null) {
     const rankDef = findRank(control.rank);
     const caseDef = rankDef.cases.find((entry) => entry.id === control.caseId);
     if (!caseDef) throw new Infra(`selfcheck control ${control.name}: no case ${control.caseId}`);
+    const reference = loadReference(control.rank, control.caseId);
+    if (!reference.reference) throw new Infra(`selfcheck control ${control.name}: no reference`);
     const run = runCase(rankDef, caseDef, {
       resultsDir: `build/perf/selfcheck/${control.name}`,
       cpus,
       inject: control.inject,
       overrides: control.overrides,
     });
-    const matched = run.failures.some((failure) => control.fields.some((field) => failure.field === field));
+    const expected = control.expected(reference.reference);
+    const matched = expected.every((entry) => hasExpected(run.failures, entry));
     const complete = run.failures.every((failure) => failure.expected !== undefined && failure.actual !== undefined);
     if (!run.failures.length || !matched || !complete) {
       printFailures(run.failures);
-      throw new Infra(`selfcheck ${control.name}: the checker accepted the control or reported an incomplete diff`);
+      throw new Infra(`selfcheck ${control.name}: the checker accepted the control or reported an unexpected diff`);
     }
     log(`SELFCHECK ${control.name}: rejected (${run.failures.length} differences)`);
     for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
@@ -709,7 +801,7 @@ function commandFreeze(rank: string, revision: string | null, cpus: string | nul
       case: caseDef.id,
       seed: measurement.seed,
       units: sortedStrings(measurement.units),
-      inputs: sortedStrings({ ...fixtures.inputs, ...measurement.inputs }),
+      inputs: sortedStrings(mergeInputs(fixtures.inputs, measurement.inputs)),
       limits: sortedNumbers(measurement.counters),
       output_digest: "sha256:" + sha256(output),
       provenance: { revision, adapter, environment: environmentDigest() },

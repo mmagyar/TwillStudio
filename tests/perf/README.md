@@ -1,6 +1,7 @@
 # Reproducible performance checks
 
-`./tools/perf` runs the numbered performance cases. A verdict comes from work counters, frozen output digests and guest instruction counts.
+`./tools/perf` runs the numbered performance cases.
+A verdict comes from work counters, frozen output digests and guest instruction counts.
 Elapsed time, CPU cycles, thread scheduling and device load never decide a result.
 
 ## Prerequisites
@@ -10,7 +11,8 @@ Elapsed time, CPU cycles, thread scheduling and device load never decide a resul
 - Network access once, to build the pinned image.
 - About 2 GB for the image.
 
-Routine runs use the cached image and mount the checkout read-write; the containers run with `--network none`.
+Routine runs use the cached image and mount the checkout read-write.
+The containers run with `--network none`.
 
 ## Commands
 
@@ -33,7 +35,8 @@ Exit codes:
 
 - 0: every requested case passed.
 - 1: a check failed; `FAIL` and `DIFF` lines name the case, expected value and actual value.
-- 2: an infrastructure error: missing Docker or Node, a failed build, a QEMU failure or a timeout. A tool failure never yields a performance verdict.
+- 2: an infrastructure error: missing Docker or Node, a failed build, a QEMU failure or a timeout.
+  A tool failure never yields a performance verdict.
 
 ## Pinned environment
 
@@ -50,11 +53,12 @@ Every run verifies the package versions and the compiler, QEMU, CMake, Ninja and
 | Host build | CMake 3.31.6 Release, Ninja 1.12.1 |
 | Guest ISA | ARMv7-A Cortex-A15, NEON, VFPv4, hard float |
 | Guest floating point | `-ffp-contract=off`, IEEE single and double |
-| Guest runtime | One vCPU, no timers, no input devices, `-nodefaults` |
+| Guest runtime | One vCPU, no clock reads, no input devices, `-nodefaults` |
 | Locale and timezone | `C.UTF-8`, `TZ=UTC` |
 | Seed | `20260100` |
-| Environment digest | `sha256:2cad5337555f3ca36e23163d5b6d46b480f5a62d9af866ac465364c3bb081b1e` |
+| Environment digest | `sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151` |
 
+The lock is the source for the host build type and the guest kernel flags.
 The guest kernel, the QEMU plugin and the host cases are built on every run, so a stale object cannot be measured.
 The image is built locally from the digest-pinned base image; the repository does not publish its own image digest.
 
@@ -76,6 +80,7 @@ The image is built locally from the digest-pinned base image; the repository doe
 - A QEMU TCG plugin counts every executed guest instruction in the `.perf_kernel` range.
 - The build rejects the guest if the marked range contains a call out of the range.
 - Harness startup, fixture copying, digesting and reporting are outside the range.
+- The case compares the guest digest with a host digest of the same samples and fails when they differ.
 - The guest's own digest is written into the output file.
 
 `queue` drives the production `Engine` from `tests/perf/fixtures/00/queue-tape.txt`:
@@ -105,8 +110,7 @@ The image is built locally from the digest-pinned base image; the repository doe
 | `queue_events_applied` | tape event | events applied from the tape |
 | `note_events` | note | `Engine::Observer::note_on` calls |
 | `audio_frames` | frame | rendered stereo frames |
-| `host_kernel_calls` | kernel call | host sampler kernel runs |
-| `host_frames` | frame | host sampler frames rendered |
+| `host_frames` | frame | frames the host sampler kernel returned |
 | `guest_instructions` | guest ARM instruction | executed guest instructions in the marked kernel |
 
 ## Result files
@@ -122,8 +126,7 @@ A result has no timestamp, host name, path, runtime or live clock value.
   "seed": 20260100,
   "units": {
     "guest_instructions": "guest_arm_instruction",
-    "host_frames": "frame",
-    "host_kernel_calls": "kernel_call"
+    "host_frames": "frame"
   },
   "inputs": {
     "pcm": "fnv1a64:11c11b4467b30523",
@@ -131,18 +134,16 @@ A result has no timestamp, host name, path, runtime or live clock value.
   },
   "counters": {
     "guest_instructions": 35507,
-    "host_frames": 1026,
-    "host_kernel_calls": 1
+    "host_frames": 1026
   },
   "limits": {
     "guest_instructions": 35507,
-    "host_frames": 1026,
-    "host_kernel_calls": 1
+    "host_frames": 1026
   },
   "output_digest": "sha256:a6f7e508bc05ea993e999920d5d9cf77c1e18d3e40760306133ca04944a46f6c",
   "reference": {
-    "revision": "eecaf6c0b9bbf03ad6941b24cb9f66b9de9430b1",
-    "sha256": "sha256:3ad3739aeff46178c34f1d8f1ad4070d54eac17ddea4dc4523697488ba3b6a00"
+    "revision": "735717c60249acb3f6c227d4528d50ee41814936",
+    "sha256": "sha256:cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075"
   },
   "verdict": "pass"
 }
@@ -154,19 +155,19 @@ Comparison is exact; there is no tolerance, retry or slower-result acceptance.
 A failed check prints one readable line and one machine-readable line per difference:
 
 ```
-FAIL 00/editor: counters.roll_notes_drawn expected 37237 actual 37238
-DIFF {"case":"00/editor","field":"counters.roll_notes_drawn","expected":37237,"actual":37238}
+FAIL 00/editor: counters.canvas_fills expected 67230 actual 67231
+DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actual":67231}
 ```
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs four mutations through the same comparison path and requires each to be rejected with expected and actual values:
+`./tools/perf selfcheck` runs four mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
 
-| Control | Injection | First reported difference |
+| Control | Injection | Asserted difference |
 | --- | --- | --- |
-| One excess operation | Editor reports one more drawn note | `counters.roll_notes_drawn` |
-| One altered sample | One low bit flipped in host sampler output | `output_digest` |
-| One lost queue event | The locate event is dropped from the tape | `counters.engine_notes_started`, `counters.queue_events_applied`, `output_digest` |
+| One excess operation | Editor draws one extra 1 × 1 canvas fill | `counters.canvas_fills` 67,230 → 67,231, `counters.canvas_pixels` 34,531,459 → 34,531,460, and the output digest |
+| One altered sample | One low bit flipped in host sampler output | `output_digest` differs from the reference |
+| One lost queue event | The locate event is dropped from the tape | `counters.queue_events_applied` 6 → 5, note starts and note events 4 → 2, and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 
 The command then reruns rank 00 without mutations and requires it to pass.
@@ -176,9 +177,9 @@ The reference file of each case also pins its input hashes:
 
 | Reference | SHA-256 |
 | --- | --- |
-| `references/00/editor.json` | `d620f119306b37665a147d4332f761ded367d9039013065581b0f566fcf81273` |
-| `references/00/audio-kernel.json` | `3ad3739aeff46178c34f1d8f1ad4070d54eac17ddea4dc4523697488ba3b6a00` |
-| `references/00/queue.json` | `56d03a56bf96de3106e5ad8f7637ed1b4049264d612fb7919d191fa843c668d6` |
+| `references/00/editor.json` | `04a69cc97d1147c24c4f04349a02979ea84e3ac204135bef4d640d45b6aeaa88` |
+| `references/00/audio-kernel.json` | `cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075` |
+| `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 
 ## Runner profiles
 
@@ -192,6 +193,11 @@ The reference file of each case also pins its input hashes:
 Both profiles print the same `RESULT <rank>/<case> sha256:<canonical result>` lines.
 Those SHA-256 values are the canonical result files, so comparing the two outputs proves the files match across profiles.
 The same check applies to a second machine with a different quota.
+Within one run, normal and loaded results can be compared directly:
+
+```sh
+diff -r build/perf/verify/run-0 build/perf/verify/run-5
+```
 
 ## Adding a case for a new issue
 
@@ -199,7 +205,7 @@ The same check applies to a second machine with a different quota.
 2. Add a subcommand to `tests/perf/cases.cpp`. It must print one measurement object and write its canonical output file.
 3. Add fixtures under `tests/perf/fixtures/<rank>/` and register them with the case in `tests/perf/registry.json`.
 4. Build a checkout of the base revision with this adapter applied. Run `./tools/perf freeze <rank> --revision <base-sha>` there. Commit the reference files.
-5. Add a self-check control in `tests/perf/main.ts` that injects the case's known-bad variant and require it to be rejected.
+5. Add a self-check control in `tests/perf/main.ts` that injects the case's known-bad variant and require its concrete expected and actual values to be rejected.
 6. Run `./tools/perf check <rank>`, `./tools/perf verify <rank>`, `./tools/perf selfcheck` and the existing `ctest` suite.
 
 A registered rank with no cases, a duplicate rank, an unknown fixture and a missing reference all fail instead of passing silently.

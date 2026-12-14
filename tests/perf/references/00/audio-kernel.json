@@ -5,8 +5,7 @@
   "seed": 20260100,
   "units": {
     "guest_instructions": "guest_arm_instruction",
-    "host_frames": "frame",
-    "host_kernel_calls": "kernel_call"
+    "host_frames": "frame"
   },
   "inputs": {
     "pcm": "fnv1a64:11c11b4467b30523",
@@ -14,13 +13,12 @@
   },
   "limits": {
     "guest_instructions": 35507,
-    "host_frames": 1026,
-    "host_kernel_calls": 1
+    "host_frames": 1026
   },
   "output_digest": "sha256:a6f7e508bc05ea993e999920d5d9cf77c1e18d3e40760306133ca04944a46f6c",
   "provenance": {
-    "revision": "eecaf6c0b9bbf03ad6941b24cb9f66b9de9430b1",
+    "revision": "735717c60249acb3f6c227d4528d50ee41814936",
     "adapter": "twill_perf/1",
-    "environment": "sha256:2cad5337555f3ca36e23163d5b6d46b480f5a62d9af866ac465364c3bb081b1e"
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }
 }

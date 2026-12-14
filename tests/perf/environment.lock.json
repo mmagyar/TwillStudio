@@ -22,7 +22,6 @@
     "glib": "2.84.4"
   },
   "locale": "C.UTF-8",
-  "host_optimization": "CMake Release (-O3 -DNDEBUG)",
   "guest_isa": "armv7-a cortex-a15, NEON, VFPv4, hard float",
   "guest_flags": [
     "-O2",
@@ -36,6 +35,7 @@
     "-fno-stack-protector",
     "-DTWILL_VITA_NEON=1"
   ],
-  "guest_clock": "one vCPU, no timers, no input devices",
-  "plugin_api": 4
+  "guest_clock": "one vCPU, no clock reads, no input devices",
+  "plugin_api": 4,
+  "host_build_type": "Release"
 }

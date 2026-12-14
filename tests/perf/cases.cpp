@@ -59,8 +59,7 @@ using twill::perf_case::kSeed;
   std::exit(2);
 }
 
-uint64_t fnv1a(const void* data, size_t size) {
-  uint64_t hash = 1469598103934665603ull;
+uint64_t fnv1a(uint64_t hash, const void* data, size_t size) {
   const auto* bytes = static_cast<const uint8_t*>(data);
   for (size_t i = 0; i < size; ++i) {
     hash ^= bytes[i];
@@ -75,7 +74,7 @@ std::string hex64(uint64_t value) {
   return text;
 }
 
-std::string hex_digest(const void* data, size_t size) { return "fnv1a64:" + hex64(fnv1a(data, size)); }
+std::string hex_digest(const void* data, size_t size) { return "fnv1a64:" + hex64(fnv1a(1469598103934665603ull, data, size)); }
 
 bool read_file(const std::string& path, std::vector<uint8_t>& out) {
   FILE* file = std::fopen(path.c_str(), "rb");
@@ -213,6 +212,10 @@ void run_editor(const std::string& output_path, const std::string& inject) {
   if (ui.clip().notes.size() != notes_before) fail("editor: the note was not deleted");
   for (int i = 0; i < 4; ++i) ui.tap(twill::kB, twill::kSelect);
   if (ui.clip().notes != initial_notes) fail("editor: undo did not restore the clip");
+  if (inject == "excess-op") {
+    ui.canvas.reset_clip();
+    ui.canvas.fill(twill::Rect{0, 0, 1, 1}, twill::Color::rgb(0xFFFFFF));
+  }
 
   const twill::Project final = ui.app.project();
   const std::vector<uint8_t> final_bytes = twill::save_project(final);
@@ -233,8 +236,6 @@ void run_editor(const std::string& output_path, const std::string& inject) {
       {"canvas_fills", counter(twill::perf::kCanvasFills)},
       {"canvas_pixels", counter(twill::perf::kCanvasPixels)},
   };
-  if (inject == "excess-op") counts[4].value += 1;
-
   const std::vector<Unit> units = {
       {"editor_frames", "frame"},
       {"roll_row_builds", "row_rebuild"},
@@ -418,6 +419,7 @@ void run_queue(const std::string& output_path, const std::string& tape_path, con
     engine.collect_garbage();
     audio.insert(audio.end(), buffer.begin(), buffer.end());
   }
+  if (applied != events.size()) fail("queue: %zu tape events were not applied", events.size() - applied);
 
   Output output(output_path);
   output.text("twill-perf/queue/1\n");
@@ -541,6 +543,7 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out) {
   char* end = nullptr;
   const uint64_t instructions = std::strtoull(count_text.c_str(), &end, 10);
   if (end == count_text.c_str()) infra("audio-kernel: the instruction count is malformed");
+  if (instructions == 0) infra("audio-kernel: the plugin counted no instructions in the marked region");
   return instructions;
 }
 
@@ -559,10 +562,16 @@ void run_audio_kernel(const std::string& output_path, const std::string& pcm_pat
   const size_t frames = size_t(kAudioFrames);
   std::vector<float> left(frames), right(frames);
   double position = kAudioPos;
-  twill::render_sample_run(pcm.data(), kAudioChannels, position, kAudioInc, left.data(), right.data(), int(frames));
+  const int rendered =
+      twill::render_sample_run(pcm.data(), kAudioChannels, position, kAudioInc, left.data(), right.data(), int(frames));
 
   std::string guest_digest;
   const uint64_t instructions = run_guest(guest_path, guest_digest);
+  uint64_t host_digest = fnv1a(1469598103934665603ull, left.data(), left.size() * sizeof(float));
+  host_digest = fnv1a(host_digest, right.data(), right.size() * sizeof(float));
+  const std::string host_hex = hex64(host_digest);
+  if (host_hex != guest_digest)
+    fail("audio-kernel: the guest digest %s does not match the host digest %s", guest_digest.c_str(), host_hex.c_str());
 
   if (inject == "altered-sample") {
     uint32_t bits;
@@ -580,12 +589,10 @@ void run_audio_kernel(const std::string& output_path, const std::string& pcm_pat
   output.close();
 
   const std::vector<Count> counts = {
-      {"host_kernel_calls", 1},
-      {"host_frames", uint64_t(kAudioFrames)},
+      {"host_frames", uint64_t(rendered)},
       {"guest_instructions", instructions},
   };
   const std::vector<Unit> units = {
-      {"host_kernel_calls", "kernel_call"},
       {"host_frames", "frame"},
       {"guest_instructions", "guest_arm_instruction"},
   };
