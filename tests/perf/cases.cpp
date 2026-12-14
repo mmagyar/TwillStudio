@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +17,11 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#define private public
+#include "engine/PlaitsVoice.h"
+#undef private
+#include "PluckTape.h"
 
 #include "app/App.h"
 #include "app/DemoSong.h"
@@ -1029,7 +1035,7 @@ GuestManifest read_manifest(const std::string& path) {
   return manifest;
 }
 
-uint64_t run_guest(const std::string& manifest_path, std::string& digest_out) {
+uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, std::string* full_output = nullptr) {
   const GuestManifest manifest = read_manifest(manifest_path);
   const std::string stdout_path = manifest_path + ".guest-out";
   const std::string stderr_path = manifest_path + ".guest-err";
@@ -1072,6 +1078,7 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out) {
   }
   if (!out_ok && !err_ok) infra("audio-kernel: cannot read the guest output");
 
+  if (full_output) *full_output = guest_out + "\n" + guest_err;
   size_t at = guest_err.find("guest_digest=");
   const std::string* source = &guest_err;
   if (at == std::string::npos) {
@@ -1145,9 +1152,287 @@ void run_audio_kernel(const std::string& output_path, const std::string& pcm_pat
   print_measurement("audio-kernel", units, counts, inputs, output.bytes);
 }
 
+
+std::string pluck_token(const std::string& text, const char* key) {
+  const std::string name(key);
+  size_t pos = 0;
+  while ((pos = text.find(name, pos)) != std::string::npos) {
+    const bool left_ok = pos == 0 || text[pos - 1] == ' ' || text[pos - 1] == '\n' || text[pos - 1] == '\t';
+    const size_t after = pos + name.size();
+    if (left_ok && after < text.size() && text[after] == '=') {
+      size_t end = after + 1;
+      while (end < text.size() && text[end] != ' ' && text[end] != '\n' && text[end] != '\r' && text[end] != '\t') ++end;
+      return text.substr(after + 1, end - after - 1);
+    }
+    pos = after;
+  }
+  return "";
+}
+
+uint64_t pluck_counter(const std::string& text, const char* key, bool& ok) {
+  const std::string value = pluck_token(text, key);
+  if (value.empty()) {
+    ok = false;
+    return 0;
+  }
+  errno = 0;
+  char* end = nullptr;
+  const unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
+  if (errno != 0 || end != value.c_str() + value.size()) {
+    ok = false;
+    return 0;
+  }
+  return uint64_t(parsed);
+}
+
+void run_pluck(const std::string& output_path, const std::string& tape_path, const std::string& expected_path,
+               const std::string& guest_path, const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample") fail("pluck: unknown injection %s", inject.c_str());
+  if (guest_path.empty()) infra("pluck: no guest manifest was given");
+  std::vector<uint8_t> tape;
+  if (!read_file(tape_path, tape)) fail("pluck: the tape %s is missing or unreadable", tape_path.c_str());
+  uint32_t count = 0;
+  if (!twill::perf_case::pluck_tape_ok(tape.data(), tape.size(), count))
+    fail("pluck: the tape %s is not a valid pluck tape", tape_path.c_str());
+  const uint8_t* data = tape.data();
+
+  using twill::perf_case::kPluckMaxFrames;
+  using twill::perf_case::PluckSpan;
+  using twill::perf_case::read_pluck_span;
+  std::unique_ptr<twill::PlaitsVoice> voices[8];
+  for (int i = 0; i < 8; ++i) {
+    voices[i] = std::make_unique<twill::PlaitsVoice>();
+    voices[i]->seed_random(0x21u + uint32_t(i) * 0x9E3779B9u);
+  }
+  struct State {
+    unsigned long long started = ~0ull;
+    long long gate = 0;
+    int quiet = 0;
+    bool retired = false;
+  } states[8];
+
+  std::vector<float> samples(size_t(kPluckMaxFrames) * 2);
+  size_t out_pos = 0;
+  uint64_t grids = 0;
+  uint64_t section_frames[3] = {};
+  uint32_t last_section = 0;
+  for (uint32_t si = 0; si < count; ++si) {
+    PluckSpan e;
+    read_pluck_span(data, si, e);
+    if (e.job < 0 || e.job >= 8 || e.n != 12 || e.size < 0 || e.size > 100000 || e.section > 2 ||
+        e.section < last_section)
+      fail("pluck: bad span %u in %s", si, tape_path.c_str());
+    last_section = e.section;
+    twill::MacroParams p;
+    p.note = e.note;
+    p.harmonics = e.harmonics;
+    p.timbre = e.timbre;
+    p.morph = e.morph;
+    p.decay = e.decay;
+    p.lpg_colour = e.lpg_colour;
+    p.fm_amount = e.fm_amount;
+    p.timbre_amount = e.timbre_amount;
+    p.morph_amount = e.morph_amount;
+    p.use_lpg = e.use_lpg;
+    p.engine = e.engine;
+    p.arp_step = e.arp_step;
+    p.level = e.level;
+    p.envelope = e.envelope;
+    twill::PlaitsVoice& v = *voices[e.job];
+    State& st = states[e.job];
+    if (e.started != st.started) {
+      v.note_on();
+      st.started = e.started;
+      st.retired = false;
+    }
+    if (e.section == 1) st.retired = false;
+    st.gate = e.gate;
+    st.quiet = e.quiet;
+    for (int j = 0; j < e.size; ++j) {
+      if (st.retired) break;
+      if (out_pos + 2 * 12 > samples.size()) fail("pluck: the tape exceeds the output bound");
+      float main[12];
+      v.render_span(p, main, nullptr, j != 0);
+      float peak = 0;
+      for (int i = 0; i < 12; ++i) {
+        samples[2 * (out_pos + i)] = main[i] * e.gl;
+        samples[2 * (out_pos + i) + 1] = main[i] * e.gr;
+        peak = std::max(peak, std::fabs(main[i]));
+      }
+      out_pos += 12;
+      section_frames[e.section] += 12;
+      ++grids;
+      if (st.gate > 0) {
+        st.gate -= e.n;
+        if (st.gate <= 0) v.note_off();
+      } else {
+        st.quiet = peak < 1e-4f ? st.quiet + 1 : 0;
+        const unsigned long long voice_clock =
+            static_cast<unsigned long long>(e.clock) + static_cast<unsigned long long>(j * e.n);
+        if (st.quiet > 400 || voice_clock - st.started > 480000ull) st.retired = true;
+      }
+    }
+  }
+  samples.resize(out_pos * 2);
+  if (section_frames[0] + section_frames[1] + section_frames[2] != out_pos)
+    fail("pluck: the output frames do not add up");
+  const uint64_t basis = 1469598103934665603ull;
+  const uint64_t main_hash = fnv1a(basis, samples.data(), size_t(section_frames[0]) * 2 * sizeof(float));
+  const uint64_t cont_hash = fnv1a(basis, samples.data() + size_t(section_frames[0]) * 2,
+                                   size_t(section_frames[1]) * 2 * sizeof(float));
+  const uint64_t edge_hash = fnv1a(basis, samples.data() + size_t(section_frames[0] + section_frames[1]) * 2,
+                                   size_t(section_frames[2]) * 2 * sizeof(float));
+  std::string expected_text = "twill-perf/pluck/1\n";
+  expected_text += "spans=" + std::to_string(count) + "\n";
+  expected_text += "grids=" + std::to_string(grids) + "\n";
+  expected_text += "main_frames=" + std::to_string(section_frames[0]) + "\n";
+  expected_text += "main_digest=fnv1a64:" + hex64(main_hash) + "\n";
+  expected_text += "continuation_frames=" + std::to_string(section_frames[1]) + "\n";
+  expected_text += "continuation_digest=fnv1a64:" + hex64(cont_hash) + "\n";
+  expected_text += "edge_frames=" + std::to_string(section_frames[2]) + "\n";
+  expected_text += "edge_digest=fnv1a64:" + hex64(edge_hash) + "\n";
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("pluck: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && expected_text != expected) fail("pluck: the output does not match the expected output");
+
+  std::string guest_output;
+  std::string guest_digest;
+  const uint64_t instructions = run_guest(guest_path, guest_digest, &guest_output);
+  if (pluck_token(guest_output, "pluck_error") != "")
+    fail("pluck: the guest could not read its tape: %s", guest_output.c_str());
+  const std::string guest_cont = pluck_token(guest_output, "guest_continuation");
+  const std::string guest_edge = pluck_token(guest_output, "guest_edge");
+  if (guest_digest != hex64(main_hash))
+    fail("pluck: the guest main digest %s does not match the host digest %s", guest_digest.c_str(),
+         hex64(main_hash).c_str());
+  if (guest_cont != hex64(cont_hash))
+    fail("pluck: the guest continuation digest %s does not match the host digest %s", guest_cont.c_str(),
+         hex64(cont_hash).c_str());
+  if (guest_edge != hex64(edge_hash))
+    fail("pluck: the guest edge digest %s does not match the host digest %s", guest_edge.c_str(),
+         hex64(edge_hash).c_str());
+
+  bool ok = true;
+  const uint64_t guest_grouped = pluck_counter(guest_output, "pluck_grouped_grids", ok);
+  const uint64_t guest_scalar = pluck_counter(guest_output, "pluck_scalar_grids", ok);
+  const uint64_t guest_grids = pluck_counter(guest_output, "pluck_grids", ok);
+  const uint64_t guest_attempts = pluck_counter(guest_output, "pluck_group_attempts", ok);
+  const uint64_t guest_main_frames = pluck_counter(guest_output, "pluck_main_frames", ok);
+  const uint64_t guest_cont_frames = pluck_counter(guest_output, "pluck_continuation_frames", ok);
+  const uint64_t guest_edge_frames = pluck_counter(guest_output, "pluck_edge_frames", ok);
+  const char* const reason_keys[] = {
+      "pluck_fallback_warmup",       "pluck_fallback_gate",       "pluck_fallback_quiet",
+      "pluck_fallback_ring",         "pluck_fallback_tail",       "pluck_fallback_retry",
+      "pluck_fallback_unsupported",  "pluck_fallback_trigger",    "pluck_fallback_noise",
+      "pluck_fallback_unprepared",   "pluck_fallback_params",     "pluck_fallback_ratio",
+      "pluck_fallback_noise_amount", "pluck_fallback_moving",     "pluck_fallback_short",
+  };
+  uint64_t reasons[15] = {};
+  for (int i = 0; i < 15; ++i) reasons[i] = pluck_counter(guest_output, reason_keys[i], ok);
+  if (!ok) fail("pluck: the guest output is missing counters: %s", guest_output.c_str());
+  uint64_t reason_sum = 0;
+  for (uint64_t value : reasons) reason_sum += value;
+  if (guest_grouped + guest_scalar != guest_grids)
+    fail("pluck: grouped %llu plus scalar %llu does not account for every grid %llu",
+         static_cast<unsigned long long>(guest_grouped), static_cast<unsigned long long>(guest_scalar),
+         static_cast<unsigned long long>(guest_grids));
+  if (guest_grids != grids) fail("pluck: the guest rendered %llu grids, the host rendered %llu",
+                                 static_cast<unsigned long long>(guest_grids),
+                                 static_cast<unsigned long long>(grids));
+  if (reason_sum != guest_scalar)
+    fail("pluck: the fallback reasons total %llu, scalar grids are %llu",
+         static_cast<unsigned long long>(reason_sum), static_cast<unsigned long long>(guest_scalar));
+  if (guest_main_frames != section_frames[0] || guest_cont_frames != section_frames[1] ||
+      guest_edge_frames != section_frames[2])
+    fail("pluck: the guest frame counts do not match the host");
+
+  if (inject == "altered-sample") {
+    uint32_t bits;
+    std::memcpy(&bits, &samples[37], sizeof bits);
+    bits ^= 1u;
+    std::memcpy(&samples[37], &bits, sizeof bits);
+  }
+
+  Output output(output_path);
+  output.text(expected_text);
+  output.write(samples.data(), samples.size() * sizeof(float));
+  output.close();
+
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  auto add = [&](const char* name, uint64_t value, const char* unit) {
+    counts.push_back(Count{name, value});
+    units.push_back(Unit{name, unit});
+  };
+  add("guest_instructions", instructions, "guest_arm_instruction");
+  add("pluck_grouped_grids", guest_grouped, "grid");
+  add("pluck_scalar_grids", guest_scalar, "grid");
+  add("pluck_grids", guest_grids, "grid");
+  add("pluck_group_attempts", guest_attempts, "group_attempt");
+  for (int i = 0; i < 15; ++i) add(reason_keys[i], reasons[i], "grid");
+  add("pluck_fallback_sum", reason_sum, "grid");
+  add("pluck_main_frames", guest_main_frames, "frame");
+  add("pluck_continuation_frames", guest_cont_frames, "frame");
+  add("pluck_edge_frames", guest_edge_frames, "frame");
+  print_measurement("pluck", units, counts, {}, output.bytes);
+}
+
+
+void run_pluck_master(const std::string& output_path, const std::string& expected_path, const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample") fail("pluck-master: unknown injection %s", inject.c_str());
+  DispatchPlatform platform;
+  twill::App app(platform);
+  if (!app.start()) fail("pluck-master: the demo app did not start");
+  twill::Engine& engine = app.engine();
+  engine.start_workers(0, nullptr, nullptr, true);
+  const twill::Project project = app.project();
+  const double ticks_per_bar = double(project.bar_ticks());
+  const int frames = int(double(8) * ticks_per_bar * 60.0 * double(twill::Engine::kSampleRate) /
+                             (double(project.tempo) * double(twill::kTicksPerQuarter)) +
+                         0.5);
+  if (frames <= 0) fail("pluck-master: the demo song length is invalid");
+  engine.locate(0);
+  engine.play();
+  std::vector<float> audio(size_t(frames) * 2);
+  const int block = 1024;
+  for (int pos = 0; pos < frames; pos += block) {
+    const int n = std::min(block, frames - pos);
+    engine.render(&audio[size_t(pos) * 2], n);
+  }
+  app.stop();
+  const uint64_t digest = fnv1a(1469598103934665603ull, audio.data(), audio.size() * sizeof(float));
+  std::string header = "twill-perf/pluck-master/1\n";
+  header += "frames=" + std::to_string(frames) + "\n";
+  header += "channels=2\n";
+  header += "sample_rate=" + std::to_string(twill::Engine::kSampleRate) + "\n";
+  header += "digest=fnv1a64:" + hex64(digest) + "\n";
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("pluck-master: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && header != expected) fail("pluck-master: the master output does not match the expected output");
+  if (inject == "altered-sample") {
+    uint32_t bits;
+    std::memcpy(&bits, &audio[101], sizeof bits);
+    bits ^= 1u;
+    std::memcpy(&audio[101], &bits, sizeof bits);
+  }
+  Output output(output_path);
+  output.text(header);
+  output.write(audio.data(), audio.size() * sizeof(float));
+  output.close();
+  const std::vector<Count> counts = {
+      {"audio_frames", uint64_t(frames)},
+  };
+  const std::vector<Unit> units = {
+      {"audio_frames", "frame"},
+  };
+  print_measurement("pluck-master", units, counts, {}, output.bytes);
+}
+
 int usage() {
   std::fprintf(stderr,
-               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch> --output PATH "
+               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
   return 2;
 }
@@ -1181,6 +1466,8 @@ int main(int argc, char** argv) {
   else if (name == "render-trace") run_render_trace(output, tape, expected, inject);
   else if (name == "dispatch") run_dispatch(output, tape, demo, expected, inject);
   else if (name == "audio-kernel") run_audio_kernel(output, pcm, guest, inject);
+  else if (name == "pluck") run_pluck(output, tape, expected, guest, inject);
+  else if (name == "pluck-master") run_pluck_master(output, expected, inject);
   else return usage();
   return 0;
 }

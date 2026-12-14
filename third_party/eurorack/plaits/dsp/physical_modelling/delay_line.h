@@ -35,8 +35,15 @@
 
 namespace plaits {
 
+#ifdef TWILL_VITA_NEON
+class StringEngine;
+#endif
+
 template<typename T, size_t max_delay>
 class DelayLine {
+#ifdef TWILL_VITA_NEON
+  friend class StringEngine;
+#endif
  public:
   DelayLine() { }
   ~DelayLine() { }

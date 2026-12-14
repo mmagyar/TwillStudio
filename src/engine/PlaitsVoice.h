@@ -15,6 +15,10 @@ struct WaveGroup;
 
 namespace twill {
 
+#ifdef TWILL_VITA_NEON
+#define TWILL_PLUCK_VARIABLE_BLOCKS 1
+#endif
+
 struct MacroParams {
   int engine = 8;            // 0-23, see engine_name()
   float note = 60;           // MIDI note number, fractional for pitch bends
@@ -60,12 +64,23 @@ class PlaitsVoice {
     gate_ = true;
     arp_pos_ = 0;
     restart_arp_ = true;
+#ifdef TWILL_VITA_NEON
+    string_warmup_ = kStringWarmup;
+#endif
   }
-  void note_off() { gate_ = false; }
+  void note_off() {
+    gate_ = false;
+#ifdef TWILL_VITA_NEON
+    string_warmup_ = kStringWarmup;
+#endif
+  }
   // Legato: the gate stays (or goes back) high with no new edge, so nothing retriggers.
   void legato_on() {
     gate_ = true;
     retrigger_ = false;
+#ifdef TWILL_VITA_NEON
+    string_warmup_ = kStringWarmup;
+#endif
   }
 
   // Renders `frames` samples of the main and auxiliary outputs, as floats in -1..1. Either output
@@ -80,7 +95,9 @@ class PlaitsVoice {
 #ifdef TWILL_VITA_NEON
   static constexpr int kStringBlocks = 8;
   static constexpr int kStringWarmup = 7;
-  bool run_strings(float* dst);
+  bool strings_ready(const MacroParams& p) const;
+  bool run_strings(float* dst, int blocks);
+  int string_reject_reason();
   static void render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
                            int count, float* gl, float* gr, float** left, float** right,
                            float* peak, bool repeat);
@@ -99,6 +116,9 @@ class PlaitsVoice {
   float chip_env_ = 0;          // the chiptune engine's level under the low-pass gate setting
   bool chip_attack_ = false;    // rising to full after a trigger
   uint32_t rng_ = 0x21;         // this voice's noise generator (see seed_random)
+  MacroParams last_params_;
+  bool have_params_ = false;
+  int string_warmup_ = 0;
 };
 
 }  // namespace twill

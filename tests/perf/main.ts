@@ -12,7 +12,13 @@ const guestDir = "build/perf/guest";
 const adapter = "twill_perf/1";
 
 type FixtureMap = Record<string, string>;
-type CaseDef = { id: string; description: string; fixtures: string[] };
+type CaseDef = {
+  id: string;
+  description: string;
+  fixtures: string[];
+  improvement?: Record<string, number>;
+  reported?: string[];
+};
 type RankDef = { rank: string; issue: number | null; cases: CaseDef[] };
 type Registry = { schema: number; fixtures: FixtureMap; ranks: RankDef[]; pending: RankDef[] };
 
@@ -33,6 +39,8 @@ type Reference = {
   units: Record<string, string>;
   inputs: Record<string, string>;
   limits: Record<string, number>;
+  improvement?: Record<string, number>;
+  reported?: string[];
   output_digest: string;
   provenance: { revision: string; adapter: string; environment: string };
 };
@@ -359,6 +367,35 @@ function build(cpus: string | null) {
     { cpus },
   );
 
+  mkdirSync(hostPath(`${guestDir}/pluck`), { recursive: true });
+  const pluckTape = registry.fixtures.pluck_tape;
+  mustDocker(
+    [
+      "arm-linux-gnueabihf-objcopy",
+      "-I",
+      "binary",
+      "-O",
+      "elf32-littlearm",
+      "-B",
+      "arm",
+      "--rename-section",
+      ".data=.rodata,alloc,load,readonly,data,contents",
+      "--redefine-sym",
+      "_binary_pluck_tape_bin_start=perf_pluck_start",
+      "--redefine-sym",
+      "_binary_pluck_tape_bin_end=perf_pluck_end",
+      basename(pluckTape),
+      containerPath(`${guestDir}/pluck/tape.o`),
+    ],
+    "embed the pluck tape fixture",
+    { cpus, workdir: containerPath(dirname(pluckTape)) },
+  );
+  mustDocker(
+    ["sh", "tests/perf/guest/build-pluck.sh", `${guestDir}/pluck`, ...lock.guest_flags],
+    "build the pluck guest",
+    { cpus },
+  );
+
   const symbols = mustDocker(["arm-linux-gnueabihf-nm", `${guestDir}/guest.elf`], "read the guest symbols", { cpus });
   let start = "";
   let end = "";
@@ -387,6 +424,49 @@ function build(cpus: string | null) {
       `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
       `start=0x${start}`,
       `end=0x${end}`,
+      "",
+    ].join("\n"),
+  );
+
+  const pluckSymbols = mustDocker(["arm-linux-gnueabihf-nm", `${guestDir}/pluck/pluck.elf`], "read the pluck guest symbols", {
+    cpus,
+  });
+  let pluckStart = "";
+  let pluckEnd = "";
+  for (const line of pluckSymbols.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length === 3 && parts[2] === "__perf_kernel_start") pluckStart = parts[0];
+    if (parts.length === 3 && parts[2] === "__perf_kernel_end") pluckEnd = parts[0];
+  }
+  if (!pluckStart || !pluckEnd || BigInt("0x" + pluckEnd) <= BigInt("0x" + pluckStart))
+    throw new Infra("the pluck guest kernel region symbols are missing; the measurement region is invalid");
+  const pluckDisassembly = mustDocker(
+    ["arm-linux-gnueabihf-objdump", "-d", "--section=.perf_kernel", `${guestDir}/pluck/pluck.elf`],
+    "inspect the pluck guest kernel region",
+    { cpus },
+  );
+  const pluckStartAddress = parseInt(pluckStart, 16);
+  const pluckEndAddress = parseInt(pluckEnd, 16);
+  for (const line of pluckDisassembly.split("\n")) {
+    const match = line.match(/^\s*[0-9a-f]+:\s+(?:[0-9a-f]{8}\s+)+(\S+)(?:\s+(.*))?$/i);
+    if (!match) continue;
+    const mnemonic = match[1].toLowerCase();
+    if (!/^blx?(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?$/.test(mnemonic)) continue;
+    const operand = (match[2] ?? "").trim();
+    if (mnemonic.startsWith("blx") && /^(?:r\d+|sl|fp|ip|lr|pc|sp)$/.test(operand)) continue;
+    const target = operand.match(/^([0-9a-f]+)\b/i);
+    if (!target) throw new Infra(`the pluck guest kernel has a call without a static target: ${line.trim()}`);
+    const address = parseInt(target[1], 16);
+    if (!(address >= pluckStartAddress && address < pluckEndAddress))
+      throw new Infra(`the pluck guest kernel calls outside its marked region: ${line.trim()}`);
+  }
+  writeFileSync(
+    hostPath(`${guestDir}/pluck-manifest.txt`),
+    [
+      `elf=${containerPath(`${guestDir}/pluck/pluck.elf`)}`,
+      `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
+      `start=0x${pluckStart}`,
+      `end=0x${pluckEnd}`,
       "",
     ].join("\n"),
   );
@@ -427,6 +507,14 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--demo", containerPath(overrides.demo_costs ?? registry.fixtures.demo_costs));
     args.push("--expected", containerPath(overrides.dispatch_expected ?? registry.fixtures.dispatch_expected));
   }
+  if (caseDef.id === "pluck") {
+    args.push("--tape", containerPath(overrides.pluck_tape ?? registry.fixtures.pluck_tape));
+    args.push("--expected", containerPath(overrides.pluck_expected ?? registry.fixtures.pluck_expected));
+    args.push("--guest", containerPath(`${guestDir}/pluck-manifest.txt`));
+  }
+  if (caseDef.id === "pluck-master") {
+    args.push("--expected", containerPath(overrides.pluck_master_expected ?? registry.fixtures.pluck_master_expected));
+  }
   return args;
 }
 
@@ -452,8 +540,18 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
   if (!sameKeys(reference.limits, measurement.counters))
     fail("counters", Object.keys(reference.limits).sort(), Object.keys(measurement.counters).sort());
   else {
+    const reported = new Set(reference.reported ?? []);
+    const improvement = reference.improvement ?? {};
     for (const [name, limit] of Object.entries(reference.limits)) {
-      if (measurement.counters[name] !== limit) fail(`counters.${name}`, limit, measurement.counters[name]);
+      if (reported.has(name)) continue;
+      const percent = improvement[name];
+      if (percent !== undefined) {
+        const allowed = Math.floor((limit * percent) / 100);
+        if (measurement.counters[name] * 100 > limit * percent)
+          fail(`counters.${name}`, allowed, measurement.counters[name]);
+      } else if (measurement.counters[name] !== limit) {
+        fail(`counters.${name}`, limit, measurement.counters[name]);
+      }
     }
   }
   if (digest !== reference.output_digest) fail("output_digest", reference.output_digest, digest);
@@ -478,6 +576,8 @@ function canonicalResult(
     inputs: sortedStrings(inputs),
     counters: sortedNumbers(measurement.counters),
     limits: sortedNumbers(reference.limits),
+    ...(reference.improvement ? { improvement: sortedNumbers(reference.improvement) } : {}),
+    ...(reference.reported ? { reported: [...reference.reported].sort() } : {}),
     output_digest: digest,
     reference: { revision: reference.provenance.revision, sha256: referenceHash },
     verdict: failures.length ? "fail" : "pass",
@@ -845,6 +945,29 @@ async function commandSelfcheck(cpus: string | null) {
         { field: "inputs.demo_costs", expected: reference.inputs.demo_costs, actual: "missing" },
       ],
     },
+    {
+      name: "altered-pluck-sample",
+      rank: "02",
+      caseId: "pluck",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "altered-master-sample",
+      rank: "02",
+      caseId: "pluck-master",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "missing-pluck-tape",
+      rank: "02",
+      caseId: "pluck",
+      overrides: { pluck_tape: "tests/perf/fixtures/02/missing-pluck-tape.bin" },
+      expected: (reference) => [
+        { field: "inputs.pluck_tape", expected: reference.inputs.pluck_tape, actual: "missing" },
+      ],
+    },
   ];
   let rejected = 0;
   for (const control of controls) {
@@ -874,7 +997,7 @@ async function commandSelfcheck(cpus: string | null) {
     for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
     rejected++;
   }
-  for (const rank of ["00", "01", "16"]) {
+  for (const rank of ["00", "01", "16", "02"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);
@@ -914,6 +1037,8 @@ function commandFreeze(rank: string, revision: string | null, cpus: string | nul
       units: sortedStrings(measurement.units),
       inputs: sortedStrings(mergeInputs(fixtures.inputs, measurement.inputs)),
       limits: sortedNumbers(measurement.counters),
+      ...(caseDef.improvement ? { improvement: sortedNumbers(caseDef.improvement) } : {}),
+      ...(caseDef.reported ? { reported: [...caseDef.reported].sort() } : {}),
       output_digest: "sha256:" + sha256(output),
       provenance: { revision, adapter, environment: environmentDigest() },
     };
