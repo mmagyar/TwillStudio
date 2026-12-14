@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+#include "perf/Counters.h"
+
 namespace twill {
 
 namespace {
@@ -41,6 +43,8 @@ inline void Canvas::blend(uint32_t& dst, Color c, int coverage) {
 void Canvas::fill(const Rect& r, Color c) {
   const Rect cr = r.intersect(clip_);
   if (cr.empty()) return;
+  perf::add(perf::kCanvasFills);
+  perf::add(perf::kCanvasPixels, uint64_t(cr.w) * uint64_t(cr.h));
   mark_dirty(cr);
   // The sizes in locals: a pixel is an unsigned int, which C++ lets alias an int, so with the
   // bounds read from cr or width_ clang can't count the loops and won't vectorise them.

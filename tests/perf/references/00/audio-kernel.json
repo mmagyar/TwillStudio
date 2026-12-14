@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "rank": "00",
+  "case": "audio-kernel",
+  "seed": 20260100,
+  "units": {
+    "guest_instructions": "guest_arm_instruction",
+    "host_frames": "frame"
+  },
+  "inputs": {
+    "pcm": "fnv1a64:11c11b4467b30523",
+    "sampler_pcm": "sha256:761157710345aa0f66cbbbff4a031a4abc1f919fa79a5f5054032f42e73ad4f5"
+  },
+  "limits": {
+    "guest_instructions": 35507,
+    "host_frames": 1026
+  },
+  "output_digest": "sha256:a6f7e508bc05ea993e999920d5d9cf77c1e18d3e40760306133ca04944a46f6c",
+  "provenance": {
+    "revision": "735717c60249acb3f6c227d4528d50ee41814936",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

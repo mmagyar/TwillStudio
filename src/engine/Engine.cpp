@@ -1,4 +1,6 @@
 #include "engine/Engine.h"
+#include "engine/SamplerRun.h"
+#include "perf/Counters.h"
 #ifdef TWILL_VITA_NEON
 #include "engine/Neon.h"
 #include "engine/WaveGroup.h"
@@ -424,6 +426,7 @@ void Engine::cut(Voice& v) {
 }
 
 Engine::Voice* Engine::any_voice(bool synth) {
+  perf::add(perf::kEngineVoiceRequests);
   int synths = 0, busy = 0;
   Voice* free_voice = nullptr;
   for (auto& v : voices_) {
@@ -714,6 +717,7 @@ bool Engine::start_multi(int track, const SnapTrack& t, const Note& n, int64_t g
 }
 
 void Engine::start_note(int track, const Note& n, double tps) {
+  perf::add(perf::kEngineNotesStarted);
   if (note_probe_) {
     *note_probe_ = true;
     return;
@@ -852,34 +856,7 @@ void Engine::release_all() {
 // A stretch of frames with every read inside the sample and no loop, end or crossfade in reach.
 void Engine::render_sampler_run(Voice& v, float* l, float* r, int n) {
   const SampleData& s = *v.sample;
-  const int16_t* pcm = s.pcm.data();
-  constexpr float kScale = 1.0f / 32767.0f;
-  double pos = v.pos;
-  const double inc = v.inc;
-  int i = 0;
-#ifdef TWILL_VITA_NEON
-  i = s.channels == 1 ? neon::sample<false>(pcm, pos, inc, l, r, n)
-                      : neon::sample<true>(pcm, pos, inc, l, r, n);
-#endif
-  if (s.channels == 1) {
-    for (; i < n; ++i) {
-      const int i0 = int(pos);
-      const float t = float(pos - i0);
-      const int16_t* p = pcm + (i0 - 1);
-      l[i] = r[i] = hermite4(p[0] * kScale, p[1] * kScale, p[2] * kScale, p[3] * kScale, t);
-      pos += inc;
-    }
-  } else {
-    for (; i < n; ++i) {
-      const int i0 = int(pos);
-      const float t = float(pos - i0);
-      const int16_t* p = pcm + 2 * (i0 - 1);
-      l[i] = hermite4(p[0] * kScale, p[2] * kScale, p[4] * kScale, p[6] * kScale, t);
-      r[i] = hermite4(p[1] * kScale, p[3] * kScale, p[5] * kScale, p[7] * kScale, t);
-      pos += inc;
-    }
-  }
-  v.pos = pos;
+  render_sample_run(s.pcm.data(), s.channels, v.pos, v.inc, l, r, n);
 }
 
 void Engine::render_sampler(Voice& v, float* l, float* r, int n) {
@@ -1645,6 +1622,7 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
 }
 
 void Engine::render_block(float* out, int frames) {
+  perf::add(perf::kEngineBlocks);
   Command cmd;
   Snapshot* s;
   while (incoming_.pop(s)) {

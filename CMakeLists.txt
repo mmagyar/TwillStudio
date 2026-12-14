@@ -11,6 +11,7 @@ if(VITA)
 endif()
 
 option(TWILL_HANDHELD "Build for a handheld: full-screen at the panel's resolution" OFF)
+option(TWILL_PERF "Build the reproducible performance cases and their work counters" OFF)
 # sndstation (BUILDING.md): sound, buttons and MIDI through the sndstation SDK, built from its source
 # in SNDSTATION_DIR. Off unless asked for; the SDK isn't part of this repository.
 option(TWILL_SNDSTATION "Build for sndstation, with its SDK (SNDSTATION_DIR)" OFF)
@@ -101,6 +102,7 @@ add_library(twill_core STATIC
   src/gfx/Canvas.cpp
   src/gfx/Font.cpp
   src/gfx/gen/fonts.cpp
+  src/perf/Counters.cpp
   ${CMAKE_BINARY_DIR}/gen/factory_data.cpp
 )
 target_include_directories(twill_core PUBLIC src)
@@ -131,6 +133,9 @@ if(VITA)
   set(TWILL_EXCEPTION_FLAG -fexceptions)
 endif()
 target_compile_options(twill_core PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
+if(TWILL_PERF)
+  target_compile_definitions(twill_core PUBLIC TWILL_PERF_COUNTERS=1)
+endif()
 
 # SDL2 platform. On macOS, prefer a package manager's SDL2 (Homebrew) over any SDL2.framework
 # installed in /Library/Frameworks. The web build uses Emscripten's own SDL2 port instead.
@@ -225,6 +230,11 @@ if(NOT EMSCRIPTEN AND NOT VITA)
   # Drawing benchmark, no display needed (runs over SSH on a device).
   add_executable(twill_bench src/tools/bench.cpp)
   target_link_libraries(twill_bench PRIVATE twill_core)
+
+  if(TWILL_PERF)
+    add_executable(twill_perf tests/perf/cases.cpp)
+    target_link_libraries(twill_perf PRIVATE twill_core)
+  endif()
 
   # Macro-oscillator lab: renders every engine to WAV and benchmarks them (milestone M1).
   add_executable(twill_macro_lab src/tools/macro_lab.cpp)

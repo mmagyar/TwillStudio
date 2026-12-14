@@ -1,0 +1,6 @@
+0 submit
+0 play
+6 locate 1920
+9 tempo 90
+11 tempo 0
+14 stop

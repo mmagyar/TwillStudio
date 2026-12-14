@@ -22,6 +22,7 @@
 #include "Version.h"
 #include "engine/PlaitsVoice.h"
 #include "model/ProjectFile.h"
+#include "perf/Counters.h"
 
 namespace twill {
 
@@ -1873,6 +1874,7 @@ void App::autosave(bool force) {
 }
 
 bool App::frame(const InputState& state, Canvas& canvas) {
+  perf::add(perf::kEditorFrames);
   const uint64_t now = p_.micros();
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
