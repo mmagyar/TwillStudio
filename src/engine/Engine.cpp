@@ -1623,6 +1623,14 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
 
 void Engine::render_block(float* out, int frames) {
   perf::add(perf::kEngineBlocks);
+#ifdef TWILL_PERF_COUNTERS
+  const uint64_t trace_begin = clock_;
+  auto record_trace = [this, trace_begin] {
+    if (trace_)
+      trace_->record(perf::TraceEvent{perf::TraceKind::Block, perf::TraceStage::Setup, uint64_t(trace_->size()), 0,
+                                      trace_begin, clock_});
+  };
+#endif
   Command cmd;
   Snapshot* s;
   while (incoming_.pop(s)) {
@@ -1686,7 +1694,12 @@ void Engine::render_block(float* out, int frames) {
                                std::chrono::steady_clock::now().time_since_epoch())
                                .count(),
                            MidiMessage{}});
-  if (!snap_) return;
+  if (!snap_) {
+#ifdef TWILL_PERF_COUNTERS
+    record_trace();
+#endif
+    return;
+  }
 
   const bool playing = playing_.load();
   const double tps = tempo() * kTicksPerQuarter / (60.0 * kSampleRate);
@@ -1925,6 +1938,9 @@ void Engine::render_block(float* out, int frames) {
     }
     voice_zones_[i].store(z, std::memory_order_relaxed);
   }
+#ifdef TWILL_PERF_COUNTERS
+  record_trace();
+#endif
 }
 
 #if TWILL_PLUGINS

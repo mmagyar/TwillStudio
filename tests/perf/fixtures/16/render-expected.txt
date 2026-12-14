@@ -1,0 +1,93 @@
+twill-perf/render-trace/1
+budget 100
+scenario deadline-serial workers=1
+block 0 0 80
+stage 0 setup 0 5
+stage 0 schedule 5 15
+stage 0 dispatch 15 55
+stage 0 mix 55 67
+stage 0 effects 67 74
+stage 0 master 74 80
+block 1 80 180
+stage 1 setup 80 85
+stage 1 schedule 85 95
+stage 1 dispatch 95 145
+stage 1 mix 145 160
+stage 1 effects 160 170
+stage 1 master 170 180
+block 2 180 300
+stage 2 setup 180 185
+stage 2 schedule 185 195
+stage 2 dispatch 195 255
+stage 2 mix 255 270
+stage 2 effects 270 282
+stage 2 master 282 300
+worker 0 busy 0 80
+worker 0 busy 80 180
+worker 0 busy 180 300
+summary deadline-serial blocks=3 misses=1 excess=20 elapsed=300 busy=300 wait=0 idle=0 median=100 p95=120 p99=120 max=120 events=24
+stage-ticks deadline-serial setup=15 schedule=30 dispatch=150 mix=42 effects=29 master=34
+scenario deadline-three-workers workers=3
+block 0 0 80
+stage 0 setup 0 5
+stage 0 schedule 5 15
+stage 0 dispatch 15 55
+stage 0 mix 55 67
+stage 0 effects 67 74
+stage 0 master 74 80
+block 1 0 100
+stage 1 setup 0 5
+stage 1 schedule 5 15
+stage 1 dispatch 15 65
+stage 1 mix 65 80
+stage 1 effects 80 90
+stage 1 master 90 100
+block 2 0 120
+stage 2 setup 0 5
+stage 2 schedule 5 15
+stage 2 dispatch 15 75
+stage 2 mix 75 90
+stage 2 effects 90 102
+stage 2 master 102 120
+worker 0 busy 0 80
+worker 0 wait 80 120
+worker 1 busy 0 100
+worker 1 wait 100 120
+worker 2 busy 0 120
+summary deadline-three-workers blocks=3 misses=1 excess=20 elapsed=120 busy=300 wait=60 idle=60 median=100 p95=120 p99=120 max=120 events=26
+stage-ticks deadline-three-workers setup=15 schedule=30 dispatch=150 mix=42 effects=29 master=34
+scenario deadline-shifted workers=1
+block 0 0 80
+stage 0 setup 0 5
+stage 0 schedule 5 15
+stage 0 dispatch 15 55
+stage 0 mix 55 67
+stage 0 effects 67 74
+stage 0 master 74 80
+block 1 80 181
+stage 1 setup 80 85
+stage 1 schedule 85 95
+stage 1 dispatch 95 145
+stage 1 mix 145 160
+stage 1 effects 160 170
+stage 1 master 170 181
+block 2 181 301
+stage 2 setup 181 186
+stage 2 schedule 186 196
+stage 2 dispatch 196 256
+stage 2 mix 256 271
+stage 2 effects 271 283
+stage 2 master 283 301
+worker 0 busy 0 80
+worker 0 busy 80 181
+worker 0 busy 181 301
+summary deadline-shifted blocks=3 misses=2 excess=21 elapsed=301 busy=301 wait=0 idle=0 median=101 p95=120 p99=120 max=120 events=24
+stage-ticks deadline-shifted setup=15 schedule=30 dispatch=150 mix=42 effects=29 master=35
+scenario overlap-two-workers workers=2
+worker 0 busy 0 60
+worker 0 wait 60 100
+worker 1 wait 0 20
+worker 1 busy 20 100
+summary overlap-two-workers blocks=0 misses=0 excess=0 elapsed=100 busy=140 wait=60 idle=60 median=0 p95=0 p99=0 max=0 events=4
+stage-ticks overlap-two-workers setup=0 schedule=0 dispatch=0 mix=0 effects=0 master=0
+audio frames=4096 identical=1 trace_events=16 trace_lost=0

@@ -3,7 +3,9 @@
   "fixtures": {
     "queue_project": "tests/perf/fixtures/00/queue-project.txt",
     "queue_tape": "tests/perf/fixtures/00/queue-tape.txt",
-    "sampler_pcm": "tests/perf/fixtures/00/sampler-pcm.bin"
+    "sampler_pcm": "tests/perf/fixtures/00/sampler-pcm.bin",
+    "render_tape": "tests/perf/fixtures/16/render-tape.txt",
+    "render_expected": "tests/perf/fixtures/16/render-expected.txt"
   },
   "ranks": [
     {
@@ -26,6 +28,17 @@
           "fixtures": ["queue_tape", "queue_project"]
         }
       ]
+    },
+    {
+      "rank": "16",
+      "issue": 10,
+      "cases": [
+        {
+          "id": "render-trace",
+          "description": "Fixed three-block deadlines, serial and three-worker schedules, overlapping workers, shifted finish and audio trace equivalence.",
+          "fixtures": ["render_tape", "render_expected"]
+        }
+      ]
     }
   ],
   "pending": [
@@ -44,7 +57,6 @@
     { "rank": "13", "issue": null },
     { "rank": "14", "issue": null },
     { "rank": "15", "issue": null },
-    { "rank": "16", "issue": 10 },
     { "rank": "17", "issue": null },
     { "rank": "18", "issue": 12 },
     { "rank": "19", "issue": 13 },
