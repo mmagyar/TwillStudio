@@ -422,6 +422,11 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--tape", containerPath(overrides.render_tape ?? registry.fixtures.render_tape));
     args.push("--expected", containerPath(overrides.render_expected ?? registry.fixtures.render_expected));
   }
+  if (caseDef.id === "dispatch") {
+    args.push("--tape", containerPath(overrides.dispatch_tape ?? registry.fixtures.dispatch_tape));
+    args.push("--demo", containerPath(overrides.demo_costs ?? registry.fixtures.demo_costs));
+    args.push("--expected", containerPath(overrides.dispatch_expected ?? registry.fixtures.dispatch_expected));
+  }
   return args;
 }
 
@@ -792,6 +797,54 @@ async function commandSelfcheck(cpus: string | null) {
         { field: "inputs.render_expected", expected: reference.inputs.render_expected, actual: "missing" },
       ],
     },
+    {
+      name: "submission-order",
+      rank: "01",
+      caseId: "dispatch",
+      inject: "submission-order",
+      expected: (reference) => [
+        {
+          field: "counters.imbalanced_ticks",
+          expected: reference.limits.imbalanced_ticks,
+          actual: 1100,
+        },
+        {
+          field: "counters.imbalanced_batch_max_ticks",
+          expected: reference.limits.imbalanced_batch_max_ticks,
+          actual: 11,
+        },
+        {
+          field: "counters.imbalanced_claims",
+          expected: reference.limits.imbalanced_claims,
+          actual: 400,
+        },
+        {
+          field: "counters.demo_ticks",
+          expected: reference.limits.demo_ticks,
+          actual: 1527514,
+        },
+        {
+          field: "counters.demo_batch_max_ticks",
+          expected: reference.limits.demo_batch_max_ticks,
+          actual: 4335,
+        },
+        {
+          field: "counters.demo_claims",
+          expected: reference.limits.demo_claims,
+          actual: 9034,
+        },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
+      ],
+    },
+    {
+      name: "missing-demo-costs",
+      rank: "01",
+      caseId: "dispatch",
+      overrides: { demo_costs: "tests/perf/fixtures/01/missing-demo-costs.txt" },
+      expected: (reference) => [
+        { field: "inputs.demo_costs", expected: reference.inputs.demo_costs, actual: "missing" },
+      ],
+    },
   ];
   let rejected = 0;
   for (const control of controls) {
@@ -821,7 +874,7 @@ async function commandSelfcheck(cpus: string | null) {
     for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
     rejected++;
   }
-  for (const rank of ["00", "16"]) {
+  for (const rank of ["00", "01", "16"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);

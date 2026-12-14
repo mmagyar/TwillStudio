@@ -98,6 +98,9 @@ Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique
   }
   jobs_.resize(voices_.size());
   job_out_.resize(voices_.size());
+  task_costs_.resize(voices_.size());
+  task_order_.resize(voices_.size());
+  ordered_costs_.resize(voices_.size());
   voice_zones_.reset(new std::atomic<int32_t>[voices_.size()]);
   for (size_t i = 0; i < voices_.size(); ++i) voice_zones_[i].store(-1);
   // Each voice's noise generator starts the same way every time, so a render is repeatable, and
@@ -1491,14 +1494,18 @@ void Engine::claim_jobs() {
     uint64_t s = job_state_.load(std::memory_order_acquire);
     const uint32_t count = uint32_t(s >> 16) & 0xffff, next = uint32_t(s) & 0xffff;
     if (next >= count) return;
-    // The block's details, read before taking the job: valid if the take succeeds, since nothing
+    // The block's details, read before taking the jobs: valid if the take succeeds, since nothing
     // changes them while a job of the block is still to be taken.
     const int n = job_n_.load(std::memory_order_relaxed);
     const bool gs = job_grid_start_.load(std::memory_order_relaxed), ge = job_grid_end_.load(std::memory_order_relaxed);
     const float glide = job_glide_.load(std::memory_order_relaxed);
-    if (!job_state_.compare_exchange_weak(s, s + 1, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
-    render_task(next, n, gs, ge, glide);
-    job_done_.fetch_add(1, std::memory_order_release);
+    const int lanes = 1 + int(workers_.size());
+    const int group = dispatch::claim_group_size(ordered_costs_.data(), int(count), int(next), lanes,
+                                                 dispatch::kProductionPolicy.grouping);
+    const uint32_t take = uint32_t(std::min<int>(group, int(count - next)));
+    if (!job_state_.compare_exchange_weak(s, s + take, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+    for (uint32_t k = 0; k < take; ++k) render_task(task_order_[next + k], n, gs, ge, glide);
+    job_done_.fetch_add(int(take), std::memory_order_release);
   }
 }
 
@@ -1605,19 +1612,59 @@ void Engine::prepare_voices(bool grid_start) {
   }
 }
 
+int Engine::voice_cost(int job) const {
+  const Voice& v = *voices_[size_t(jobs_[job])];
+  const SnapTrack* track = v.track >= 0 && v.track < int(snap_->tracks.size()) ? &snap_->tracks[size_t(v.track)] : nullptr;
+  return dispatch::estimated_voice_cost(v.instrument == InstrumentType::Sampler,
+                                       track ? track->macro.engine : 8, batch_size_);
+}
+
+void Engine::estimate_task_costs(int tasks) {
+#ifdef TWILL_VITA_NEON
+  if (grouped_) {
+    for (int k = 0; k < tasks; ++k) {
+      int sum = 0;
+      for (int i = 0; i < groups_[k].count; ++i) sum += voice_cost(groups_[k].first[i]);
+      task_costs_[k] = sum;
+    }
+    return;
+  }
+#endif
+  for (int k = 0; k < tasks; ++k) task_costs_[k] = voice_cost(k);
+}
+
+#ifdef TWILL_PERF_COUNTERS
+void Engine::record_dispatch(int tasks) {
+  if (dispatch_recorder_)
+    dispatch_recorder_->record(task_costs_.data(), tasks, task_order_.data(), jobs_.data(), n_jobs_);
+}
+#endif
+
 void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
 #ifdef TWILL_VITA_NEON
   grouped_ = 0;
   if (batchable_ && grid_start && grid_end && n_jobs_ <= kGroupSlots && batch_size_ >= 4) pack_groups();
 #endif
-  if (in_callback_.load(std::memory_order_relaxed) && n_jobs_ > 1 && (!batch_voices_ || batch_size_ >= 4)) {
+  const int tasks = task_count();
+  estimate_task_costs(tasks);
+  dispatch::order_tasks(task_costs_.data(), tasks, task_order_.data());
+  for (int k = 0; k < tasks; ++k) ordered_costs_[k] = task_costs_[task_order_[k]];
+#ifdef TWILL_PERF_COUNTERS
+  record_dispatch(tasks);
+#endif
+  const int lanes = 1 + int(workers_.size());
+  const int64_t work = dispatch::total_cost(ordered_costs_.data(), tasks);
+  const bool threaded = in_callback_.load(std::memory_order_relaxed) && !workers_.empty() &&
+                        (!batch_voices_ || batch_size_ >= 4) &&
+                        !dispatch::use_serial_path(tasks, work, lanes, dispatch::kProductionPolicy);
+  if (threaded) {
     job_n_.store(n, std::memory_order_relaxed);
     job_grid_start_.store(grid_start, std::memory_order_relaxed);
     job_grid_end_.store(grid_end, std::memory_order_relaxed);
     job_glide_.store(glide_step, std::memory_order_relaxed);
     render_jobs();
   } else {
-    for (int k = 0; k < task_count(); ++k) render_task(k, n, grid_start, grid_end, glide_step);
+    for (int k = 0; k < tasks; ++k) render_task(task_order_[k], n, grid_start, grid_end, glide_step);
   }
 }
 

@@ -66,6 +66,7 @@ target_compile_options(pugixml PRIVATE -w)
 
 # Portable core: no OS or SDL headers in here (design §4).
 add_library(twill_core STATIC
+  src/engine/Dispatch.cpp
   src/engine/Effects.cpp
   src/engine/Engine.cpp
   src/engine/Sample.cpp
