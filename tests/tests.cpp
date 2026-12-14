@@ -44,6 +44,7 @@
 #include "engine/Sample.h"
 #include "model/Edit.h"
 #include "model/ProjectFile.h"
+#include "perf/RenderTrace.h"
 #include "platform/null/NullPlatform.h"
 #include "plaits/dsp/engine/wavetable_engine.h"
 #include "plaits/resources.h"
@@ -4747,6 +4748,49 @@ void test_audio_load() {
   app.stop();
 }
 
+void test_render_trace_summary() {
+  const std::string text =
+      "budget 100\n"
+      "scenario serial workers 1\n"
+      "block 0 0 80\nstage 0 setup 0 5\nstage 0 master 5 80\n"
+      "block 1 80 180\nstage 1 setup 80 85\nstage 1 master 85 180\n"
+      "block 2 180 300\nstage 2 setup 180 185\nstage 2 master 185 300\n"
+      "worker 0 busy 0 80\nworker 0 busy 80 180\nworker 0 busy 180 300\n"
+      "scenario overlap workers 2\n"
+      "worker 0 busy 0 60\nworker 0 wait 60 100\n"
+      "worker 1 wait 0 20\nworker 1 busy 20 100\n";
+  twill::perf::TraceTape tape;
+  std::string error;
+  CHECK_MSG(twill::perf::parse_trace_tape(text, tape, error), "%s", error.c_str());
+  CHECK(tape.scenarios.size() == 2);
+  if (tape.scenarios.size() == 2) {
+    const twill::perf::ScenarioSummary serial = twill::perf::summarize(tape.scenarios[0]);
+    CHECK(serial.blocks == 3);
+    CHECK(serial.misses == 1);
+    CHECK(serial.excess == 20);
+    CHECK(serial.median == 100);
+    CHECK(serial.p95 == 120);
+    CHECK(serial.p99 == 120);
+    CHECK(serial.max == 120);
+    CHECK(serial.elapsed == 300);
+    CHECK(serial.busy == 300);
+    CHECK(serial.idle == 0);
+    const twill::perf::ScenarioSummary overlap = twill::perf::summarize(tape.scenarios[1]);
+    CHECK(overlap.blocks == 0);
+    CHECK(overlap.busy == 140);
+    CHECK(overlap.wait == 60);
+    CHECK(overlap.idle == 60);
+    CHECK(overlap.elapsed == 100);
+  }
+  const std::string gap =
+      "budget 100\n"
+      "scenario gap workers 1\n"
+      "block 0 0 80\nstage 0 setup 0 5\nstage 0 master 6 80\n"
+      "worker 0 busy 0 80\n";
+  twill::perf::TraceTape rejected;
+  CHECK(!twill::perf::parse_trace_tape(gap, rejected, error));
+}
+
 void test_ui_track_names() {
   UiDriver ui;
   ui.tap(twill::kLeft);  // Kick's header
@@ -6719,6 +6763,7 @@ int main(int argc, char** argv) {
       {"midi_sender_thread", test_midi_sender_thread},
       {"live_notes", test_live_notes},
       {"audio_load", test_audio_load},
+      {"render_trace_summary", test_render_trace_summary},
       {"keep_awake", test_keep_awake},
       {"audio_buffer_setting", test_audio_buffer_setting},
       {"wavetable_batch_edits", test_wavetable_batch_edits},

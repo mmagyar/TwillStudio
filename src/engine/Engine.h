@@ -21,6 +21,9 @@
 #include "engine/Snapshot.h"
 #include "engine/VoiceDsp.h"
 #include "platform/Midi.h"
+#ifdef TWILL_PERF_COUNTERS
+#include "perf/RenderTrace.h"
+#endif
 #if TWILL_PLUGINS
 #include "platform/Plugins.h"
 #endif
@@ -127,6 +130,9 @@ class Engine {
   };
   bool pop_midi_out(MidiEvent& e) { return midi_out_.pop(e); }
   void set_observer(Observer* o) { observer_ = o; }  // set before rendering starts
+#ifdef TWILL_PERF_COUNTERS
+  void set_trace(perf::TraceRecorder* trace) { trace_ = trace; }
+#endif
   // Offline stems: no master EQ, compressor, level or limiter. Set before rendering starts.
   void set_master_bypass(bool on) { master_bypass_ = on; }
   // Gain before the master limiter, for a device whose output is quiet (App's Output boost); live
@@ -329,6 +335,9 @@ class Engine {
   std::atomic<uint32_t> late_{0};
   void render_block(float* out, int frames);
   Observer* observer_ = nullptr;
+#ifdef TWILL_PERF_COUNTERS
+  perf::TraceRecorder* trace_ = nullptr;
+#endif
 
   // Audio thread.
   Snapshot* snap_ = nullptr;

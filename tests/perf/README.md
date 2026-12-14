@@ -18,8 +18,10 @@ The containers run with `--network none`.
 
 ```sh
 ./tools/perf check 00                    # one registered rank
+./tools/perf check 16                    # the render deadline trace
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
+./tools/perf verify 16
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
 ./tools/perf list                        # registered and pending ranks
@@ -91,6 +93,22 @@ The image is built locally from the digest-pinned base image; the repository doe
 - Counters cover blocks, note starts, voice requests, callbacks and stolen voices.
 - Note-on order, samples and the whole audio buffer are hashed.
 
+## The rank 16 case
+
+`render-trace` parses `tests/perf/fixtures/16/render-tape.txt` and compares the complete formatted trace with `render-expected.txt`.
+The tape advances only on virtual ticks, so host speed, thread scheduling and device load cannot change the result.
+
+- `deadline-serial` runs three blocks end to end with elapsed costs 80, 100 and 120 ticks against a 100-tick budget.
+- `deadline-three-workers` starts the same three blocks at tick 0, one per worker.
+- `deadline-shifted` moves the second finish from 100 to 101 ticks, so the second block also misses its deadline.
+- `overlap-two-workers` records worker A busy on `[0,60)` and worker B busy on `[20,100)`.
+- Stage intervals cover every block tick. Worker busy and wait intervals cover every worker tick.
+- The serial trace has one miss, 20 excess ticks, median 100, nearest-rank p95, p99 and maximum 120.
+- The shifted trace has two misses and 21 excess ticks.
+- The overlap trace has 140 busy worker-ticks, 60 idle worker-ticks and 100 elapsed ticks.
+- The case rejects a gap in stages or worker intervals, an unknown worker, or a lost event.
+- The audio check renders one fixed project twice: once without a trace recorder and once with it. The two sample buffers must match exactly.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -112,6 +130,30 @@ The image is built locally from the digest-pinned base image; the repository doe
 | `audio_frames` | frame | rendered stereo frames |
 | `host_frames` | frame | frames the host sampler kernel returned |
 | `guest_instructions` | guest ARM instruction | executed guest instructions in the marked kernel |
+| `deadline_misses` | block | serial trace blocks whose elapsed ticks exceed the budget |
+| `excess_ticks` | tick | serial trace ticks above the budget, summed over misses |
+| `block_median_ticks` | tick | nearest-rank 50th percentile of serial block durations |
+| `block_p95_ticks` | tick | nearest-rank 95th percentile of serial block durations |
+| `block_p99_ticks` | tick | nearest-rank 99th percentile of serial block durations |
+| `block_max_ticks` | tick | longest serial block |
+| `worker_busy_ticks` | tick | busy intervals in the overlap trace |
+| `worker_idle_ticks` | tick | worker capacity outside busy intervals in the overlap trace |
+| `elapsed_ticks` | tick | elapsed ticks in the overlap trace |
+| `three_worker_misses` | block | deadline misses when the three blocks start together |
+| `three_worker_excess_ticks` | tick | excess ticks for the three-worker schedule |
+| `shifted_deadline_misses` | block | misses after the exactly-at-budget finish moves by one tick |
+| `shifted_excess_ticks` | tick | excess ticks for the shifted trace |
+| `trace_events` | event | block, stage and worker events in every tape scenario |
+| `trace_events_lost` | event | tape events not represented in the formatted trace |
+| `stage_setup_ticks` | tick | setup ticks across every tape scenario |
+| `stage_schedule_ticks` | tick | schedule ticks across every tape scenario |
+| `stage_dispatch_ticks` | tick | dispatch ticks across every tape scenario |
+| `stage_mix_ticks` | tick | mix ticks across every tape scenario |
+| `stage_effects_ticks` | tick | effects ticks across every tape scenario |
+| `stage_master_ticks` | tick | master ticks across every tape scenario |
+| `audio_identical` | boolean | instrumented and uninstrumented audio samples match |
+| `audio_trace_events` | event | block events recorded on the instrumented audio render |
+| `audio_trace_lost` | event | instrumented block events not recorded |
 
 ## Result files
 
@@ -161,16 +203,18 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs four mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
+`./tools/perf selfcheck` runs six mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
 | One excess operation | Editor draws one extra 1 × 1 canvas fill | `counters.canvas_fills` 67,230 → 67,231, `counters.canvas_pixels` 34,531,459 → 34,531,460, and the output digest |
 | One altered sample | One low bit flipped in host sampler output | `output_digest` differs from the reference |
 | One lost queue event | The locate event is dropped from the tape | `counters.queue_events_applied` 6 → 5, note starts and note events 4 → 2, and the output digest |
+| One lost trace event | The first stage event is dropped from the render tape | `counters.trace_events` 78 → 77, `counters.stage_setup_ticks` 45 → 40, and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
+| Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
 
-The command then reruns rank 00 without mutations and requires it to pass.
+The command then reruns ranks 00 and 16 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -180,6 +224,7 @@ The reference file of each case also pins its input hashes:
 | `references/00/editor.json` | `04a69cc97d1147c24c4f04349a02979ea84e3ac204135bef4d640d45b6aeaa88` |
 | `references/00/audio-kernel.json` | `cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
+| `references/16/render-trace.json` | `3187e25ad0b17a7f628b89487a3160f363f6ade3c7e43d3ae5f5a800c5e7ee67` |
 
 ## Runner profiles
 

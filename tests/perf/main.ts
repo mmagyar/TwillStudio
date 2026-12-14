@@ -418,6 +418,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--pcm", containerPath(overrides.sampler_pcm ?? registry.fixtures.sampler_pcm));
     args.push("--guest", containerPath(`${guestDir}/manifest.txt`));
   }
+  if (caseDef.id === "render-trace") {
+    args.push("--tape", containerPath(overrides.render_tape ?? registry.fixtures.render_tape));
+    args.push("--expected", containerPath(overrides.render_expected ?? registry.fixtures.render_expected));
+  }
   return args;
 }
 
@@ -738,12 +742,40 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     {
+      name: "lost-trace-event",
+      rank: "16",
+      caseId: "render-trace",
+      inject: "lost-trace-event",
+      expected: (reference) => [
+        {
+          field: "counters.trace_events",
+          expected: reference.limits.trace_events,
+          actual: reference.limits.trace_events - 1,
+        },
+        {
+          field: "counters.stage_setup_ticks",
+          expected: reference.limits.stage_setup_ticks,
+          actual: reference.limits.stage_setup_ticks - 5,
+        },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
+      ],
+    },
+    {
       name: "missing-fixture",
       rank: "00",
       caseId: "queue",
       overrides: { queue_tape: "tests/perf/fixtures/00/missing-queue-tape.txt" },
       expected: (reference) => [
         { field: "inputs.queue_tape", expected: reference.inputs.queue_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-trace-expected",
+      rank: "16",
+      caseId: "render-trace",
+      overrides: { render_expected: "tests/perf/fixtures/16/missing-render-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.render_expected", expected: reference.inputs.render_expected, actual: "missing" },
       ],
     },
   ];
@@ -775,12 +807,14 @@ async function commandSelfcheck(cpus: string | null) {
     for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
     rejected++;
   }
-  const clean = runRanks("00", "build/perf/selfcheck/clean", cpus);
-  if (clean.failures.length) {
-    printFailures(clean.failures);
-    throw new CheckFailed();
+  for (const rank of ["00", "16"]) {
+    const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
+    if (clean.failures.length) {
+      printFailures(clean.failures);
+      throw new CheckFailed();
+    }
   }
-  log(`selfcheck: ${rejected} controls rejected, clean rerun passed`);
+  log(`selfcheck: ${rejected} controls rejected, clean reruns passed`);
 }
 
 function commandFreeze(rank: string, revision: string | null, cpus: string | null) {

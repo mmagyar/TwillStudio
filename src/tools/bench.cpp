@@ -22,6 +22,7 @@
 #include "gfx/Canvas.h"
 #include "engine/PlaitsVoice.h"
 #include "model/ProjectFile.h"
+#include "perf/RenderTrace.h"
 #include "platform/null/NullPlatform.h"
 
 namespace {
@@ -524,6 +525,71 @@ void editor_benchmarks(int w, int h, float scale) {
   selection_edit("arrangement edit: large, all but the last clips blocked at the end", false);
 }
 
+void add_trace_block(twill::perf::TraceScenario& scenario, uint32_t block, uint64_t start, uint64_t length) {
+  using namespace twill::perf;
+  scenario.events.push_back(TraceEvent{TraceKind::Block, TraceStage::Setup, block, 0, start, start + length});
+  scenario.events.push_back(TraceEvent{TraceKind::Stage, TraceStage::Setup, block, 0, start, start + 5});
+  scenario.events.push_back(
+      TraceEvent{TraceKind::Stage, TraceStage::Schedule, block, 0, start + 5, start + 15});
+  scenario.events.push_back(
+      TraceEvent{TraceKind::Stage, TraceStage::Dispatch, block, 0, start + 15, start + length});
+}
+
+void add_trace_worker(twill::perf::TraceScenario& scenario, uint16_t worker, twill::perf::TraceKind kind,
+                      uint64_t begin, uint64_t end) {
+  scenario.events.push_back(
+      twill::perf::TraceEvent{kind, twill::perf::TraceStage::Setup, 0, worker, begin, end});
+}
+
+void render_trace_benchmark() {
+  using namespace twill::perf;
+  TraceScenario serial;
+  serial.name = "deadline-serial";
+  serial.workers = 1;
+  serial.budget = 100;
+  add_trace_block(serial, 0, 0, 80);
+  add_trace_block(serial, 1, 80, 100);
+  add_trace_block(serial, 2, 180, 120);
+  add_trace_worker(serial, 0, TraceKind::WorkerBusy, 0, 80);
+  add_trace_worker(serial, 0, TraceKind::WorkerBusy, 80, 180);
+  add_trace_worker(serial, 0, TraceKind::WorkerBusy, 180, 300);
+
+  TraceScenario three;
+  three.name = "deadline-three-workers";
+  three.workers = 3;
+  three.budget = 100;
+  add_trace_block(three, 0, 0, 80);
+  add_trace_block(three, 1, 0, 100);
+  add_trace_block(three, 2, 0, 120);
+  add_trace_worker(three, 0, TraceKind::WorkerBusy, 0, 80);
+  add_trace_worker(three, 0, TraceKind::WorkerWait, 80, 120);
+  add_trace_worker(three, 1, TraceKind::WorkerBusy, 0, 100);
+  add_trace_worker(three, 1, TraceKind::WorkerWait, 100, 120);
+  add_trace_worker(three, 2, TraceKind::WorkerBusy, 0, 120);
+
+  TraceScenario overlap;
+  overlap.name = "overlap-two-workers";
+  overlap.workers = 2;
+  overlap.budget = 100;
+  add_trace_worker(overlap, 0, TraceKind::WorkerBusy, 0, 60);
+  add_trace_worker(overlap, 0, TraceKind::WorkerWait, 60, 100);
+  add_trace_worker(overlap, 1, TraceKind::WorkerWait, 0, 20);
+  add_trace_worker(overlap, 1, TraceKind::WorkerBusy, 20, 100);
+
+  std::printf("\nrender traces: virtual ticks, 100-tick block budget\n");
+  for (const TraceScenario& scenario : {serial, three, overlap}) {
+    const ScenarioSummary summary = summarize(scenario);
+    std::printf("  %-22s %u blocks, %u misses, %llu excess; median %llu, p95 %llu, p99 %llu, max %llu\n",
+                scenario.name.c_str(), summary.blocks, summary.misses,
+                static_cast<unsigned long long>(summary.excess), static_cast<unsigned long long>(summary.median),
+                static_cast<unsigned long long>(summary.p95), static_cast<unsigned long long>(summary.p99),
+                static_cast<unsigned long long>(summary.max));
+    std::printf("  %-22s %llu busy, %llu wait, %llu idle, %llu elapsed worker-ticks\n", "",
+                static_cast<unsigned long long>(summary.busy), static_cast<unsigned long long>(summary.wait),
+                static_cast<unsigned long long>(summary.idle), static_cast<unsigned long long>(summary.elapsed));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -571,6 +637,7 @@ int main(int argc, char** argv) {
   app.stop();
 
   editor_benchmarks(w, h, s);
+  render_trace_benchmark();
 
   // Each macro-oscillator engine alone: one held voice, 2 s of audio. Percent of one core.
   if (std::getenv("TWILL_ENGINES")) {

@@ -1623,6 +1623,12 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
 
 void Engine::render_block(float* out, int frames) {
   perf::add(perf::kEngineBlocks);
+#ifdef TWILL_PERF_COUNTERS
+  if (trace_ && frames > 0)
+    trace_->record(perf::TraceEvent{perf::TraceKind::Block, perf::TraceStage::Setup,
+                                    uint32_t(callbacks_.load(std::memory_order_relaxed)), 0, clock_,
+                                    clock_ + uint64_t(frames)});
+#endif
   Command cmd;
   Snapshot* s;
   while (incoming_.pop(s)) {

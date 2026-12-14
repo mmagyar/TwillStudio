@@ -24,6 +24,7 @@
 #include "gfx/Canvas.h"
 #include "model/ProjectFile.h"
 #include "perf/Counters.h"
+#include "perf/RenderTrace.h"
 #include "platform/null/NullPlatform.h"
 
 #include "params.h"
@@ -456,6 +457,165 @@ void run_queue(const std::string& output_path, const std::string& tape_path, con
   print_measurement("queue", units, counts, inputs, output.bytes);
 }
 
+constexpr int kRenderTraceAudioBlock = 256;
+constexpr int kRenderTraceAudioFrames = 4096;
+
+twill::Project render_trace_project() {
+  twill::Project project;
+  project.name = "Render trace";
+  project.tempo = 120;
+  twill::Track track;
+  track.name = "Trace";
+  track.macro.engine = 8;
+  track.voices = 3;
+  project.tracks.push_back(track);
+  twill::Clip& clip = project.add_clip(0, 4 * twill::kTicksPerQuarter);
+  for (int i = 0; i < 4; ++i) {
+    twill::Note note;
+    note.id = clip.next_note_id++;
+    note.start = twill::Tick(i) * twill::kTicksPerQuarter;
+    note.length = twill::kTicksPerQuarter / 2;
+    note.pitch = uint8_t(60 + i * 4);
+    clip.notes.push_back(note);
+  }
+  clip.sort();
+  project.tracks[0].arrangement.push_back({0, clip.id, 0, clip.length});
+  return project;
+}
+
+std::vector<float> render_trace_audio(twill::perf::TraceRecorder* trace) {
+  const twill::Project project = render_trace_project();
+  twill::Engine engine(8);
+  engine.set_trace(trace);
+  engine.submit(twill::build_snapshot(project, 8, 1));
+  engine.play();
+  std::vector<float> audio(size_t(kRenderTraceAudioFrames) * 2);
+  for (int pos = 0; pos < kRenderTraceAudioFrames; pos += kRenderTraceAudioBlock) {
+    const int frames = std::min(kRenderTraceAudioBlock, kRenderTraceAudioFrames - pos);
+    engine.render(&audio[size_t(pos) * 2], frames);
+  }
+  return audio;
+}
+
+void run_render_trace(const std::string& output_path, const std::string& tape_path,
+                      const std::string& expected_path, const std::string& inject) {
+  bool tape_ok = false;
+  const std::string tape_text = read_text(tape_path, tape_ok);
+  if (!tape_ok) fail("render-trace: the tape %s is missing or unreadable", tape_path.c_str());
+  twill::perf::TraceTape tape;
+  std::string error;
+  if (!twill::perf::parse_trace_tape(tape_text, tape, error)) fail("render-trace: %s", error.c_str());
+  if (inject == "lost-trace-event") {
+    bool removed = false;
+    for (twill::perf::TraceScenario& scenario : tape.scenarios) {
+      for (size_t i = 0; i < scenario.events.size(); ++i) {
+        if (scenario.events[i].kind != twill::perf::TraceKind::Stage) continue;
+        scenario.events.erase(scenario.events.begin() + long(i));
+        removed = true;
+        break;
+      }
+      if (removed) break;
+    }
+    if (!removed) fail("render-trace: the tape has no stage event to remove");
+  }
+
+  twill::perf::TraceRecorder recorder(64);
+  const std::vector<float> plain = render_trace_audio(nullptr);
+  const std::vector<float> instrumented = render_trace_audio(&recorder);
+  const bool identical = plain == instrumented;
+  if (!identical && inject.empty()) fail("render-trace: the instrumented render changed the audio");
+
+  std::string trace_text = "twill-perf/render-trace/1\n" + twill::perf::format_trace(tape);
+  trace_text += "audio frames=" + std::to_string(kRenderTraceAudioFrames) +
+                " identical=" + std::to_string(identical ? 1 : 0) +
+                " trace_events=" + std::to_string(recorder.size()) +
+                " trace_lost=" + std::to_string(recorder.lost()) + "\n";
+  if (inject.empty()) {
+    bool expected_ok = false;
+    const std::string expected = read_text(expected_path, expected_ok);
+    if (!expected_ok) fail("render-trace: the expected trace %s is missing or unreadable", expected_path.c_str());
+    if (trace_text != expected) fail("render-trace: the trace does not match the expected output");
+  }
+
+  Output output(output_path);
+  output.text(trace_text);
+  output.close();
+
+  auto summary = [&](const char* name) {
+    for (const twill::perf::TraceScenario& scenario : tape.scenarios)
+      if (scenario.name == name) return twill::perf::summarize(scenario);
+    fail("render-trace: the tape has no scenario %s", name);
+    return twill::perf::ScenarioSummary{};
+  };
+  const twill::perf::ScenarioSummary serial = summary("deadline-serial");
+  const twill::perf::ScenarioSummary three = summary("deadline-three-workers");
+  const twill::perf::ScenarioSummary shifted = summary("deadline-shifted");
+  const twill::perf::ScenarioSummary overlap = summary("overlap-two-workers");
+  uint64_t events = 0;
+  uint64_t stage_ticks[6] = {};
+  for (const twill::perf::TraceScenario& scenario : tape.scenarios) {
+    const twill::perf::ScenarioSummary current = twill::perf::summarize(scenario);
+    events += current.events;
+    for (int stage = 0; stage < 6; ++stage) stage_ticks[stage] += current.stage_ticks[stage];
+  }
+
+  const std::vector<Count> counts = {
+      {"deadline_misses", serial.misses},
+      {"excess_ticks", serial.excess},
+      {"block_median_ticks", serial.median},
+      {"block_p95_ticks", serial.p95},
+      {"block_p99_ticks", serial.p99},
+      {"block_max_ticks", serial.max},
+      {"worker_busy_ticks", overlap.busy},
+      {"worker_idle_ticks", overlap.idle},
+      {"elapsed_ticks", overlap.elapsed},
+      {"three_worker_misses", three.misses},
+      {"three_worker_excess_ticks", three.excess},
+      {"shifted_deadline_misses", shifted.misses},
+      {"shifted_excess_ticks", shifted.excess},
+      {"trace_events", events},
+      {"trace_events_lost", 0},
+      {"stage_setup_ticks", stage_ticks[int(twill::perf::TraceStage::Setup)]},
+      {"stage_schedule_ticks", stage_ticks[int(twill::perf::TraceStage::Schedule)]},
+      {"stage_dispatch_ticks", stage_ticks[int(twill::perf::TraceStage::Dispatch)]},
+      {"stage_mix_ticks", stage_ticks[int(twill::perf::TraceStage::Mix)]},
+      {"stage_effects_ticks", stage_ticks[int(twill::perf::TraceStage::Effects)]},
+      {"stage_master_ticks", stage_ticks[int(twill::perf::TraceStage::Master)]},
+      {"audio_identical", identical ? 1u : 0u},
+      {"audio_frames", uint64_t(kRenderTraceAudioFrames)},
+      {"audio_trace_events", recorder.size()},
+      {"audio_trace_lost", recorder.lost()},
+  };
+  const std::vector<Unit> units = {
+      {"deadline_misses", "block"},
+      {"excess_ticks", "tick"},
+      {"block_median_ticks", "tick"},
+      {"block_p95_ticks", "tick"},
+      {"block_p99_ticks", "tick"},
+      {"block_max_ticks", "tick"},
+      {"worker_busy_ticks", "tick"},
+      {"worker_idle_ticks", "tick"},
+      {"elapsed_ticks", "tick"},
+      {"three_worker_misses", "block"},
+      {"three_worker_excess_ticks", "tick"},
+      {"shifted_deadline_misses", "block"},
+      {"shifted_excess_ticks", "tick"},
+      {"trace_events", "event"},
+      {"trace_events_lost", "event"},
+      {"stage_setup_ticks", "tick"},
+      {"stage_schedule_ticks", "tick"},
+      {"stage_dispatch_ticks", "tick"},
+      {"stage_mix_ticks", "tick"},
+      {"stage_effects_ticks", "tick"},
+      {"stage_master_ticks", "tick"},
+      {"audio_identical", "boolean"},
+      {"audio_frames", "frame"},
+      {"audio_trace_events", "event"},
+      {"audio_trace_lost", "event"},
+  };
+  print_measurement("render-trace", units, counts, {}, output.bytes);
+}
+
 std::vector<uint8_t> read_pcm(const std::string& path) {
   std::vector<uint8_t> bytes;
   if (!read_file(path, bytes)) fail("audio-kernel: the PCM %s is missing or unreadable", path.c_str());
@@ -606,8 +766,8 @@ void run_audio_kernel(const std::string& output_path, const std::string& pcm_pat
 
 int usage() {
   std::fprintf(stderr,
-               "usage: twill_perf <editor|queue|audio-kernel> --output PATH "
-               "[--tape PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--inject NAME]\n");
+               "usage: twill_perf <editor|queue|audio-kernel|render-trace> --output PATH "
+               "[--tape PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
   return 2;
 }
 
@@ -616,7 +776,7 @@ int usage() {
 int main(int argc, char** argv) {
   if (argc < 2) return usage();
   const std::string name = argv[1];
-  std::string output, tape, project_path, pcm, guest, inject;
+  std::string output, tape, project_path, pcm, guest, expected, inject;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     auto value = [&](std::string& out) {
@@ -628,6 +788,7 @@ int main(int argc, char** argv) {
     else if (arg == "--project") value(project_path);
     else if (arg == "--pcm") value(pcm);
     else if (arg == "--guest") value(guest);
+    else if (arg == "--expected") value(expected);
     else if (arg == "--inject") value(inject);
     else return usage();
   }
@@ -635,6 +796,7 @@ int main(int argc, char** argv) {
 
   if (name == "editor") run_editor(output, inject);
   else if (name == "queue") run_queue(output, tape, project_path, inject);
+  else if (name == "render-trace") run_render_trace(output, tape, expected, inject);
   else if (name == "audio-kernel") run_audio_kernel(output, pcm, guest, inject);
   else return usage();
   return 0;
