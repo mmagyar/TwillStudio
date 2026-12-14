@@ -16,7 +16,7 @@ namespace {
 
 using twill::MacroParams;
 using twill::PlaitsVoice;
-using twill::PluckGridBatch;
+using twill::PluckSpanBatch;
 using twill::perf_case::kPluckMaxFrames;
 using twill::perf_case::kPluckMaxSpans;
 using twill::perf_case::PluckSpan;
@@ -34,6 +34,7 @@ PlaitsVoice* g_voices[8] = {};
 PluckSpan g_spans[kPluckMaxSpans];
 uint32_t g_span_count = 0;
 long long g_frames[3] = {};
+bool g_overflow = false;
 alignas(16) float g_output[2 * kPluckMaxFrames];
 
 template <bool Quantize>
@@ -51,6 +52,7 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
     states[i].retired = false;
   }
   int out_pos = 0;
+  bool overflow = false;
   for (uint32_t s = 0; s < g_span_count; ++s) {
     const PluckSpan& e = g_spans[s];
     PlaitsVoice& v = *g_voices[e.job];
@@ -78,14 +80,16 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
     if (e.section == 1) st.retired = false;
     st.gate = e.gate;
     st.quiet = e.quiet;
-    PluckGridBatch batch;
+    PluckSpanBatch batch;
     for (int j = 0; j < e.size; ++j) {
       if (st.retired) break;
+      if (out_pos + 12 > static_cast<int>(kPluckMaxFrames)) {
+        overflow = true;
+        break;
+      }
       float main[12];
-      const uint64_t grid_clock = static_cast<uint64_t>(e.clock) + static_cast<uint64_t>(j * e.n);
-      const float* mono = batch.render(
-          v, p, main,
-          PluckGridBatch::Input{e.engine == 19, j != 0, e.size - j, e.n, st.gate, st.quiet, grid_clock, st.started});
+      const uint64_t grid_clock = PluckSpanBatch::grid_clock(e.clock, j, e.n);
+      const float* mono = batch.render(v, p, main, e.engine == 19, st, 0, j, e.size, e.n, grid_clock);
       const bool grouped = mono != main;
       float peak = 0;
       float outl[12], outr[12];
@@ -108,7 +112,9 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
           st.retired = true;
       }
     }
+    if (overflow) break;
   }
+  g_overflow = overflow;
 }
 
 void append_str(char*& p, const char* s) {
@@ -194,6 +200,12 @@ extern "C" int guest_main() {
   }
   twill::perf::reset();
   kernel_region();
+  if (g_overflow) {
+    append_str(p, "pluck_error=frames\n");
+    *p = 0;
+    semihost_write0(text);
+    return 0;
+  }
   const long long main_frames = g_frames[0];
   const long long cont_frames = g_frames[1];
   const long long edge_frames = g_frames[2];

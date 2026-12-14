@@ -120,4 +120,29 @@ class PluckGridBatch {
 #endif
 };
 
+class PluckSpanBatch {
+ public:
+#if defined(__GNUC__)
+  __attribute__((always_inline))
+#endif
+  static inline uint64_t grid_clock(uint64_t clock, int j, int grid_samples) {
+    return clock + uint64_t(j) * uint64_t(grid_samples);
+  }
+
+  template <typename VoiceState>
+#if defined(__GNUC__)
+  __attribute__((always_inline))
+#endif
+  inline const float* render(PlaitsVoice& synth, const MacroParams& params, float* scalar_out, bool pluck,
+                             const VoiceState& voice, int start, int j, int batch_size, int grid_samples,
+                             uint64_t grid_clock) {
+    return batch_.render(synth, params, scalar_out,
+                         PluckGridBatch::Input{pluck, j != start, batch_size - j, grid_samples, voice.gate,
+                                               voice.quiet, grid_clock, voice.started});
+  }
+
+ private:
+  PluckGridBatch batch_;
+};
+
 }

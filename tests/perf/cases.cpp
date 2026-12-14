@@ -1216,6 +1216,10 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
   uint64_t grids = 0;
   uint64_t section_frames[3] = {};
   uint32_t last_section = 0;
+  bool seen_size7 = false, seen_size8 = false, seen_size9 = false;
+  bool seen_retrigger = false, seen_release = false, seen_pan = false;
+  bool pan_seen[8] = {};
+  float last_gl[8] = {}, last_gr[8] = {};
   for (uint32_t si = 0; si < count; ++si) {
     PluckSpan e;
     read_pluck_span(data, si, e);
@@ -1223,6 +1227,9 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
         e.section < last_section)
       fail("pluck: bad span %u in %s", si, tape_path.c_str());
     last_section = e.section;
+    if (e.size == 7) seen_size7 = true;
+    if (e.size == 8) seen_size8 = true;
+    if (e.size == 9) seen_size9 = true;
     twill::MacroParams p;
     p.note = e.note;
     p.harmonics = e.harmonics;
@@ -1241,20 +1248,25 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
     twill::PlaitsVoice& v = *voices[e.job];
     State& st = states[e.job];
     if (e.started != st.started) {
+      if (st.started != ~0ull) seen_retrigger = true;
       v.note_on();
       st.started = e.started;
       st.retired = false;
     }
+    if (pan_seen[e.job] && (last_gl[e.job] != e.gl || last_gr[e.job] != e.gr)) seen_pan = true;
+    pan_seen[e.job] = true;
+    last_gl[e.job] = e.gl;
+    last_gr[e.job] = e.gr;
     if (e.section == 1) st.retired = false;
     st.gate = e.gate;
     st.quiet = e.quiet;
-    twill::PluckGridBatch batch;
+    twill::PluckSpanBatch batch;
     for (int j = 0; j < e.size; ++j) {
       if (st.retired) break;
-      if (out_pos + 2 * 12 > samples.size()) fail("pluck: the tape exceeds the output bound");
+      if (out_pos + 12 > kPluckMaxFrames) fail("pluck: the tape exceeds the output bound");
       float main[12];
-      const float* mono =
-          batch.render(v, p, main, twill::PluckGridBatch::Input{false, j != 0, 0, e.n, 0, 0, 0, 0});
+      const uint64_t grid_clock = twill::PluckSpanBatch::grid_clock(e.clock, j, e.n);
+      const float* mono = batch.render(v, p, main, false, st, 0, j, e.size, e.n, grid_clock);
       float peak = 0;
       for (int i = 0; i < 12; ++i) {
         samples[2 * (out_pos + i)] = mono[i] * e.gl;
@@ -1266,15 +1278,19 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
       ++grids;
       if (st.gate > 0) {
         st.gate -= e.n;
-        if (st.gate <= 0) v.note_off();
+        if (st.gate <= 0) {
+          seen_release = true;
+          v.note_off();
+        }
       } else {
-        st.quiet = peak < 1e-4f ? st.quiet + 1 : 0;
-        const unsigned long long voice_clock =
-            static_cast<unsigned long long>(e.clock) + static_cast<unsigned long long>(j * e.n);
-        if (st.quiet > 400 || voice_clock - st.started > 480000ull) st.retired = true;
+        st.quiet = peak < twill::kQuietLevel ? st.quiet + 1 : 0;
+        if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.started > twill::kMaxRingSamples)
+          st.retired = true;
       }
     }
   }
+  if (!seen_size7 || !seen_size8 || !seen_size9 || !seen_retrigger || !seen_release || !seen_pan)
+    fail("pluck: the fixture does not exercise 7-, 8- and 9-grid spans, retriggers, releases and changing pan");
   samples.resize(out_pos * 2);
   if (section_frames[0] + section_frames[1] + section_frames[2] != out_pos)
     fail("pluck: the output frames do not add up");

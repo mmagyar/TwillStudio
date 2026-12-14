@@ -1205,7 +1205,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     v.params.level = 1;
     v.params.envelope = 1;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
-    PluckGridBatch batch;
+    PluckSpanBatch batch;
     const bool pluck = model == 19;
     for (int j = start; j < batch_size_; ++j) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
@@ -1213,10 +1213,9 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         out.tl = -1;
         continue;
       }
-      const uint64_t voice_clock = clock_ + uint64_t(j * n);
-      const float* mono = batch.render(
-          v.synth, v.params, main,
-          PluckGridBatch::Input{pluck, j != start, batch_size_ - j, n, v.gate, v.quiet, voice_clock, v.started});
+      const uint64_t voice_clock = PluckSpanBatch::grid_clock(clock_, j, n);
+      const float* mono =
+          batch.render(v.synth, v.params, main, pluck, v, start, j, batch_size_, n, voice_clock);
       float peak = 0;
 #ifdef TWILL_VITA_NEON
       if (mono != main)
