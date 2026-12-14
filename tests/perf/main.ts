@@ -376,7 +376,7 @@ function build(cpus: string | null) {
     { cpus },
   );
   for (const line of disassembly.split("\n")) {
-    if (/\sblx?\s/.test(line)) throw new Infra(`the guest kernel region calls out of its marked range: ${line.trim()}`);
+    if (/\sblx?\s/.test(line)) throw new Infra(`the guest kernel region contains a call: ${line.trim()}`);
   }
 
   writeFileSync(
@@ -505,7 +505,11 @@ function runCase(
   if (options.inject) args.push("--inject", options.inject);
   const result = runDocker(args, { cpus: options.cpus, timeoutMs: 180_000 });
   if (result.status === 2) throw new Infra(`${rankDef.rank}/${caseDef.id}: ${result.stderr.trim()}`);
-  if (result.status !== 0) {
+  if (result.status !== 0 && result.status !== 1) {
+    const detail = (result.stderr || result.stdout).trim();
+    throw new Infra(`${rankDef.rank}/${caseDef.id}: exited ${result.status} without a measurement: ${detail}`);
+  }
+  if (result.status === 1) {
     return {
       failures: [
         {
@@ -758,7 +762,11 @@ async function commandSelfcheck(cpus: string | null) {
     const expected = control.expected(reference.reference);
     const matched = expected.every((entry) => hasExpected(run.failures, entry));
     const complete = run.failures.every((failure) => failure.expected !== undefined && failure.actual !== undefined);
-    if (!run.failures.length || !matched || !complete) {
+    const expectedFields = [...new Set(expected.map((entry) => entry.field))].sort();
+    const actualFields = [...new Set(run.failures.map((failure) => failure.field))].sort();
+    const sameFields =
+      expectedFields.length === actualFields.length && expectedFields.every((field, index) => field === actualFields[index]);
+    if (!run.failures.length || !matched || !complete || !sameFields) {
       printFailures(run.failures);
       throw new Infra(`selfcheck ${control.name}: the checker accepted the control or reported an unexpected diff`);
     }
@@ -776,6 +784,7 @@ async function commandSelfcheck(cpus: string | null) {
 
 function commandFreeze(rank: string, revision: string | null, cpus: string | null) {
   if (!revision) throw new Infra("freeze requires --revision <sha> so every reference records its provenance");
+  if (!/^[0-9a-f]{40}$/i.test(revision)) throw new Infra("freeze requires a full 40-character revision");
   prepare(cpus);
   const rankDef = findRank(rank);
   for (const caseDef of rankDef.cases) {
@@ -855,11 +864,15 @@ async function main(args: string[]) {
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  if (error instanceof CheckFailed) process.exit(1);
+  if (error instanceof CheckFailed) {
+    process.exitCode = 1;
+    return;
+  }
   if (error instanceof Infra) {
     process.stderr.write(`INFRA: ${error.message}\n`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   process.stderr.write(`INFRA: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-  process.exit(2);
+  process.exitCode = 2;
 });

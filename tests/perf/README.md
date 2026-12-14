@@ -78,7 +78,7 @@ The image is built locally from the digest-pinned base image; the repository doe
 - The host scalar path writes its samples to the output.
 - An ARM guest runs the same header with NEON and a two-frame scalar tail.
 - A QEMU TCG plugin counts every executed guest instruction in the `.perf_kernel` range.
-- The build rejects the guest if the marked range contains a call out of the range.
+- The build rejects the guest if the marked range contains a call.
 - Harness startup, fixture copying, digesting and reporting are outside the range.
 - The case compares the guest digest with a host digest of the same samples and fails when they differ.
 - The guest's own digest is written into the output file.
