@@ -98,19 +98,20 @@ The image is built locally from the digest-pinned base image; the repository doe
 `render-trace` parses `tests/perf/fixtures/16/render-tape.txt` and compares the complete formatted trace with `render-expected.txt`.
 The tape advances only on virtual ticks, so host speed, thread scheduling and device load cannot change the result.
 Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `stage ID STAGE START END`, and `worker INDEX busy|wait START END`.
+`STAGE` is one of `setup`, `schedule`, `dispatch`, `mix`, `effects` or `master`; the parser also accepts `scenario NAME workers=N`.
 
 - `deadline-serial` runs three blocks end to end with elapsed costs 80, 100 and 120 ticks against a 100-tick budget.
 - `deadline-three-workers` starts the same three blocks at tick 0, one per worker.
 - Both schedules treat each block as indivisible. The three-worker trace therefore has the same one miss and 20 excess ticks as the serial trace.
-- `deadline-shifted` moves the second finish from 100 to 101 ticks, so the second block also misses its deadline.
+- `deadline-shifted` moves the second block's elapsed cost from 100 to 101 ticks, so it spans 80-181 instead of 80-180. The third block starts at 181, so the second block also misses its deadline.
 - `overlap-two-workers` records worker A busy on `[0,60)` and worker B busy on `[20,100)`.
 - Stage intervals cover every block tick. Worker busy and wait intervals cover every worker tick.
 - The serial trace has one miss, 20 excess ticks, median 100, nearest-rank p95, p99 and maximum 120.
 - The shifted trace has two misses and 21 excess ticks.
 - The overlap trace has 140 busy worker-ticks, 60 idle worker-ticks and 100 elapsed ticks.
-- The case rejects a gap in stages or worker intervals, an unknown worker, a stage for an unknown block, or a lost event.
-- The formatted trace starts with the budget. Its per-scenario summary and stage-tick lines can be parsed again, so the format round-trips.
-- The audio check renders the fixed project in `tests/perf/cases.cpp` twice: once without a trace recorder and once with it. The two sample buffers must match exactly, and the uninstrumented buffer must contain a sample above 0.001.
+- The case rejects a gap in stages or worker intervals, an unknown worker, a stage for an unknown block, a duplicate block, block ids that do not start at 0, or a lost event.
+- The formatted trace starts with the budget. The parser skips its summary and stage-tick lines, so the formatted trace round-trips.
+- The audio check renders the fixed project built in `tests/perf/cases.cpp` twice: once without a trace recorder and once with it. The two sample buffers must match exactly, and the uninstrumented buffer must contain a sample above 0.001.
 
 ## Counter definitions
 
@@ -144,7 +145,7 @@ Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `sta
 | `elapsed_ticks` | tick | elapsed ticks in the overlap trace |
 | `three_worker_misses` | block | deadline misses when the three blocks start together |
 | `three_worker_excess_ticks` | tick | excess ticks for the three-worker schedule |
-| `shifted_deadline_misses` | block | misses after the exactly-at-budget finish moves by one tick |
+| `shifted_deadline_misses` | block | misses after the exactly-at-budget elapsed cost moves by one tick |
 | `shifted_excess_ticks` | tick | excess ticks for the shifted trace |
 | `trace_events` | event | block, stage and worker events in every tape scenario |
 | `trace_events_lost` | event | tape events not represented in the formatted trace |
@@ -154,7 +155,7 @@ Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `sta
 | `stage_mix_ticks` | tick | mix ticks across every tape scenario |
 | `stage_effects_ticks` | tick | effects ticks across every tape scenario |
 | `stage_master_ticks` | tick | master ticks across every tape scenario |
-| `audio_identical` | boolean | instrumented and uninstrumented audio samples match |
+| `audio_identical` | 0 or 1 | instrumented and uninstrumented audio samples match |
 | `audio_trace_events` | event | block events recorded on the instrumented audio render |
 | `audio_trace_lost` | event | instrumented block events not recorded |
 
@@ -213,7 +214,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 | One excess operation | Editor draws one extra 1 × 1 canvas fill | `counters.canvas_fills` 67,230 → 67,231, `counters.canvas_pixels` 34,531,459 → 34,531,460, and the output digest |
 | One altered sample | One low bit flipped in host sampler output | `output_digest` differs from the reference |
 | One lost queue event | The locate event is dropped from the tape | `counters.queue_events_applied` 6 → 5, note starts and note events 4 → 2, and the output digest |
-| One lost trace event | The first stage event is dropped from the render tape | `counters.trace_events` 78 → 77, `counters.stage_setup_ticks` 45 → 40, and the output digest |
+| One lost trace event | The first parsed stage event is removed after parsing | `counters.trace_events` 78 → 77, `counters.stage_setup_ticks` 45 → 40, and the output digest |
 | One lost formatted event | The first formatted stage line is removed after formatting | `counters.trace_events_lost` 0 → 1 and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
@@ -258,6 +259,7 @@ diff -r build/perf/verify/run-0 build/perf/verify/run-5
 6. Run `./tools/perf check <rank>`, `./tools/perf verify <rank>`, `./tools/perf selfcheck` and the existing `ctest` suite.
 
 A registered rank with no cases, a duplicate rank, an unknown fixture and a missing reference all fail instead of passing silently.
+A case that writes no output or no measurement is an infrastructure error, never a pass. A comparison with no reference or fixture is a check failure.
 
 ## Refreshing the environment
 
