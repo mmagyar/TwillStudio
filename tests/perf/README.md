@@ -70,6 +70,7 @@ The image is built locally from the digest-pinned base image; the repository doe
 `audio-kernel` runs the production sampler interpolation kernel, `twill::render_sample_run` in `src/engine/SamplerRun.h`:
 
 - 1,026 stereo frames, position 96.0, increment 0.8125, four-point Hermite, 2 channels.
+- `sampler-pcm.bin` holds 2,048 stereo frames; sample index `i` has value `((i * 7919 + 12345) mod 65536) - 32768`.
 - The host scalar path writes its samples to the output.
 - An ARM guest runs the same header with NEON and a two-frame scalar tail.
 - A QEMU TCG plugin counts every executed guest instruction in the `.perf_kernel` range.
