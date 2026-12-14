@@ -532,6 +532,13 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
                 " identical=" + std::to_string(identical ? 1 : 0) +
                 " trace_events=" + std::to_string(recorder.size()) +
                 " trace_lost=" + std::to_string(recorder.lost()) + "\n";
+  if (inject == "lost-formatted-event") {
+    const size_t at = trace_text.find("\nstage ");
+    const size_t end = at == std::string::npos ? at : trace_text.find('\n', at + 1);
+    if (at == std::string::npos || end == std::string::npos)
+      fail("render-trace: the formatted trace has no stage line to remove");
+    trace_text.erase(at, end - at);
+  }
   if (inject.empty()) {
     bool expected_ok = false;
     const std::string expected = read_text(expected_path, expected_ok);

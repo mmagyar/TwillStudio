@@ -761,6 +761,20 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     {
+      name: "lost-formatted-event",
+      rank: "16",
+      caseId: "render-trace",
+      inject: "lost-formatted-event",
+      expected: (reference) => [
+        {
+          field: "counters.trace_events_lost",
+          expected: reference.limits.trace_events_lost,
+          actual: reference.limits.trace_events_lost + 1,
+        },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
+      ],
+    },
+    {
       name: "missing-fixture",
       rank: "00",
       caseId: "queue",

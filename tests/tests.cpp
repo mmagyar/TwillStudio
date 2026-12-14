@@ -4789,6 +4789,13 @@ void test_render_trace_summary() {
     CHECK(twill::perf::summarize(round_trip.scenarios[0]).misses == 1);
     CHECK(twill::perf::summarize(round_trip.scenarios[1]).busy == 140);
   }
+  twill::perf::TraceRecorder recorder(2);
+  const twill::perf::TraceEvent event;
+  CHECK(recorder.record(event));
+  CHECK(recorder.record(event));
+  CHECK(!recorder.record(event));
+  CHECK(recorder.size() == 2);
+  CHECK(recorder.lost() == 1);
   twill::perf::TraceTape rejected;
   const std::string stage_gap =
       "budget 100\n"

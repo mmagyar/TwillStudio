@@ -52,7 +52,7 @@ Every run verifies the package versions and the compiler, QEMU, CMake, Ninja and
 | C++ compiler | `g++ (Debian 14.2.0-19) 14.2.0` |
 | ARM cross compiler | `arm-linux-gnueabihf-g++ (Debian 14.2.0-19) 14.2.0` |
 | Emulator | QEMU 10.0.13, plugin API 4 |
-| Host build | CMake 3.31.6 Release, Ninja 1.12.1 |
+| Host build | CMake 3.31.6 Release, Ninja 1.12.1, GLib 2.84.4 |
 | Guest ISA | ARMv7-A Cortex-A15, NEON, VFPv4, hard float |
 | Guest floating point | `-ffp-contract=off`, IEEE single and double |
 | Guest runtime | One vCPU, no clock reads, no input devices, `-nodefaults` |
@@ -97,9 +97,11 @@ The image is built locally from the digest-pinned base image; the repository doe
 
 `render-trace` parses `tests/perf/fixtures/16/render-tape.txt` and compares the complete formatted trace with `render-expected.txt`.
 The tape advances only on virtual ticks, so host speed, thread scheduling and device load cannot change the result.
+Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `stage ID STAGE START END`, and `worker INDEX busy|wait START END`.
 
 - `deadline-serial` runs three blocks end to end with elapsed costs 80, 100 and 120 ticks against a 100-tick budget.
 - `deadline-three-workers` starts the same three blocks at tick 0, one per worker.
+- Both schedules treat each block as indivisible. The three-worker trace therefore has the same one miss and 20 excess ticks as the serial trace.
 - `deadline-shifted` moves the second finish from 100 to 101 ticks, so the second block also misses its deadline.
 - `overlap-two-workers` records worker A busy on `[0,60)` and worker B busy on `[20,100)`.
 - Stage intervals cover every block tick. Worker busy and wait intervals cover every worker tick.
@@ -108,7 +110,7 @@ The tape advances only on virtual ticks, so host speed, thread scheduling and de
 - The overlap trace has 140 busy worker-ticks, 60 idle worker-ticks and 100 elapsed ticks.
 - The case rejects a gap in stages or worker intervals, an unknown worker, a stage for an unknown block, or a lost event.
 - The formatted trace starts with the budget. Its per-scenario summary and stage-tick lines can be parsed again, so the format round-trips.
-- The audio check renders one fixed project twice: once without a trace recorder and once with it. The two sample buffers must match exactly.
+- The audio check renders the fixed project in `tests/perf/cases.cpp` twice: once without a trace recorder and once with it. The two sample buffers must match exactly, and the uninstrumented buffer must contain a sample above 0.001.
 
 ## Counter definitions
 
@@ -204,7 +206,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs six mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
+`./tools/perf selfcheck` runs seven mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
@@ -212,6 +214,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 | One altered sample | One low bit flipped in host sampler output | `output_digest` differs from the reference |
 | One lost queue event | The locate event is dropped from the tape | `counters.queue_events_applied` 6 → 5, note starts and note events 4 → 2, and the output digest |
 | One lost trace event | The first stage event is dropped from the render tape | `counters.trace_events` 78 → 77, `counters.stage_setup_ticks` 45 → 40, and the output digest |
+| One lost formatted event | The first formatted stage line is removed after formatting | `counters.trace_events_lost` 0 → 1 and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
 
@@ -250,7 +253,7 @@ diff -r build/perf/verify/run-0 build/perf/verify/run-5
 1. Add the production operation counters behind `TWILL_PERF_COUNTERS` (`src/perf/Counters.h`) and place them on the production path.
 2. Add a subcommand to `tests/perf/cases.cpp`. It must print one measurement object and write its canonical output file.
 3. Add fixtures under `tests/perf/fixtures/<rank>/` and register them with the case in `tests/perf/registry.json`.
-4. Build a checkout of the base revision with this adapter applied. Run `./tools/perf freeze <rank> --revision <base-sha>` there. Commit the reference files.
+4. Build a checkout of the base revision with the runner and measurement adapter from `tools/perf`, `tests/perf`, `src/perf` and `CMakeLists.txt` applied. Run `./tools/perf freeze <rank> --revision <base-sha>` there. Commit the reference files.
 5. Add a self-check control in `tests/perf/main.ts` that injects the case's known-bad variant and require its concrete expected and actual values to be rejected.
 6. Run `./tools/perf check <rank>`, `./tools/perf verify <rank>`, `./tools/perf selfcheck` and the existing `ctest` suite.
 
