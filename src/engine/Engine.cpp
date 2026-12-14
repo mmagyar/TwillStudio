@@ -1624,10 +1624,8 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
 void Engine::render_block(float* out, int frames) {
   perf::add(perf::kEngineBlocks);
 #ifdef TWILL_PERF_COUNTERS
-  if (trace_ && frames > 0)
-    trace_->record(perf::TraceEvent{perf::TraceKind::Block, perf::TraceStage::Setup,
-                                    uint32_t(callbacks_.load(std::memory_order_relaxed)), 0, clock_,
-                                    clock_ + uint64_t(frames)});
+  const uint64_t trace_begin = clock_;
+  const uint64_t trace_block = callbacks_.load(std::memory_order_relaxed);
 #endif
   Command cmd;
   Snapshot* s;
@@ -1931,6 +1929,11 @@ void Engine::render_block(float* out, int frames) {
     }
     voice_zones_[i].store(z, std::memory_order_relaxed);
   }
+#ifdef TWILL_PERF_COUNTERS
+  if (trace_ && frames > 0)
+    trace_->record(perf::TraceEvent{perf::TraceKind::Block, perf::TraceStage::Setup, trace_block, 0, trace_begin,
+                                    clock_});
+#endif
 }
 
 #if TWILL_PLUGINS

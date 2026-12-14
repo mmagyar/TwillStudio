@@ -523,6 +523,8 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
   const std::vector<float> plain = render_trace_audio(nullptr);
   const std::vector<float> instrumented = render_trace_audio(&recorder);
   const bool identical = plain == instrumented;
+  const bool audible = std::any_of(plain.begin(), plain.end(), [](float sample) { return std::abs(sample) > 0.001f; });
+  if (!audible && inject.empty()) fail("render-trace: the audio render is silent");
   if (!identical && inject.empty()) fail("render-trace: the instrumented render changed the audio");
 
   std::string trace_text = "twill-perf/render-trace/1\n" + twill::perf::format_trace(tape);
@@ -558,6 +560,15 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
     events += current.events;
     for (int stage = 0; stage < 6; ++stage) stage_ticks[stage] += current.stage_ticks[stage];
   }
+  uint64_t formatted_events = 0;
+  for (size_t at = 0; at < trace_text.size();) {
+    const size_t end = trace_text.find('\n', at);
+    const std::string line = trace_text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    if (line.rfind("block ", 0) == 0 || line.rfind("stage ", 0) == 0 || line.rfind("worker ", 0) == 0)
+      ++formatted_events;
+    if (end == std::string::npos) break;
+    at = end + 1;
+  }
 
   const std::vector<Count> counts = {
       {"deadline_misses", serial.misses},
@@ -574,7 +585,7 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
       {"shifted_deadline_misses", shifted.misses},
       {"shifted_excess_ticks", shifted.excess},
       {"trace_events", events},
-      {"trace_events_lost", 0},
+      {"trace_events_lost", events > formatted_events ? events - formatted_events : 0},
       {"stage_setup_ticks", stage_ticks[int(twill::perf::TraceStage::Setup)]},
       {"stage_schedule_ticks", stage_ticks[int(twill::perf::TraceStage::Schedule)]},
       {"stage_dispatch_ticks", stage_ticks[int(twill::perf::TraceStage::Dispatch)]},
@@ -582,7 +593,7 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
       {"stage_effects_ticks", stage_ticks[int(twill::perf::TraceStage::Effects)]},
       {"stage_master_ticks", stage_ticks[int(twill::perf::TraceStage::Master)]},
       {"audio_identical", identical ? 1u : 0u},
-      {"audio_frames", uint64_t(kRenderTraceAudioFrames)},
+      {"audio_frames", uint64_t(plain.size() / 2)},
       {"audio_trace_events", recorder.size()},
       {"audio_trace_lost", recorder.lost()},
   };

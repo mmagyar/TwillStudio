@@ -14,7 +14,7 @@ enum class TraceKind : uint8_t { Block, Stage, WorkerBusy, WorkerWait };
 struct TraceEvent {
   TraceKind kind = TraceKind::Stage;
   TraceStage stage = TraceStage::Setup;
-  uint32_t block = 0;
+  uint64_t block = 0;
   uint16_t worker = 0;
   uint64_t begin = 0;
   uint64_t end = 0;
@@ -53,17 +53,18 @@ class TraceRecorder {
   explicit TraceRecorder(size_t capacity) : events_(capacity) {}
 
   bool record(const TraceEvent& event) {
-    const size_t index = count_.fetch_add(1, std::memory_order_relaxed);
+    const size_t index = count_.load(std::memory_order_relaxed);
     if (index >= events_.size()) {
       lost_.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
     events_[index] = event;
+    count_.store(index + 1, std::memory_order_release);
     return true;
   }
 
   size_t size() const {
-    const size_t count = count_.load(std::memory_order_relaxed);
+    const size_t count = count_.load(std::memory_order_acquire);
     return count < events_.size() ? count : events_.size();
   }
 

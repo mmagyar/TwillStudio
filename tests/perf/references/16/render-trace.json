@@ -31,7 +31,7 @@
     "worker_idle_ticks": "tick"
   },
   "inputs": {
-    "render_expected": "sha256:7fe966f66cd90b47d9ba0f662d2cbb8fce920cf24a38dfd81a0f2fdbe7b94a67",
+    "render_expected": "sha256:8ebe43f00997795ce14c07bcd099b86702b417583cf257c549235cacb7cec3fb",
     "render_tape": "sha256:3124f8469a7c437e1de785ac99d7409f39a90e814c711fff09b4a5f55f2bcb5a"
   },
   "limits": {
@@ -61,7 +61,7 @@
     "worker_busy_ticks": 140,
     "worker_idle_ticks": 60
   },
-  "output_digest": "sha256:7fe966f66cd90b47d9ba0f662d2cbb8fce920cf24a38dfd81a0f2fdbe7b94a67",
+  "output_digest": "sha256:8ebe43f00997795ce14c07bcd099b86702b417583cf257c549235cacb7cec3fb",
   "provenance": {
     "revision": "5c00e94b6924c92cb1e47aac19e1dabc1f6a25fb",
     "adapter": "twill_perf/1",

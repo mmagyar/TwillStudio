@@ -106,7 +106,8 @@ The tape advances only on virtual ticks, so host speed, thread scheduling and de
 - The serial trace has one miss, 20 excess ticks, median 100, nearest-rank p95, p99 and maximum 120.
 - The shifted trace has two misses and 21 excess ticks.
 - The overlap trace has 140 busy worker-ticks, 60 idle worker-ticks and 100 elapsed ticks.
-- The case rejects a gap in stages or worker intervals, an unknown worker, or a lost event.
+- The case rejects a gap in stages or worker intervals, an unknown worker, a stage for an unknown block, or a lost event.
+- The formatted trace starts with the budget. Its per-scenario summary and stage-tick lines can be parsed again, so the format round-trips.
 - The audio check renders one fixed project twice: once without a trace recorder and once with it. The two sample buffers must match exactly.
 
 ## Counter definitions
@@ -224,7 +225,7 @@ The reference file of each case also pins its input hashes:
 | `references/00/editor.json` | `04a69cc97d1147c24c4f04349a02979ea84e3ac204135bef4d640d45b6aeaa88` |
 | `references/00/audio-kernel.json` | `cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
-| `references/16/render-trace.json` | `3187e25ad0b17a7f628b89487a3160f363f6ade3c7e43d3ae5f5a800c5e7ee67` |
+| `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
 
 ## Runner profiles
 

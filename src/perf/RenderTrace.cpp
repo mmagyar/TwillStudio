@@ -41,8 +41,8 @@ bool validate_scenario(const TraceScenario& scenario, std::string& error) {
     error = "scenario " + scenario.name + " has no workers";
     return false;
   }
-  std::map<uint32_t, TraceEvent> blocks;
-  std::map<uint32_t, std::vector<const TraceEvent*>> stages;
+  std::map<uint64_t, TraceEvent> blocks;
+  std::map<uint64_t, std::vector<const TraceEvent*>> stages;
   std::map<uint16_t, std::vector<const TraceEvent*>> workers;
   uint64_t elapsed = 0;
   for (const TraceEvent& event : scenario.events) {
@@ -70,7 +70,7 @@ bool validate_scenario(const TraceScenario& scenario, std::string& error) {
     error = "scenario " + scenario.name + " has no elapsed ticks";
     return false;
   }
-  for (uint32_t block = 0; block < blocks.size(); ++block) {
+  for (uint64_t block = 0; block < blocks.size(); ++block) {
     if (!blocks.count(block)) {
       error = "scenario " + scenario.name + " has a gap in its block ids";
       return false;
@@ -106,6 +106,11 @@ bool validate_scenario(const TraceScenario& scenario, std::string& error) {
       return false;
     }
   }
+  for (const auto& entry : stages)
+    if (!blocks.count(entry.first)) {
+      error = "scenario " + scenario.name + " has a stage for an unknown block";
+      return false;
+    }
   for (uint32_t worker = 0; worker < scenario.workers; ++worker) {
     auto found = workers.find(uint16_t(worker));
     if (found == workers.end()) {
@@ -171,7 +176,7 @@ bool parse_trace_tape(const std::string& text, TraceTape& tape, std::string& err
     std::istringstream input(line);
     std::string key;
     input >> key;
-    if (key.empty() || key[0] == '#') continue;
+    if (key.empty() || key[0] == '#' || key == "summary" || key == "stage-ticks") continue;
     if (key == "budget") {
       uint64_t budget = 0;
       std::string extra;
@@ -211,7 +216,7 @@ bool parse_trace_tape(const std::string& text, TraceTape& tape, std::string& err
       scenario.budget = tape.budget;
       tape.scenarios.push_back(scenario);
     } else if (key == "block") {
-      uint32_t block = 0;
+      uint64_t block = 0;
       uint64_t begin = 0, end = 0;
       std::string extra;
       if (tape.scenarios.empty() || !(input >> block >> begin >> end) || (input >> extra)) {
@@ -221,7 +226,7 @@ bool parse_trace_tape(const std::string& text, TraceTape& tape, std::string& err
       tape.scenarios.back().events.push_back(TraceEvent{TraceKind::Block, TraceStage::Setup, block, 0, begin, end});
       ++event_count;
     } else if (key == "stage") {
-      uint32_t block = 0;
+      uint64_t block = 0;
       std::string name;
       uint64_t begin = 0, end = 0;
       std::string extra;
@@ -292,7 +297,8 @@ ScenarioSummary summarize(const TraceScenario& scenario) {
     }
   }
   summary.elapsed = elapsed;
-  summary.idle = uint64_t(scenario.workers) * elapsed - summary.busy;
+  const uint64_t capacity = uint64_t(scenario.workers) * elapsed;
+  summary.idle = capacity > summary.busy ? capacity - summary.busy : 0;
   for (uint64_t duration : durations) {
     if (duration > scenario.budget) {
       ++summary.misses;
@@ -308,10 +314,9 @@ ScenarioSummary summarize(const TraceScenario& scenario) {
 }
 
 std::string format_trace(const TraceTape& tape) {
-  std::string out;
+  std::string out = "budget " + std::to_string(tape.budget) + "\n";
   for (const TraceScenario& scenario : tape.scenarios) {
-    out += "scenario " + scenario.name + " workers=" + std::to_string(scenario.workers) +
-           " budget=" + std::to_string(scenario.budget) + "\n";
+    out += "scenario " + scenario.name + " workers=" + std::to_string(scenario.workers) + "\n";
     for (const TraceEvent& event : scenario.events) {
       if (event.kind == TraceKind::Block) {
         out += "block " + std::to_string(event.block) + " " + std::to_string(event.begin) + " " +

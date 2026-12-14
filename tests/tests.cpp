@@ -4782,13 +4782,41 @@ void test_render_trace_summary() {
     CHECK(overlap.idle == 60);
     CHECK(overlap.elapsed == 100);
   }
-  const std::string gap =
+  twill::perf::TraceTape round_trip;
+  CHECK_MSG(twill::perf::parse_trace_tape(twill::perf::format_trace(tape), round_trip, error), "%s", error.c_str());
+  CHECK(round_trip.scenarios.size() == 2);
+  if (round_trip.scenarios.size() == 2) {
+    CHECK(twill::perf::summarize(round_trip.scenarios[0]).misses == 1);
+    CHECK(twill::perf::summarize(round_trip.scenarios[1]).busy == 140);
+  }
+  twill::perf::TraceTape rejected;
+  const std::string stage_gap =
       "budget 100\n"
       "scenario gap workers 1\n"
       "block 0 0 80\nstage 0 setup 0 5\nstage 0 master 6 80\n"
       "worker 0 busy 0 80\n";
-  twill::perf::TraceTape rejected;
-  CHECK(!twill::perf::parse_trace_tape(gap, rejected, error));
+  CHECK(!twill::perf::parse_trace_tape(stage_gap, rejected, error));
+  const std::string unknown_worker =
+      "budget 100\n"
+      "scenario worker workers 1\n"
+      "block 0 0 80\nstage 0 setup 0 80\n"
+      "worker 3 busy 0 80\n";
+  CHECK(!twill::perf::parse_trace_tape(unknown_worker, rejected, error));
+  CHECK(error.find("unknown worker") != std::string::npos);
+  const std::string worker_gap =
+      "budget 100\n"
+      "scenario gap workers 1\n"
+      "block 0 0 80\nstage 0 setup 0 80\n"
+      "worker 0 busy 0 40\nworker 0 busy 41 80\n";
+  CHECK(!twill::perf::parse_trace_tape(worker_gap, rejected, error));
+  CHECK(error.find("worker interval gap") != std::string::npos);
+  const std::string orphan_stage =
+      "budget 100\n"
+      "scenario orphan workers 1\n"
+      "block 0 0 80\nstage 0 setup 0 80\nstage 7 dispatch 80 90\n"
+      "worker 0 busy 0 90\n";
+  CHECK(!twill::perf::parse_trace_tape(orphan_stage, rejected, error));
+  CHECK(error.find("unknown block") != std::string::npos);
 }
 
 void test_ui_track_names() {

@@ -1,5 +1,6 @@
 twill-perf/render-trace/1
-scenario deadline-serial workers=1 budget=100
+budget 100
+scenario deadline-serial workers=1
 block 0 0 80
 stage 0 setup 0 5
 stage 0 schedule 5 15
@@ -26,7 +27,7 @@ worker 0 busy 80 180
 worker 0 busy 180 300
 summary deadline-serial blocks=3 misses=1 excess=20 elapsed=300 busy=300 wait=0 idle=0 median=100 p95=120 p99=120 max=120 events=24
 stage-ticks deadline-serial setup=15 schedule=30 dispatch=150 mix=42 effects=29 master=34
-scenario deadline-three-workers workers=3 budget=100
+scenario deadline-three-workers workers=3
 block 0 0 80
 stage 0 setup 0 5
 stage 0 schedule 5 15
@@ -55,7 +56,7 @@ worker 1 wait 100 120
 worker 2 busy 0 120
 summary deadline-three-workers blocks=3 misses=1 excess=20 elapsed=120 busy=300 wait=60 idle=60 median=100 p95=120 p99=120 max=120 events=26
 stage-ticks deadline-three-workers setup=15 schedule=30 dispatch=150 mix=42 effects=29 master=34
-scenario deadline-shifted workers=1 budget=100
+scenario deadline-shifted workers=1
 block 0 0 80
 stage 0 setup 0 5
 stage 0 schedule 5 15
@@ -82,7 +83,7 @@ worker 0 busy 80 181
 worker 0 busy 181 301
 summary deadline-shifted blocks=3 misses=2 excess=21 elapsed=301 busy=301 wait=0 idle=0 median=101 p95=120 p99=120 max=120 events=24
 stage-ticks deadline-shifted setup=15 schedule=30 dispatch=150 mix=42 effects=29 master=35
-scenario overlap-two-workers workers=2 budget=100
+scenario overlap-two-workers workers=2
 worker 0 busy 0 60
 worker 0 wait 60 100
 worker 1 wait 0 20
