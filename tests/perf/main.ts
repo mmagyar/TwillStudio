@@ -115,7 +115,7 @@ function runDocker(command: string[], options: DockerOptions = {}): DockerResult
   });
   if (result.error) throw new Infra(`cannot run docker: ${result.error.message}`);
   if (result.signal) throw new Infra(`docker did not finish within its bound: ${command.join(" ")}`);
-  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  return { status: result.status ?? 2, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
 function mustDocker(command: string[], what: string, options: DockerOptions = {}): string {
@@ -376,7 +376,8 @@ function build(cpus: string | null) {
     { cpus },
   );
   for (const line of disassembly.split("\n")) {
-    if (/\sblx?\s/.test(line)) throw new Infra(`the guest kernel region contains a call: ${line.trim()}`);
+    if (/\sblx?(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?\s/.test(line))
+      throw new Infra(`the guest kernel region contains a call: ${line.trim()}`);
   }
 
   writeFileSync(
