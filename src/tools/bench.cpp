@@ -8,14 +8,20 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <map>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "app/App.h"
+#include "app/ArrangementView.h"
+#include "app/PianoRollView.h"
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "gfx/Canvas.h"
 #include "engine/PlaitsVoice.h"
+#include "model/ProjectFile.h"
 #include "platform/null/NullPlatform.h"
 
 namespace {
@@ -47,6 +53,475 @@ void time(const char* what, int reps, F&& f) {
   for (int i = 0; i < reps; ++i) f(i);
   double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count() / reps;
   std::printf("%-34s %9.1f us\n", what, us);
+}
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+  if (ok) return;
+  ++failures;
+  std::printf("  FAIL: %s\n", what.c_str());
+}
+
+struct Stats {
+  std::vector<double> us;
+  void add(double v) { us.push_back(v); }
+  double percentile(double p) const {
+    if (us.empty()) return 0;
+    std::vector<double> sorted = us;
+    std::sort(sorted.begin(), sorted.end());
+    const double at = p * double(sorted.size() - 1);
+    const size_t lo = size_t(at);
+    const size_t hi = std::min(lo + 1, sorted.size() - 1);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (at - double(lo));
+  }
+};
+
+const int kBenchScale[] = {48, 50, 51, 53, 55, 56, 58, 60, 62, 63, 65, 67, 68, 70, 72, 74, 75, 77, 79, 80, 82, 84};
+constexpr int kBenchScaleCount = int(sizeof(kBenchScale) / sizeof(kBenchScale[0]));
+
+void bench_notes(twill::Clip& clip, int count, int degree, int span, int seed) {
+  if (count <= 0 || clip.length <= 0 || span <= 0) return;
+  const twill::Tick step = std::max<twill::Tick>(1, clip.length / count);
+  const twill::Tick length = std::max<twill::Tick>(1, step / 2);
+  for (int i = 0; i < count; ++i) {
+    twill::Note n;
+    n.id = clip.next_note_id++;
+    const twill::Tick jitter = step > 3 ? twill::Tick((i * 7 + seed) % (step / 3)) : 0;
+    n.start = std::min<twill::Tick>(clip.length - length, twill::Tick(i) * step + jitter);
+    n.length = length;
+    n.pitch = uint8_t(kBenchScale[(degree + (i * 5 + seed) % span) % kBenchScaleCount]);
+    n.velocity = uint8_t(70 + (i * 7 + seed) % 50);
+    clip.notes.push_back(n);
+  }
+  clip.sort();
+}
+
+int bench_shift_pitch(int pitch, int rows, bool folded) {
+  if (!folded) return std::max(0, std::min(127, pitch + rows));
+  for (int i = 0; i < kBenchScaleCount; ++i) {
+    if (kBenchScale[i] != pitch) continue;
+    const int next = std::max(0, std::min(kBenchScaleCount - 1, i + rows));
+    return kBenchScale[next];
+  }
+  return std::max(0, std::min(127, pitch + rows));
+}
+
+twill::Project make_bench_project(const char* name, int tracks, int bars, int notes_per_clip,
+                                  int first_clip_notes, int first_clip_bars = 4) {
+  twill::Project p;
+  p.name = name;
+  p.tempo = 120;
+  p.scale = twill::ScaleType::Minor;
+  p.loop_end = twill::Tick(bars) * p.bar_ticks();
+  const twill::Tick bar = p.bar_ticks(), clip_length = 4 * bar;
+  for (int t = 0; t < tracks; ++t) {
+    twill::Track track;
+    track.name = "Bench " + std::to_string(t + 1);
+    track.colour = uint32_t(t % 8);
+    track.macro.engine = 8 + t % 8;
+    track.voices = t % 2 ? 1 : 3;
+    p.tracks.push_back(track);
+  }
+  const int clips_per_track = std::max(1, bars / 4);
+  for (int t = 0; t < tracks; ++t) {
+    for (int i = 0; i < clips_per_track; ++i) {
+      const twill::Tick at = twill::Tick(i) * clip_length;
+      if (at + clip_length > twill::Tick(bars) * bar) break;
+      const bool short_first = t == 0 && i == 0 && first_clip_bars < 4;
+      const twill::Tick length = short_first ? twill::Tick(first_clip_bars) * bar : clip_length;
+      twill::Clip& clip = p.add_clip(t, length);
+      const bool dense = t == 0 && i == 0 && first_clip_notes > 0;
+      bench_notes(clip, dense ? first_clip_notes : notes_per_clip, dense ? 7 : 7 + (t * 2) % 11, dense ? 6 : 12,
+                  t * 17 + i * 5);
+      p.tracks[size_t(t)].arrangement.push_back({at, clip.id, 0, length});
+    }
+  }
+  return p;
+}
+
+struct Workload {
+  int tracks = 0, clips = 0, bars = 0, notes = 0;
+  int visible_clips = -1, visible_notes = -1, selected = -1;
+  const char* note_scope = "notes";
+};
+
+struct Session {
+  twill::NullPlatform platform;
+  twill::Canvas canvas;
+  twill::App app;
+  twill::InputState input;
+
+  Session(int w, int h, float scale, const twill::Project& project)
+      : platform(w, h, scale), app(platform) {
+    canvas.resize(w, h);
+    platform.files["autosave.twill"] = twill::save_project(project);
+    check(app.start(), "the benchmark app did not start");
+    check(app.project().tracks.size() == project.tracks.size() &&
+              app.project().clips.size() == project.clips.size(),
+          "the fixture did not load");
+    check(frame(0), "the first frame asked the app to quit");
+    canvas.take_dirty();
+  }
+  ~Session() { app.stop(); }
+
+  bool frame(uint32_t held) {
+    platform.set_held(held);
+    platform.poll_input(input);
+    return app.frame(input, canvas);
+  }
+
+  void wheel(float dx, float dy) {
+    const twill::Rect content = app.content_rect();
+    twill::PointerEvent event;
+    event.type = twill::PointerEvent::Wheel;
+    event.source = twill::PointerEvent::Mouse;
+    event.x = content.x + content.w / 2;
+    event.y = content.y + content.h / 2;
+    event.wheel_x = dx;
+    event.wheel_y = dy;
+    platform.pointer.push_back(event);
+  }
+};
+
+bool content_redrawn(Session& s, const std::vector<twill::Rect>& dirty) {
+  const twill::Rect content = s.app.content_rect();
+  for (const twill::Rect& r : dirty)
+    if (!r.intersect(content).empty()) return true;
+  return false;
+}
+
+Workload arrangement_workload(Session& s) {
+  Workload w;
+  const twill::Project& p = s.app.project();
+  w.tracks = int(p.tracks.size());
+  w.bars = int((p.song_end() + p.bar_ticks() - 1) / p.bar_ticks());
+  w.visible_clips = 0;
+  for (int t = 0; t < int(p.tracks.size()); ++t) {
+    w.clips += int(p.tracks[size_t(t)].arrangement.size());
+    for (const twill::Placement& pl : p.tracks[size_t(t)].arrangement) {
+      if (!s.app.arrangement().bar_rect(t, int(pl.start / p.bar_ticks())).empty()) ++w.visible_clips;
+    }
+  }
+  for (const twill::Clip& c : p.clips) w.notes += int(c.notes.size());
+  w.selected = int(s.app.arrangement().selected_count());
+  return w;
+}
+
+Workload roll_workload(Session& s) {
+  Workload w;
+  const twill::Project& p = s.app.project();
+  const twill::Clip* clip = s.app.open_clip();
+  w.tracks = int(p.tracks.size());
+  w.bars = int((p.song_end() + p.bar_ticks() - 1) / p.bar_ticks());
+  for (const twill::Track& t : p.tracks) w.clips += int(t.arrangement.size());
+  w.notes = clip ? int(clip->notes.size()) : 0;
+  w.note_scope = "clip notes";
+  w.visible_notes = 0;
+  if (clip) {
+    for (const twill::Note& n : clip->notes)
+      if (!s.app.roll().cell_rect(n.start, n.pitch).empty()) ++w.visible_notes;
+  }
+  w.selected = int(s.app.roll().selection().size());
+  return w;
+}
+
+enum class EditOutcome { Applied, Rejected, Unexpected };
+
+struct CaseResult {
+  Stats stats;
+  int operations = 0, redrawn = 0, applied = 0, rejected = 0, unexpected = 0;
+  bool edit = false;
+  void add(double us, bool redrew) {
+    stats.add(us);
+    ++operations;
+    if (redrew) ++redrawn;
+  }
+};
+
+void report(const char* name, const Workload& w, const CaseResult& r) {
+  std::printf("%s\n", name);
+  std::printf("  workload: %d tracks, %d clips, %d bars, %d %s", w.tracks, w.clips, w.bars, w.notes, w.note_scope);
+  if (w.visible_clips >= 0) std::printf(", %d visible clips", w.visible_clips);
+  if (w.visible_notes >= 0) std::printf(", %d visible notes", w.visible_notes);
+  if (w.selected >= 0) std::printf(", %d selected", w.selected);
+  std::printf("\n");
+  std::printf("  %d %s, %d redraws", r.operations, r.edit ? "edits" : "frames", r.redrawn);
+  if (r.edit) std::printf(" (%d applied, %d rejected)", r.applied, r.rejected);
+  std::printf("; median %.1f us, p95 %.1f us per %s\n", r.stats.percentile(0.5), r.stats.percentile(0.95),
+              r.edit ? "edit" : "frame");
+  check(r.redrawn == r.operations, std::string(name) + ": a redraw was skipped");
+  if (r.edit) {
+    check(r.unexpected == 0, std::string(name) + ": an edit had an unexpected result");
+    check(r.applied + r.rejected == r.operations, std::string(name) + ": an edit had no result");
+  }
+}
+
+CaseResult run_frames(Session& s, const char* name, int reps, const Workload& workload,
+                      const std::function<uint32_t(int)>& input,
+                      const std::function<void(int)>& prepare = {}) {
+  CaseResult r;
+  for (int i = 0; i < reps; ++i) {
+    if (prepare) prepare(i);
+    s.canvas.take_dirty();
+    const auto t0 = Clock::now();
+    const bool alive = s.frame(input(i));
+    const double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+    const std::vector<twill::Rect> dirty = s.canvas.take_dirty();
+    r.add(us, alive && content_redrawn(s, dirty));
+    check(alive, std::string(name) + ": the app asked to quit");
+  }
+  report(name, workload, r);
+  return r;
+}
+
+CaseResult run_edits(Session& s, const char* name, int reps, const Workload& workload,
+                     const std::function<void(int)>& setup, const std::function<bool(int)>& edit,
+                     const std::function<EditOutcome(int)>& verify, const std::function<void(int)>& cleanup) {
+  CaseResult r;
+  r.edit = true;
+  for (int i = 0; i < reps; ++i) {
+    if (setup) setup(i);
+    s.canvas.take_dirty();
+    const auto t0 = Clock::now();
+    const bool alive = edit(i);
+    const double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+    const std::vector<twill::Rect> dirty = s.canvas.take_dirty();
+    r.add(us, content_redrawn(s, dirty));
+    if (!alive) {
+      ++r.unexpected;
+    } else {
+      const EditOutcome outcome = verify(i);
+      if (outcome == EditOutcome::Applied) ++r.applied;
+      else if (outcome == EditOutcome::Rejected) ++r.rejected;
+      else ++r.unexpected;
+    }
+    if (cleanup) cleanup(i);
+  }
+  report(name, workload, r);
+  return r;
+}
+
+void show_roll(Session& s) {
+  if (s.app.project().tracks.empty()) {
+    check(false, "the piano roll fixture has no track");
+    return;
+  }
+  const auto& arrangement = s.app.project().tracks[0].arrangement;
+  if (arrangement.empty()) {
+    check(false, "the piano roll fixture has no clip");
+    return;
+  }
+  s.app.open(0, arrangement.front());
+  s.app.show(twill::App::View::PianoRoll);
+  check(s.frame(0), "opening the piano roll asked the app to quit");
+  s.canvas.take_dirty();
+}
+
+void set_fold(Session& s, bool fold) {
+  s.app.toggle_screen_menu();
+  const auto& fields = s.app.inspector_fields();
+  int row = -1;
+  for (int i = 0; i < int(fields.size()); ++i)
+    if (fields[size_t(i)].label == "Fold to scale") row = i;
+  check(row >= 0, "the clip settings have no Fold to scale row");
+  if (row >= 0) {
+    fields[size_t(row)].adjust(1, false);
+    check(fields[size_t(row)].value() == (fold ? "On" : "Off"), "the folded view did not change");
+  }
+  s.app.toggle_screen_menu();
+  check(s.frame(0), "closing the clip settings asked the app to quit");
+  s.canvas.take_dirty();
+}
+
+void select_arrangement_bars(Session& s, int last_cursor_bar) {
+  check(s.frame(twill::kY), "selecting clips asked the app to quit");
+  for (int t = 1; t < int(s.app.project().tracks.size()); ++t) {
+    s.frame(twill::kY | twill::kDown);
+    s.frame(twill::kY);
+  }
+  for (int b = 0; b < last_cursor_bar; ++b) {
+    s.frame(twill::kY | twill::kRight);
+    s.frame(twill::kY);
+  }
+  s.frame(0);
+  s.canvas.take_dirty();
+}
+
+void select_all_arrangement(Session& s) {
+  const twill::Tick bar = s.app.project().bar_ticks();
+  select_arrangement_bars(s, int((s.app.project().song_end() - 1) / bar));
+}
+
+void select_all_before_last_arrangement(Session& s) {
+  const twill::Tick bar = s.app.project().bar_ticks();
+  int last_start = 0;
+  for (const twill::Track& t : s.app.project().tracks)
+    for (const twill::Placement& pl : t.arrangement) last_start = std::max(last_start, int(pl.start / bar));
+  select_arrangement_bars(s, last_start - 1);
+}
+
+void editor_benchmarks(int w, int h, float scale) {
+  std::printf("\neditor workloads: fixture setup and app startup are excluded; times are per operation\n");
+  constexpr int reps = 100;
+  const twill::Project small = make_bench_project("Bench small", 2, 8, 12, 0);
+  const twill::Project large_sparse = make_bench_project("Bench large sparse", 8, 64, 16, 0);
+  const twill::Project large_dense = make_bench_project("Bench large dense", 8, 64, 16, 384);
+  const twill::Project spaced = make_bench_project("Bench spaced", 8, 64, 16, 0, 1);
+
+  auto roll_redraw = [&](const char* name, const twill::Project& fixture, bool fold, bool all) {
+    Session s(w, h, scale, fixture);
+    show_roll(s);
+    if (fold) set_fold(s, true);
+    if (all) {
+      s.app.roll().select_all();
+      s.frame(0);
+      s.canvas.take_dirty();
+    }
+    const Workload workload = roll_workload(s);
+    if (all) check(workload.notes > 0 && workload.selected == workload.notes,
+                   std::string(name) + ": not every note was selected");
+    run_frames(s, name, reps, workload,
+               [](int i) { return i % 2 ? uint32_t(twill::kLeft) : uint32_t(twill::kRight); });
+  };
+
+  roll_redraw("piano roll redraw: small sparse, unfolded, empty selection", small, false, false);
+  roll_redraw("piano roll redraw: large sparse, unfolded, empty selection", large_sparse, false, false);
+  roll_redraw("piano roll redraw: large sparse, folded, empty selection", large_sparse, true, false);
+  roll_redraw("piano roll redraw: large dense, unfolded, empty selection", large_dense, false, false);
+  roll_redraw("piano roll redraw: large dense, folded, empty selection", large_dense, true, false);
+  roll_redraw("piano roll redraw: large dense, unfolded, full selection", large_dense, false, true);
+  roll_redraw("piano roll redraw: large dense, folded, full selection", large_dense, true, true);
+
+  auto roll_edit = [&](const char* name, const twill::Project& fixture, bool fold) {
+    Session s(w, h, scale, fixture);
+    show_roll(s);
+    if (fold) set_fold(s, true);
+    s.app.roll().select_all();
+    s.frame(0);
+    s.canvas.take_dirty();
+    const Workload workload = roll_workload(s);
+    check(workload.notes > 0 && workload.selected == workload.notes,
+          std::string(name) + ": not every note was selected");
+    std::map<uint32_t, int> pitches;
+    if (const twill::Clip* clip = s.app.open_clip())
+      for (const twill::Note& n : clip->notes) pitches[n.id] = n.pitch;
+    const size_t note_count = pitches.size();
+    run_edits(
+        s, name, reps, workload, [&](int) { s.frame(twill::kB); },
+        [&](int i) {
+          const int delta = i % 2 ? 1 : -1;
+          return s.frame(twill::kB | (delta > 0 ? twill::kUp : twill::kDown));
+        },
+        [&](int i) {
+          const int delta = i % 2 ? 1 : -1;
+          const twill::Clip* clip = s.app.open_clip();
+          if (!clip || clip->notes.size() != note_count) return EditOutcome::Unexpected;
+          for (const twill::Note& n : clip->notes) {
+            auto it = pitches.find(n.id);
+            if (it == pitches.end() || n.pitch != bench_shift_pitch(it->second, delta, fold))
+              return EditOutcome::Unexpected;
+          }
+          for (auto& item : pitches) item.second = bench_shift_pitch(item.second, delta, fold);
+          return EditOutcome::Applied;
+        },
+        [&](int) { s.frame(0); });
+    check(int(s.app.roll().selection().size()) == int(note_count), std::string(name) + ": the selection changed");
+  };
+
+  roll_edit("piano roll edit: large dense, unfolded, full selection pitch move", large_dense, false);
+  roll_edit("piano roll edit: large dense, folded, full selection pitch move", large_dense, true);
+
+  auto arrangement_redraw = [&](const char* name, const twill::Project& fixture, bool all, bool full_redraw) {
+    Session s(w, h, scale, fixture);
+    if (all) select_all_arrangement(s);
+    if (full_redraw) {
+      s.wheel(-1000, 1000);
+      check(s.frame(0), std::string(name) + ": scrolling the arrangement asked the app to quit");
+      s.canvas.take_dirty();
+    }
+    const Workload workload = arrangement_workload(s);
+    check(!all || s.app.arrangement().selected_count() == workload.clips,
+          std::string(name) + ": not every clip was selected");
+    if (full_redraw) {
+      run_frames(s, name, reps, workload, [](int) { return 0u; },
+                 [&](int i) { s.wheel(i % 2 ? -1.f : 1.f, 0); });
+    } else {
+      run_frames(s, name, reps, workload,
+                 [](int i) { return i % 2 ? uint32_t(twill::kLeft) : uint32_t(twill::kRight); });
+    }
+  };
+
+  arrangement_redraw("arrangement redraw: small sparse, empty selection", small, false, false);
+  arrangement_redraw("arrangement redraw: large sparse, empty selection", large_sparse, false, false);
+  arrangement_redraw("arrangement redraw: large sparse, full selection", large_sparse, true, true);
+
+  {
+    Session s(w, h, scale, spaced);
+    const Workload workload = arrangement_workload(s);
+    const twill::Tick bar = s.app.project().bar_ticks();
+    const auto& track = s.app.project().tracks[0].arrangement;
+    const size_t count = track.size();
+    const uint32_t clip_id = track.front().clip_id;
+    run_edits(
+        s, "arrangement edit: large, clip move accepted", reps, workload,
+        [&](int) { s.frame(twill::kB); },
+        [&](int i) { return s.frame(twill::kB | (i % 2 == 0 ? twill::kRight : twill::kLeft)); },
+        [&](int i) {
+          const bool right = i % 2 == 0;
+          const auto& arrangement = s.app.project().tracks[0].arrangement;
+          return arrangement.size() == count && arrangement.front().clip_id == clip_id &&
+                         arrangement.front().length == bar && arrangement.front().start == (right ? bar : 0)
+                     ? EditOutcome::Applied
+                     : EditOutcome::Unexpected;
+        },
+        [&](int) { s.frame(0); });
+  }
+
+  auto selection_edit = [&](const char* name, bool accepted) {
+    Session s(w, h, scale, large_sparse);
+    if (accepted) select_all_arrangement(s);
+    else select_all_before_last_arrangement(s);
+    const Workload workload = arrangement_workload(s);
+    const int selected_before = s.app.arrangement().selected_count();
+    check(selected_before == (accepted ? workload.clips : workload.clips - workload.tracks),
+          std::string(name) + ": the selection does not match the case");
+    std::vector<std::vector<twill::Tick>> before;
+    for (const twill::Track& t : s.app.project().tracks) {
+      std::vector<twill::Tick> starts;
+      for (const twill::Placement& pl : t.arrangement) starts.push_back(pl.start);
+      before.push_back(std::move(starts));
+    }
+    const twill::Tick bar = s.app.project().bar_ticks();
+    run_edits(
+        s, name, reps, workload, [&](int) { s.frame(twill::kB); },
+        [&](int i) {
+          const bool move_right = !accepted || i % 2 == 0;
+          return s.frame(twill::kB | (move_right ? twill::kRight : twill::kLeft));
+        },
+        [&](int i) {
+          const bool move_right = !accepted || i % 2 == 0;
+          const int offset = accepted && move_right ? 1 : 0;
+          const auto& tracks = s.app.project().tracks;
+          bool matched = tracks.size() == before.size();
+          for (size_t t = 0; matched && t < tracks.size(); ++t) {
+            matched = tracks[t].arrangement.size() == before[t].size();
+            for (size_t j = 0; matched && j < before[t].size(); ++j) {
+              const twill::Tick want = before[t][j] + twill::Tick(offset) * bar;
+              matched = tracks[t].arrangement[j].start == want;
+            }
+          }
+          if (!matched) return EditOutcome::Unexpected;
+          if (!accepted && s.app.message_text() != "No room to move them") return EditOutcome::Unexpected;
+          return accepted ? EditOutcome::Applied : EditOutcome::Rejected;
+        },
+        [&](int) { s.frame(0); });
+    check(s.app.arrangement().selected_count() == selected_before,
+          std::string(name) + ": the selection changed");
+  };
+
+  selection_edit("arrangement edit: large, all clips move one bar", true);
+  selection_edit("arrangement edit: large, all but the last clips blocked at the end", false);
 }
 
 }  // namespace
@@ -94,6 +569,8 @@ int main(int argc, char** argv) {
   frame(0);
   time("full frame: piano roll", 20, [&](int i) { frame(i % 2 ? twill::kRight : 0); });
   app.stop();
+
+  editor_benchmarks(w, h, s);
 
   // Each macro-oscillator engine alone: one held voice, 2 s of audio. Percent of one core.
   if (std::getenv("TWILL_ENGINES")) {
@@ -234,5 +711,10 @@ int main(int argc, char** argv) {
                   100 * times[times.size() * 99 / 100] / budget, 100 * times.back() / budget, worst_at,
                   100 * later.back() / budget);
     }
+  if (failures) {
+    std::printf("editor benchmark: %d check(s) failed\n", failures);
+    return 1;
+  }
+  std::printf("editor benchmark: every view and edit matched its expected result\n");
   return 0;
 }
