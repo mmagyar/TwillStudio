@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "audio/SpscQueue.h"
+#include "engine/Dispatch.h"
 #include "engine/Effects.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/Sample.h"
@@ -22,6 +23,7 @@
 #include "engine/VoiceDsp.h"
 #include "platform/Midi.h"
 #ifdef TWILL_PERF_COUNTERS
+#include "perf/DispatchCapture.h"
 #include "perf/RenderTrace.h"
 #endif
 #if TWILL_PLUGINS
@@ -132,6 +134,7 @@ class Engine {
   void set_observer(Observer* o) { observer_ = o; }  // set before rendering starts
 #ifdef TWILL_PERF_COUNTERS
   void set_trace(perf::TraceRecorder* trace) { trace_ = trace; }
+  void set_dispatch_recorder(perf::DispatchRecorder* recorder) { dispatch_recorder_ = recorder; }
 #endif
   // Offline stems: no master EQ, compressor, level or limiter. Set before rendering starts.
   void set_master_bypass(bool on) { master_bypass_ = on; }
@@ -240,9 +243,15 @@ class Engine {
 #endif
   void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
+  void estimate_task_costs(int tasks);
+  int voice_cost(int job) const;
+#ifdef TWILL_PERF_COUNTERS
+  void record_dispatch(int tasks);
+#endif
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
   std::vector<int> jobs_;
   std::vector<VoiceOut> job_out_;
+  std::vector<int> task_costs_, task_order_, ordered_costs_;
   int n_jobs_ = 0;
   // Sharing the voices out. Per grid block the audio thread sets the block's details (job_n_ ...),
   // resets job_done_ and publishes job_state_: the block's number, its job count and the next job
@@ -337,6 +346,7 @@ class Engine {
   Observer* observer_ = nullptr;
 #ifdef TWILL_PERF_COUNTERS
   perf::TraceRecorder* trace_ = nullptr;
+  perf::DispatchRecorder* dispatch_recorder_ = nullptr;
 #endif
 
   // Audio thread.

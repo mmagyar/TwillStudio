@@ -1,0 +1,405 @@
+# Fixed three-lane dispatch workloads. Costs are integer work ticks in submission order.
+scenario imbalanced lanes 3
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+scenario serial lanes 1
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+batch 1 1 1 1 1 10
+scenario balanced lanes 3
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+batch 2 2 2 2 2 2
+scenario single lanes 3
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7
+batch 7

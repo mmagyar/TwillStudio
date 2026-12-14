@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,12 +19,14 @@
 
 #include "app/App.h"
 #include "app/DemoSong.h"
+#include "engine/Dispatch.h"
 #include "engine/Engine.h"
 #include "engine/SamplerRun.h"
 #include "engine/Snapshot.h"
 #include "gfx/Canvas.h"
 #include "model/ProjectFile.h"
 #include "perf/Counters.h"
+#include "perf/DispatchCapture.h"
 #include "perf/RenderTrace.h"
 #include "platform/null/NullPlatform.h"
 
@@ -123,12 +126,12 @@ struct Output {
 };
 
 struct Unit {
-  const char* name;
-  const char* unit;
+  std::string name;
+  std::string unit;
 };
 
 struct Count {
-  const char* name;
+  std::string name;
   uint64_t value;
 };
 
@@ -141,10 +144,10 @@ void print_measurement(const char* name, const std::vector<Unit>& units, const s
                        const std::vector<Input>& inputs, uint64_t output_bytes) {
   std::printf("{\"case\":\"%s\",\"seed\":%d,\"units\":{", name, kSeed);
   for (size_t i = 0; i < units.size(); ++i)
-    std::printf("%s\"%s\":\"%s\"", i ? "," : "", units[i].name, units[i].unit);
+    std::printf("%s\"%s\":\"%s\"", i ? "," : "", units[i].name.c_str(), units[i].unit.c_str());
   std::printf("},\"counters\":{");
   for (size_t i = 0; i < counts.size(); ++i)
-    std::printf("%s\"%s\":%" PRIu64, i ? "," : "", counts[i].name, counts[i].value);
+    std::printf("%s\"%s\":%" PRIu64, i ? "," : "", counts[i].name.c_str(), counts[i].value);
   std::printf("},\"inputs\":{");
   for (size_t i = 0; i < inputs.size(); ++i)
     std::printf("%s\"%s\":\"%s\"", i ? "," : "", inputs[i].name, inputs[i].digest.c_str());
@@ -647,6 +650,353 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
   print_measurement("render-trace", units, counts, {}, output.bytes);
 }
 
+
+constexpr int kDispatchDemoFrames = 460800;
+constexpr int kDispatchBlock = 1024;
+
+struct DispatchScenario {
+  std::string name;
+  int lanes = 0;
+  std::vector<std::vector<int>> batches;
+};
+
+bool parse_int(const std::string& text, int& out) {
+  if (text.empty()) return false;
+  errno = 0;
+  char* end = nullptr;
+  const long value = std::strtol(text.c_str(), &end, 10);
+  if (errno != 0 || end != text.c_str() + text.size() || value < INT32_MIN || value > INT32_MAX) return false;
+  out = int(value);
+  return true;
+}
+
+std::vector<DispatchScenario> read_dispatch_tape(const std::string& path, const char* case_name) {
+  bool ok = false;
+  const std::string text = read_text(path, ok);
+  if (!ok) fail("%s: the tape %s is missing or unreadable", case_name, path.c_str());
+  std::vector<DispatchScenario> out;
+  DispatchScenario* current = nullptr;
+  for (const std::string& line : split_lines(text)) {
+    if (line[0] == '#') continue;
+    const std::vector<std::string> parts = words(line);
+    if (parts.empty()) continue;
+    if (parts[0] == "scenario") {
+      if (parts.size() != 4 || parts[2] != "lanes") fail("%s: bad scenario line: %s", case_name, line.c_str());
+      DispatchScenario scenario;
+      scenario.name = parts[1];
+      if (!parse_int(parts[3], scenario.lanes) || scenario.lanes < 1 || scenario.lanes > 8)
+        fail("%s: bad lane count: %s", case_name, line.c_str());
+      for (const DispatchScenario& existing : out)
+        if (existing.name == scenario.name) fail("%s: duplicate scenario %s", case_name, scenario.name.c_str());
+      out.push_back(std::move(scenario));
+      current = &out.back();
+    } else if (parts[0] == "batch") {
+      if (!current) fail("%s: batch before scenario: %s", case_name, line.c_str());
+      if (parts.size() < 2) fail("%s: empty batch: %s", case_name, line.c_str());
+      std::vector<int> costs;
+      costs.reserve(parts.size() - 1);
+      for (size_t i = 1; i < parts.size(); ++i) {
+        int cost = 0;
+        if (!parse_int(parts[i], cost) || cost <= 0) fail("%s: bad cost in: %s", case_name, line.c_str());
+        costs.push_back(cost);
+      }
+      current->batches.push_back(std::move(costs));
+    } else {
+      fail("%s: bad tape line: %s", case_name, line.c_str());
+    }
+  }
+  if (out.empty()) fail("%s: the tape %s has no scenarios", case_name, path.c_str());
+  for (const DispatchScenario& scenario : out)
+    if (scenario.batches.empty()) fail("%s: scenario %s has no batches", case_name, scenario.name.c_str());
+  return out;
+}
+
+struct DispatchEntry {
+  int job = 0;
+  int lane = 0;
+  int64_t start = 0;
+  int64_t end = 0;
+};
+
+struct DispatchBatchResult {
+  int64_t ticks = 0;
+  uint64_t claims = 0;
+  std::vector<DispatchEntry> entries;
+};
+
+struct DispatchScenarioResult {
+  int64_t ticks = 0;
+  int64_t batch_max = 0;
+  uint64_t claims = 0;
+  uint64_t completions = 0;
+  uint64_t distinct = 0;
+  std::vector<std::vector<DispatchEntry>> batches;
+};
+
+DispatchBatchResult simulate_dispatch_batch(const std::vector<int>& costs, int lanes,
+                                            const twill::dispatch::Policy& policy) {
+  const int count = int(costs.size());
+  if (count <= 0) fail("dispatch: empty batch");
+  std::vector<int> order(static_cast<size_t>(count)), ordered(static_cast<size_t>(count));
+  if (policy.cost_aware) {
+    twill::dispatch::order_tasks(costs.data(), count, order.data());
+  } else {
+    for (int i = 0; i < count; ++i) order[size_t(i)] = i;
+  }
+  for (int i = 0; i < count; ++i) ordered[size_t(i)] = costs[size_t(order[size_t(i)])];
+  const int64_t work = twill::dispatch::total_cost(ordered.data(), count);
+  DispatchBatchResult result;
+  if (twill::dispatch::use_serial_path(count, work, lanes, policy)) {
+    int64_t t = 0;
+    for (int slot = 0; slot < count; ++slot) {
+      const int job = order[size_t(slot)];
+      const int cost = ordered[size_t(slot)];
+      result.entries.push_back(DispatchEntry{job, 0, t, t + cost});
+      t += cost;
+    }
+    result.ticks = t;
+    result.claims = 1;
+  } else {
+    std::vector<int64_t> busy(size_t(lanes), 0);
+    int next = 0;
+    int64_t now = 0;
+    while (next < count) {
+      for (int lane = 0; lane < lanes; ++lane) {
+        if (busy[size_t(lane)] > now) continue;
+        if (next >= count) break;
+        int group = twill::dispatch::claim_group_size(ordered.data(), count, next, lanes, policy.grouping);
+        if (group < 1) group = 1;
+        if (group > count - next) group = count - next;
+        int64_t t = now;
+        for (int j = 0; j < group; ++j) {
+          const int slot = next + j;
+          const int job = order[size_t(slot)];
+          const int cost = ordered[size_t(slot)];
+          result.entries.push_back(DispatchEntry{job, lane, t, t + cost});
+          t += cost;
+        }
+        next += group;
+        busy[size_t(lane)] = t;
+        ++result.claims;
+      }
+      if (next >= count) break;
+      int64_t next_time = std::numeric_limits<int64_t>::max();
+      for (int64_t b : busy)
+        if (b > now && b < next_time) next_time = b;
+      if (next_time == std::numeric_limits<int64_t>::max()) fail("dispatch: scheduler stalled");
+      now = next_time;
+    }
+    result.ticks = 0;
+    for (int64_t b : busy) result.ticks = std::max(result.ticks, b);
+  }
+  std::sort(result.entries.begin(), result.entries.end(), [](const DispatchEntry& a, const DispatchEntry& b) {
+    if (a.end != b.end) return a.end < b.end;
+    if (a.lane != b.lane) return a.lane < b.lane;
+    return a.job < b.job;
+  });
+  return result;
+}
+
+DispatchScenarioResult simulate_dispatch_scenario(const DispatchScenario& scenario,
+                                                  const twill::dispatch::Policy& policy) {
+  DispatchScenarioResult out;
+  out.batches.reserve(scenario.batches.size());
+  std::vector<uint64_t> keys;
+  for (size_t b = 0; b < scenario.batches.size(); ++b) {
+    const std::vector<int>& costs = scenario.batches[b];
+    DispatchBatchResult batch = simulate_dispatch_batch(costs, scenario.lanes, policy);
+    out.ticks += batch.ticks;
+    out.batch_max = std::max(out.batch_max, batch.ticks);
+    out.claims += batch.claims;
+    out.completions += batch.entries.size();
+    std::vector<uint8_t> seen(costs.size(), 0);
+    for (const DispatchEntry& entry : batch.entries) {
+      if (entry.job < 0 || entry.job >= int(costs.size()) || seen[size_t(entry.job)])
+        fail("dispatch: a job did not complete exactly once");
+      seen[size_t(entry.job)] = 1;
+      keys.push_back((uint64_t(b) << 32) | uint32_t(entry.job));
+    }
+    if (batch.entries.size() != costs.size()) fail("dispatch: a batch lost a completion");
+    out.batches.push_back(std::move(batch.entries));
+  }
+  std::sort(keys.begin(), keys.end());
+  out.distinct = uint64_t(std::unique(keys.begin(), keys.end()) - keys.begin());
+  return out;
+}
+
+const DispatchScenario& find_scenario(const std::vector<DispatchScenario>& tape, const char* name,
+                                      const char* case_name) {
+  for (const DispatchScenario& scenario : tape)
+    if (scenario.name == name) return scenario;
+  fail("%s: the tape has no scenario %s", case_name, name);
+}
+
+class DispatchPlatform : public twill::NullPlatform {
+ public:
+  int max_voices() const override { return 64; }
+};
+
+struct DispatchDemoRender {
+  std::vector<float> audio;
+  std::vector<twill::perf::DispatchCaptureBatch> batches;
+};
+
+DispatchDemoRender render_dispatch_demo(int helpers, twill::perf::DispatchRecorder* recorder) {
+  DispatchPlatform platform;
+  twill::App app(platform);
+  if (!app.start()) fail("dispatch: the demo app did not start");
+  twill::Engine& engine = app.engine();
+  engine.start_workers(helpers, nullptr, nullptr, true);
+  if (recorder) engine.set_dispatch_recorder(recorder);
+  const twill::Project project = app.project();
+  engine.locate(twill::Tick(4 * project.bar_ticks()));
+  engine.play();
+  DispatchDemoRender out;
+  out.audio.resize(size_t(kDispatchDemoFrames) * 2);
+  for (int pos = 0; pos < kDispatchDemoFrames; pos += kDispatchBlock) {
+    const int frames = std::min(kDispatchBlock, kDispatchDemoFrames - pos);
+    engine.render(&out.audio[size_t(pos) * 2], frames);
+  }
+  app.stop();
+  if (recorder) {
+    engine.set_dispatch_recorder(nullptr);
+    out.batches = recorder->batches();
+  }
+  return out;
+}
+
+void run_dispatch(const std::string& output_path, const std::string& tape_path, const std::string& demo_path,
+                  const std::string& expected_path, const std::string& inject) {
+  if (!inject.empty() && inject != "submission-order") fail("dispatch: unknown injection %s", inject.c_str());
+  const std::vector<DispatchScenario> fixed_tape = read_dispatch_tape(tape_path, "dispatch");
+  const std::vector<DispatchScenario> demo_tape = read_dispatch_tape(demo_path, "dispatch");
+  if (demo_tape.size() != 1 || demo_tape[0].name != "demo" || demo_tape[0].lanes != 3)
+    fail("dispatch: the demo tape must contain scenario demo lanes 3");
+  const std::vector<std::string> names = {"imbalanced", "serial", "balanced", "single"};
+  const std::vector<int> lanes = {3, 1, 3, 3};
+  for (size_t i = 0; i < names.size(); ++i) {
+    const DispatchScenario& scenario = find_scenario(fixed_tape, names[i].c_str(), "dispatch");
+    if (scenario.lanes != lanes[i]) fail("dispatch: scenario %s has the wrong lane count", names[i].c_str());
+  }
+  if (fixed_tape.size() != names.size()) fail("dispatch: the fixed tape has unexpected scenarios");
+
+  twill::dispatch::Policy candidate_policy = twill::dispatch::kProductionPolicy;
+  if (inject == "submission-order") candidate_policy.cost_aware = false;
+
+  std::vector<DispatchScenarioResult> ref_results, cand_results;
+  for (size_t i = 0; i < names.size(); ++i) {
+    const DispatchScenario& scenario = find_scenario(fixed_tape, names[i].c_str(), "dispatch");
+    ref_results.push_back(simulate_dispatch_scenario(scenario, twill::dispatch::kReferencePolicy));
+    cand_results.push_back(simulate_dispatch_scenario(scenario, candidate_policy));
+  }
+  const DispatchScenario& demo_scenario = demo_tape[0];
+  ref_results.push_back(simulate_dispatch_scenario(demo_scenario, twill::dispatch::kReferencePolicy));
+  cand_results.push_back(simulate_dispatch_scenario(demo_scenario, candidate_policy));
+  std::vector<std::string> all_names = names;
+  all_names.push_back("demo");
+
+  twill::perf::DispatchRecorder recorder;
+  const DispatchDemoRender parallel = render_dispatch_demo(2, &recorder);
+  const DispatchDemoRender serial = render_dispatch_demo(0, nullptr);
+  const bool audio_identical = parallel.audio == serial.audio;
+  const uint64_t audio_hash = fnv1a(1469598103934665603ull, parallel.audio.data(), parallel.audio.size() * sizeof(float));
+  const uint64_t serial_audio_hash =
+      fnv1a(1469598103934665603ull, serial.audio.data(), serial.audio.size() * sizeof(float));
+  uint64_t mix_hash = 1469598103934665603ull;
+  uint64_t mix_events = 0;
+  std::vector<const twill::perf::DispatchCaptureBatch*> captured;
+  for (const twill::perf::DispatchCaptureBatch& batch : recorder.batches()) {
+    if (batch.costs.empty()) continue;
+    captured.push_back(&batch);
+    for (int voice : batch.mix) {
+      const int32_t value = voice;
+      mix_hash = fnv1a(mix_hash, &value, sizeof value);
+      ++mix_events;
+    }
+    const int32_t separator = -1;
+    mix_hash = fnv1a(mix_hash, &separator, sizeof separator);
+  }
+  bool costs_match = captured.size() == demo_scenario.batches.size();
+  bool order_match = true;
+  for (size_t i = 0; i < captured.size(); ++i) {
+    const twill::perf::DispatchCaptureBatch& batch = *captured[i];
+    if (i >= demo_scenario.batches.size() || batch.costs != demo_scenario.batches[i]) costs_match = false;
+    std::vector<int> order(batch.costs.size());
+    twill::dispatch::order_tasks(batch.costs.data(), int(batch.costs.size()), order.data());
+    if (order != batch.order) order_match = false;
+  }
+
+  std::string text = "twill-perf/dispatch/1\n";
+  for (size_t i = 0; i < all_names.size(); ++i)
+    text += "reference " + all_names[i] + "_ticks " + std::to_string(ref_results[i].ticks) + "\n";
+  for (size_t i = 0; i < all_names.size(); ++i)
+    text += "reference " + all_names[i] + "_batch_max_ticks " + std::to_string(ref_results[i].batch_max) + "\n";
+  for (size_t i = 0; i < all_names.size(); ++i)
+    text += "candidate " + all_names[i] + "_ticks " + std::to_string(cand_results[i].ticks) + "\n" +
+            "candidate " + all_names[i] + "_batch_max_ticks " + std::to_string(cand_results[i].batch_max) + "\n" +
+            "candidate " + all_names[i] + "_completions " + std::to_string(cand_results[i].completions) + "\n" +
+            "candidate " + all_names[i] + "_distinct " + std::to_string(cand_results[i].distinct) + "\n" +
+            "candidate " + all_names[i] + "_claims " + std::to_string(cand_results[i].claims) + "\n";
+  text += "audio frames " + std::to_string(kDispatchDemoFrames) + "\n";
+  text += "audio digest fnv1a64:" + hex64(audio_hash) + "\n";
+  text += "audio serial digest fnv1a64:" + hex64(serial_audio_hash) + "\n";
+  text += "audio identical " + std::to_string(audio_identical ? 1 : 0) + "\n";
+  text += "mix digest fnv1a64:" + hex64(mix_hash) + "\n";
+  text += "engine dispatch_batches " + std::to_string(captured.size()) + "\n";
+  text += "engine demo_costs_match " + std::to_string(costs_match ? 1 : 0) + "\n";
+  text += "engine order_match " + std::to_string(order_match ? 1 : 0) + "\n";
+  for (size_t i = 0; i < all_names.size(); ++i) {
+    for (size_t b = 0; b < cand_results[i].batches.size(); ++b) {
+      for (const DispatchEntry& entry : cand_results[i].batches[b]) {
+        text += "job " + all_names[i] + " " + std::to_string(b) + " " + std::to_string(entry.job) + " " +
+                std::to_string(entry.lane) + " " + std::to_string(entry.start) + " " + std::to_string(entry.end) + "\n";
+      }
+    }
+  }
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("dispatch: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && text != expected) fail("dispatch: the output does not match the expected output");
+
+  Output output(output_path);
+  output.text(text);
+  output.close();
+
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  auto add = [&](const char* name, uint64_t value, const char* unit) {
+    counts.push_back(Count{name, value});
+    units.push_back(Unit{name, unit});
+  };
+  for (size_t i = 0; i < all_names.size(); ++i) {
+    const std::string prefix = "reference_" + all_names[i];
+    add((prefix + "_ticks").c_str(), uint64_t(ref_results[i].ticks), "tick");
+  }
+  for (size_t i = 0; i < all_names.size(); ++i) {
+    const std::string prefix = "reference_" + all_names[i];
+    add((prefix + "_batch_max_ticks").c_str(), uint64_t(ref_results[i].batch_max), "tick");
+  }
+  for (size_t i = 0; i < all_names.size(); ++i) {
+    const std::string name = all_names[i];
+    add((name + "_ticks").c_str(), uint64_t(cand_results[i].ticks), "tick");
+    add((name + "_batch_max_ticks").c_str(), uint64_t(cand_results[i].batch_max), "tick");
+    add((name + "_completions").c_str(), cand_results[i].completions, "job");
+    add((name + "_distinct").c_str(), cand_results[i].distinct, "job");
+    add((name + "_claims").c_str(), cand_results[i].claims, "dispatch_claim");
+  }
+  uint64_t completions = 0;
+  for (const DispatchScenarioResult& result : cand_results) completions += result.completions;
+  add("audio_frames", uint64_t(parallel.audio.size() / 2), "frame");
+  add("audio_identical", audio_identical ? 1u : 0u, "boolean");
+  add("mix_events", mix_events, "voice");
+  add("demo_batches", uint64_t(demo_scenario.batches.size()), "batch");
+  add("engine_dispatch_batches", uint64_t(captured.size()), "batch");
+  add("engine_demo_costs_match", costs_match ? 1u : 0u, "boolean");
+  add("engine_order_match", order_match ? 1u : 0u, "boolean");
+  add("ledger_entries", completions, "job");
+  print_measurement("dispatch", units, counts, {}, output.bytes);
+}
+
 std::vector<uint8_t> read_pcm(const std::string& path) {
   std::vector<uint8_t> bytes;
   if (!read_file(path, bytes)) fail("audio-kernel: the PCM %s is missing or unreadable", path.c_str());
@@ -797,8 +1147,8 @@ void run_audio_kernel(const std::string& output_path, const std::string& pcm_pat
 
 int usage() {
   std::fprintf(stderr,
-               "usage: twill_perf <editor|queue|audio-kernel|render-trace> --output PATH "
-               "[--tape PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
+               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch> --output PATH "
+               "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
   return 2;
 }
 
@@ -807,7 +1157,7 @@ int usage() {
 int main(int argc, char** argv) {
   if (argc < 2) return usage();
   const std::string name = argv[1];
-  std::string output, tape, project_path, pcm, guest, expected, inject;
+  std::string output, tape, demo, project_path, pcm, guest, expected, inject;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     auto value = [&](std::string& out) {
@@ -816,6 +1166,7 @@ int main(int argc, char** argv) {
     };
     if (arg == "--output") value(output);
     else if (arg == "--tape") value(tape);
+    else if (arg == "--demo") value(demo);
     else if (arg == "--project") value(project_path);
     else if (arg == "--pcm") value(pcm);
     else if (arg == "--guest") value(guest);
@@ -828,6 +1179,7 @@ int main(int argc, char** argv) {
   if (name == "editor") run_editor(output, inject);
   else if (name == "queue") run_queue(output, tape, project_path, inject);
   else if (name == "render-trace") run_render_trace(output, tape, expected, inject);
+  else if (name == "dispatch") run_dispatch(output, tape, demo, expected, inject);
   else if (name == "audio-kernel") run_audio_kernel(output, pcm, guest, inject);
   else return usage();
   return 0;

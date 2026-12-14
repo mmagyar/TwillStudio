@@ -18,9 +18,11 @@ The containers run with `--network none`.
 
 ```sh
 ./tools/perf check 00                    # one registered rank
+./tools/perf check 01                    # voice dispatch and the demo cost tape
 ./tools/perf check 16                    # the render deadline trace
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
+./tools/perf verify 01
 ./tools/perf verify 16
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
@@ -113,6 +115,35 @@ Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `sta
 - The formatted trace starts with the budget. The parser skips its summary and stage-tick lines, so the formatted trace round-trips.
 - The audio check renders the fixed project built in `tests/perf/cases.cpp` twice: once without a trace recorder and once with it. The two sample buffers must match exactly, and the uninstrumented buffer must contain a sample above 0.001.
 
+## The rank 01 case
+
+`dispatch` replays committed virtual-work tapes through the shared policy in `src/engine/Dispatch.h`.
+The production `Engine` uses the same ordering, claim grouping and serial decision on real voices.
+Each batch resets at a barrier, starts all lanes at tick zero, and lets idle lanes claim in lane-index order.
+Each tape line is the deterministic cost estimate from a preceding unmeasured identical batch; the simulator advances lanes only from those estimates and reads no future completion event.
+
+- `dispatch-tape.txt` holds four fixed workloads, each 100 batches:
+  `imbalanced` has costs `[1,1,1,1,1,10]` on three lanes, `serial` has the same costs on one lane,
+  `balanced` has six two-tick jobs on three lanes, and `single` has one seven-tick job on three lanes.
+- The reference list schedule keeps submission order and claims one task at a time.
+  It costs 1,100 ticks per imbalanced batch, 1,500 per serial batch, 4 per balanced batch and 7 per single batch.
+- The candidate uses stable cost-aware descending order, adaptive claims and a serial path for at most one task,
+  one lane or eight work ticks. Imbalanced batches finish in exactly 10 ticks, 1,000 ticks over 100 batches,
+  with 600 completions and 600 distinct `(batch, job)` pairs. Balanced batches finish in 4 ticks,
+  serial batches in 1,500 ticks and single jobs in 7 ticks.
+- `demo-costs.txt` is the frozen cost tape for Demo bars 5–8: 460,800 stereo frames rendered in 1,024-frame
+  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 19,164 jobs.
+  Reference cost is 1,539,979 ticks with maximum batch 4,250; candidate cost is 1,412,210 ticks with maximum
+  batch 3,910. The tape must be at most the reference total.
+- The cost estimate gives a sampler weight 1 and a macro voice weight 9, 7, 6, 3, 2 or 2 for engines
+  19, 6, 13, 8, 11 or any other engine, multiplied by the grid batch size and floored at 1.
+- The Demo render also runs without helpers and must produce the same sample buffer.
+  The output records the FNV-1a audio digest, serial audio digest, fixed mix-order digest and the complete
+  job ledger for every candidate batch. The production capture must reproduce the frozen demo costs and
+  cost-aware order in every batch.
+- `dispatch-expected.txt` is the independent expected output; the output digest and all integer counters
+  gate the case. Elapsed time, host cycles and thread scheduling are not recorded.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -158,6 +189,21 @@ Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `sta
 | `audio_identical` | boolean | instrumented and uninstrumented audio samples match |
 | `audio_trace_events` | event | block events recorded on the instrumented audio render |
 | `audio_trace_lost` | event | instrumented block events not recorded |
+| `reference_<scenario>_ticks` | tick | reference submission-order schedule ticks for `imbalanced`, `serial`, `balanced`, `single` or `demo` |
+| `reference_<scenario>_batch_max_ticks` | tick | longest reference batch in that scenario |
+| `<scenario>_ticks` | tick | candidate ticks summed over all batches in that scenario |
+| `<scenario>_batch_max_ticks` | tick | longest candidate batch in that scenario |
+| `<scenario>_completions` | job | candidate job completions in that scenario |
+| `<scenario>_distinct` | job | distinct `(batch, job)` completions in that scenario |
+| `<scenario>_claims` | dispatch_claim | candidate lane claims in that scenario |
+| `audio_frames` | frame | Demo stereo frames rendered with two helpers |
+| `audio_identical` | boolean | two-helper and serial Demo sample buffers match |
+| `mix_events` | voice | voices hashed in fixed mix order |
+| `demo_batches` | batch | batches in the frozen Demo cost tape |
+| `engine_dispatch_batches` | batch | nonempty batches captured from the production Engine |
+| `engine_demo_costs_match` | boolean | captured production costs equal the frozen Demo tape |
+| `engine_order_match` | boolean | captured production order equals the cost-aware policy |
+| `ledger_entries` | job | candidate ledger rows written across every scenario |
 
 ## Result files
 
@@ -207,7 +253,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs seven mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
+`./tools/perf selfcheck` runs nine mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
@@ -218,8 +264,10 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 | One lost formatted event | The first formatted stage line is removed after formatting | `counters.trace_events_lost` 0 → 1 and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
+| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,412,210 → 1,527,514, `counters.demo_batch_max_ticks` 3,910 → 4,335, `counters.demo_claims` 12,529 → 9,034, and the output digest |
+| Missing demo cost tape | Rank 01 demo cost path absent | `inputs.demo_costs` expected hash, actual `missing` |
 
-The command then reruns ranks 00 and 16 without mutations and requires them to pass.
+The command then reruns ranks 00, 01 and 16 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -230,6 +278,7 @@ The reference file of each case also pins its input hashes:
 | `references/00/audio-kernel.json` | `cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
+| `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
 
 ## Runner profiles
 
