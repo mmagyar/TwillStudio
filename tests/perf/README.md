@@ -34,8 +34,8 @@ The last three runs start one busy Node process per host CPU, so the host is con
 Exit codes:
 
 - 0: every requested case passed.
-- 1: a check failed; `FAIL` and `DIFF` lines name the case, expected value and actual value.
-- 2: an infrastructure error: missing Docker or Node, a failed build, a QEMU failure or a timeout.
+- 1: a check failed, or a registered rank is still pending; `FAIL` and `DIFF` lines name the case, expected value and actual value.
+- 2: an infrastructure error: an unregistered rank, missing Docker or Node, a failed build, a QEMU failure or a timeout.
   A tool failure never yields a performance verdict.
 
 ## Pinned environment
@@ -69,7 +69,7 @@ The image is built locally from the digest-pinned base image; the repository doe
 - Switch to the piano roll, then six cursor moves.
 - Add a note, lengthen it with a held A and Right, move it two steps with B and Right, delete it with B, then undo four times.
 - Counters cover frames, row rebuilds, row comparisons, notes scanned, notes drawn, canvas fills and canvas pixels.
-- The output digest covers all 3,145,728 canvas pixels and the final project file.
+- The output digest covers all 3,145,728 canvas bytes (786,432 pixels) and the final project file.
 
 `audio-kernel` runs the production sampler interpolation kernel, `twill::render_sample_run` in `src/engine/SamplerRun.h`:
 

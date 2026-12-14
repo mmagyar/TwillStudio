@@ -308,6 +308,7 @@ twill::Project read_project(const std::string& path) {
   for (const std::string& line : split_lines(std::string(bytes.begin(), bytes.end()))) {
     if (line[0] == '#') continue;
     const std::vector<std::string> parts = words(line);
+    if (parts.empty()) continue;
     if (parts[0] == "tempo" && parts.size() == 2) {
       project.tempo = float(std::atof(parts[1].c_str()));
       tempo_set = true;
@@ -519,13 +520,16 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out) {
   if (waitpid(pid, &status, 0) < 0) infra("audio-kernel: waitpid failed: %s", std::strerror(errno));
 
   bool ok = false;
-  const std::string guest_out = read_text(stdout_path, ok);
-  const std::string guest_err = read_text(stderr_path, ok);
+  bool out_ok = false, err_ok = false;
+  const std::string guest_out = read_text(stdout_path, out_ok);
+  const std::string guest_err = read_text(stderr_path, err_ok);
   std::remove(stdout_path.c_str());
   std::remove(stderr_path.c_str());
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-    infra("audio-kernel: the guest failed: %s", guest_err.c_str());
-  if (!ok) infra("audio-kernel: cannot read the guest output");
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    const std::string detail = guest_err + guest_out;
+    infra("audio-kernel: the guest failed: %s", detail.c_str());
+  }
+  if (!out_ok && !err_ok) infra("audio-kernel: cannot read the guest output");
 
   size_t at = guest_err.find("guest_digest=");
   const std::string* source = &guest_err;
