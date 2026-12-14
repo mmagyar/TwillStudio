@@ -1,0 +1,773 @@
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const perfDir = join(root, "tests/perf");
+const buildDir = "build/perf";
+const guestDir = "build/perf/guest";
+const adapter = "twill_perf/1";
+
+type FixtureMap = Record<string, string>;
+type CaseDef = { id: string; description: string; fixtures: string[] };
+type RankDef = { rank: string; issue: number | null; cases: CaseDef[] };
+type Registry = { schema: number; fixtures: FixtureMap; ranks: RankDef[]; pending: RankDef[] };
+
+type Measurement = {
+  case: string;
+  seed: number;
+  units: Record<string, string>;
+  counters: Record<string, number>;
+  inputs: Record<string, string>;
+  output_bytes: number;
+};
+
+type Reference = {
+  schema: number;
+  rank: string;
+  case: string;
+  seed: number;
+  units: Record<string, string>;
+  inputs: Record<string, string>;
+  limits: Record<string, number>;
+  output_digest: string;
+  provenance: { revision: string; adapter: string; environment: string };
+};
+
+type Failure = { case: string; field: string; expected: unknown; actual: unknown };
+type CaseResult = { failures: Failure[]; text: string | null; result: Record<string, unknown> | null };
+type DockerResult = { status: number; stdout: string; stderr: string };
+type DockerOptions = { cpus?: string | null; workdir?: string; timeoutMs?: number };
+
+class Infra extends Error {}
+
+let image = "";
+let registry: Registry;
+
+function log(line: string) {
+  process.stdout.write(line + "\n");
+}
+
+function sha256(data: string | Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function readJson<T>(path: string): T {
+  return JSON.parse(readFileSync(path, "utf8")) as T;
+}
+
+function sortedStrings(value: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+function sortedNumbers(value: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+function sameKeys(expected: Record<string, unknown>, actual: Record<string, unknown>): boolean {
+  const a = Object.keys(expected).sort();
+  const b = Object.keys(actual).sort();
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
+function runDocker(command: string[], options: DockerOptions = {}): DockerResult {
+  const args = [
+    "run",
+    "--rm",
+    "--platform",
+    "linux/amd64",
+    "--mount",
+    `type=bind,src=${root},dst=/work`,
+    "-w",
+    options.workdir ?? "/work",
+    "-e",
+    "LC_ALL=C.UTF-8",
+    "-e",
+    "TZ=UTC",
+    "--network",
+    "none",
+  ];
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  if (uid !== undefined && gid !== undefined) args.push("--user", `${uid}:${gid}`);
+  if (options.cpus) args.push(`--cpus=${options.cpus}`);
+  args.push(image, ...command);
+  const result = spawnSync("docker", args, {
+    encoding: "utf8",
+    timeout: options.timeoutMs ?? 600_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error) throw new Infra(`cannot run docker: ${result.error.message}`);
+  if (result.signal) throw new Infra(`docker did not finish within its bound: ${command.join(" ")}`);
+  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+function mustDocker(command: string[], what: string, options: DockerOptions = {}): string {
+  const result = runDocker(command, options);
+  if (result.status === 0) return result.stdout;
+  const detail = (result.stderr || result.stdout).trim().split("\n").slice(-8).join("\n");
+  throw new Infra(`${what} failed (exit ${result.status}): ${detail}`);
+}
+
+function checkDocker() {
+  const result = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8" });
+  if (result.error) throw new Infra("Docker is required: install Docker, then rerun ./tools/perf");
+  if (result.status !== 0) throw new Infra("Docker is not reachable: " + (result.stderr ?? "").trim());
+}
+
+function lockPath(): string {
+  return join(perfDir, "environment.lock.json");
+}
+
+function environmentDigest(): string {
+  return "sha256:" + sha256(readFileSync(lockPath()));
+}
+
+function ensureImage() {
+  checkDocker();
+  const seed = readFileSync(join(perfDir, "Dockerfile")).toString() + readFileSync(lockPath()).toString();
+  image = `twill-perf:lock-${sha256(seed).slice(0, 12)}`;
+  if (spawnSync("docker", ["image", "inspect", image], { encoding: "utf8" }).status === 0) return;
+  log(`bootstrap: building ${image} from tests/perf/Dockerfile`);
+  const result = spawnSync(
+    "docker",
+    ["build", "--platform", "linux/amd64", "-t", image, "-f", join(perfDir, "Dockerfile"), perfDir],
+    { encoding: "utf8", timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (result.error) throw new Infra(`docker build failed: ${result.error.message}`);
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout).trim().split("\n").slice(-12).join("\n");
+    throw new Infra(`docker build failed (exit ${result.status}): ${detail}`);
+  }
+}
+
+function verifyEnvironment() {
+  const lock = readJson<{ packages: Record<string, string>; probes: Record<string, string> }>(lockPath());
+  const packages = mustDocker(
+    ["dpkg-query", "-W", "-f=${Package}=${Version}\n", ...Object.keys(lock.packages)],
+    "environment package probe",
+  );
+  const actualPackages: Record<string, string> = {};
+  for (const line of packages.split("\n")) {
+    const at = line.indexOf("=");
+    if (at > 0) actualPackages[line.slice(0, at)] = line.slice(at + 1);
+  }
+  for (const [name, version] of Object.entries(lock.packages)) {
+    if (actualPackages[name] !== version) {
+      throw new Infra(
+        `environment lock mismatch: package ${name} expected ${version}, got ${actualPackages[name] ?? "missing"}`,
+      );
+    }
+  }
+  const probes: [string, string[]][] = [
+    ["cxx", ["g++", "--version"]],
+    ["arm_cxx", ["arm-linux-gnueabihf-g++", "--version"]],
+    ["qemu", ["qemu-system-arm", "--version"]],
+    ["cmake", ["cmake", "--version"]],
+    ["ninja", ["ninja", "--version"]],
+    ["glib", ["pkg-config", "--modversion", "glib-2.0"]],
+  ];
+  for (const [key, command] of probes) {
+    const output = mustDocker(command, `environment probe ${command[0]}`).trim().split("\n")[0];
+    if (output !== lock.probes[key]) {
+      throw new Infra(`environment lock mismatch: ${command[0]} expected "${lock.probes[key]}", got "${output}"`);
+    }
+  }
+}
+
+function hostPath(relative: string): string {
+  return join(root, relative);
+}
+
+function containerPath(relative: string): string {
+  return "/work/" + relative;
+}
+
+function readRegistry(): Registry {
+  registry = readJson<Registry>(join(perfDir, "registry.json"));
+  if (registry.schema !== 1) throw new Infra("unsupported tests/perf/registry.json schema");
+  for (const [name, path] of Object.entries(registry.fixtures)) {
+    if (!path.startsWith("tests/perf/")) throw new Infra(`registry fixture ${name} is outside tests/perf`);
+  }
+  const seenRanks = new Set<string>();
+  for (const entry of [...registry.ranks, ...registry.pending]) {
+    if (!/^\d{2}$/.test(entry.rank)) throw new Infra(`registry rank ${entry.rank} is not two digits`);
+    if (seenRanks.has(entry.rank)) throw new Infra(`registry rank ${entry.rank} is listed twice`);
+    seenRanks.add(entry.rank);
+  }
+  for (const rankDef of registry.ranks) {
+    if (!rankDef.cases.length) throw new Infra(`registered rank ${rankDef.rank} has no cases`);
+    const cases = new Set<string>();
+    for (const caseDef of rankDef.cases) {
+      if (!caseDef.id || cases.has(caseDef.id)) throw new Infra(`rank ${rankDef.rank} has an empty or duplicate case`);
+      cases.add(caseDef.id);
+      for (const fixture of caseDef.fixtures) {
+        if (!registry.fixtures[fixture]) throw new Infra(`case ${rankDef.rank}/${caseDef.id} names an unknown fixture ${fixture}`);
+      }
+    }
+  }
+  return registry;
+}
+
+function findRank(rank: string): RankDef {
+  const found = registry.ranks.find((entry) => entry.rank === rank);
+  if (found) return found;
+  const pending = registry.pending.find((entry) => entry.rank === rank);
+  if (pending) {
+    process.stderr.write(`rank ${rank} is pending${pending.issue ? ` (owned by #${pending.issue})` : ""}; it is listed separately until its issue lands\n`);
+    throw new CheckFailed();
+  }
+  throw new Infra(`rank ${rank} is not registered (see tests/perf/registry.json)`);
+}
+
+function selectedRanks(selector: string): RankDef[] {
+  if (selector === "all") return [...registry.ranks].sort((a, b) => a.rank.localeCompare(b.rank));
+  return [findRank(selector)];
+}
+
+class CheckFailed extends Error {}
+
+function printFailures(failures: Failure[]) {
+  for (const failure of failures) {
+    log(
+      `FAIL ${failure.case}: ${failure.field} expected ${JSON.stringify(failure.expected)} actual ${JSON.stringify(failure.actual)}`,
+    );
+  }
+  for (const failure of failures) log("DIFF " + JSON.stringify(failure));
+}
+
+function referencePath(rank: string, caseId: string): string {
+  return join(perfDir, "references", rank, `${caseId}.json`);
+}
+
+function loadReference(rank: string, caseId: string): { reference: Reference | null; hash: string; failures: Failure[] } {
+  const path = referencePath(rank, caseId);
+  if (!existsSync(path)) {
+    return {
+      reference: null,
+      hash: "",
+      failures: [{ case: `${rank}/${caseId}`, field: "reference", expected: "present", actual: "missing" }],
+    };
+  }
+  const reference = readJson<Reference>(path);
+  if (reference.schema !== 1) throw new Infra(`reference ${path} has an unsupported schema`);
+  if (reference.provenance.adapter !== adapter)
+    throw new Infra(`reference ${path} uses adapter ${reference.provenance.adapter}`);
+  if (reference.provenance.environment !== environmentDigest())
+    throw new Infra(`reference ${path} was frozen under another environment; regenerate it with ./tools/perf freeze`);
+  return { reference, hash: "sha256:" + sha256(readFileSync(path)), failures: [] };
+}
+
+function prepare(cpus: string | null) {
+  ensureImage();
+  verifyEnvironment();
+  build(cpus);
+}
+
+function build(cpus: string | null) {
+  mustDocker(
+    ["cmake", "-S", ".", "-B", buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DTWILL_PERF=ON"],
+    "cmake configure",
+    { cpus },
+  );
+  mustDocker(["cmake", "--build", buildDir, "--target", "twill_perf", "-j", String(availableParallelism())], "build twill_perf", {
+    cpus,
+  });
+
+  rmSync(hostPath(guestDir), { recursive: true, force: true });
+  mkdirSync(hostPath(guestDir), { recursive: true });
+  const cxx = [
+    "arm-linux-gnueabihf-g++",
+    "-O2",
+    "-marm",
+    "-mcpu=cortex-a15",
+    "-mfpu=neon",
+    "-mfloat-abi=hard",
+    "-ffp-contract=off",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-stack-protector",
+    "-DTWILL_VITA_NEON=1",
+    "-Isrc",
+    "-Ithird_party/eurorack",
+    "-c",
+    "tests/perf/guest/main.cpp",
+    "-o",
+    `${guestDir}/main.o`,
+  ];
+  const cc = [
+    "arm-linux-gnueabihf-gcc",
+    "-O2",
+    "-marm",
+    "-mcpu=cortex-a15",
+    "-mfpu=neon",
+    "-mfloat-abi=hard",
+    "-fno-stack-protector",
+  ];
+  mustDocker(cxx, "compile the guest kernel", { cpus });
+  mustDocker([...cc, "-c", "tests/perf/guest/start.s", "-o", `${guestDir}/start.o`], "compile the guest startup", { cpus });
+  mustDocker([...cc, "-c", "tests/perf/guest/semihost.c", "-o", `${guestDir}/semihost.o`], "compile the guest semihosting", {
+    cpus,
+  });
+  mustDocker([...cc, "-c", "tests/perf/guest/runtime.c", "-o", `${guestDir}/runtime.o`], "compile the guest runtime", { cpus });
+  mustDocker(
+    [
+      "arm-linux-gnueabihf-objcopy",
+      "-I",
+      "binary",
+      "-O",
+      "elf32-littlearm",
+      "-B",
+      "arm",
+      "--rename-section",
+      ".data=.rodata,alloc,load,readonly,data,contents",
+      "--redefine-sym",
+      "_binary_sampler_pcm_bin_start=perf_pcm_start",
+      "--redefine-sym",
+      "_binary_sampler_pcm_bin_end=perf_pcm_end",
+      "sampler-pcm.bin",
+      containerPath(`${guestDir}/pcm.o`),
+    ],
+    "embed the PCM fixture",
+    { cpus, workdir: "/work/tests/perf/fixtures/00" },
+  );
+  mustDocker(
+    ["arm-linux-gnueabihf-g++", "-nostdlib", "-T", "tests/perf/guest/guest.ld", "-o", `${guestDir}/guest.elf`, `${guestDir}/start.o`, `${guestDir}/semihost.o`, `${guestDir}/runtime.o`, `${guestDir}/main.o`, `${guestDir}/pcm.o`],
+    "link the guest",
+    { cpus },
+  );
+
+  const cflags = mustDocker(["pkg-config", "--cflags", "glib-2.0"], "read the glib compile flags", { cpus }).trim();
+  mustDocker(
+    ["gcc", "-O2", "-shared", "-fPIC", "-o", `${guestDir}/insn_plugin.so`, "tests/perf/plugin/insn_plugin.c", ...cflags.split(/\s+/).filter(Boolean)],
+    "build the instruction counter plugin",
+    { cpus },
+  );
+
+  const symbols = mustDocker(["arm-linux-gnueabihf-nm", `${guestDir}/guest.elf`], "read the guest symbols", { cpus });
+  let start = "";
+  let end = "";
+  for (const line of symbols.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length === 3 && parts[2] === "__perf_kernel_start") start = parts[0];
+    if (parts.length === 3 && parts[2] === "__perf_kernel_end") end = parts[0];
+  }
+  if (!start || !end || BigInt("0x" + end) <= BigInt("0x" + start))
+    throw new Infra("the guest kernel region symbols are missing; the measurement region is invalid");
+
+  const disassembly = mustDocker(
+    ["arm-linux-gnueabihf-objdump", "-d", "--section=.perf_kernel", `${guestDir}/guest.elf`],
+    "inspect the guest kernel region",
+    { cpus },
+  );
+  for (const line of disassembly.split("\n")) {
+    if (/\sblx?\s/.test(line)) throw new Infra(`the guest kernel region calls out of its marked range: ${line.trim()}`);
+  }
+
+  writeFileSync(
+    hostPath(`${guestDir}/manifest.txt`),
+    [
+      `elf=${containerPath(`${guestDir}/guest.elf`)}`,
+      `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
+      `start=0x${start}`,
+      `end=0x${end}`,
+      "",
+    ].join("\n"),
+  );
+}
+
+function fixtureHashes(caseDef: CaseDef, overrides: Record<string, string>): { inputs: Record<string, string>; missing: string[] } {
+  const inputs: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const name of caseDef.fixtures) {
+    const relative = overrides[name] ?? registry.fixtures[name];
+    if (!relative) throw new Infra(`registry has no fixture named ${name}`);
+    const path = hostPath(relative);
+    if (!existsSync(path)) {
+      missing.push(name);
+      continue;
+    }
+    inputs[name] = "sha256:" + sha256(readFileSync(path));
+  }
+  return { inputs, missing };
+}
+
+function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): string[] {
+  const args: string[] = [];
+  if (caseDef.id === "queue") {
+    args.push("--tape", containerPath(overrides.queue_tape ?? registry.fixtures.queue_tape));
+    args.push("--project", containerPath(overrides.queue_project ?? registry.fixtures.queue_project));
+  }
+  if (caseDef.id === "audio-kernel") {
+    args.push("--pcm", containerPath(overrides.sampler_pcm ?? registry.fixtures.sampler_pcm));
+    args.push("--guest", containerPath(`${guestDir}/manifest.txt`));
+  }
+  return args;
+}
+
+function compare(reference: Reference, measurement: Measurement, inputs: Record<string, string>, digest: string, outputBytes: number): Failure[] {
+  const failures: Failure[] = [];
+  const id = `${reference.rank}/${reference.case}`;
+  const fail = (field: string, expected: unknown, actual: unknown) => failures.push({ case: id, field, expected, actual });
+
+  if (measurement.case !== reference.case) fail("case", reference.case, measurement.case);
+  if (measurement.seed !== reference.seed) fail("seed", reference.seed, measurement.seed);
+  if (!sameKeys(reference.units, measurement.units)) fail("units", Object.keys(reference.units).sort(), Object.keys(measurement.units).sort());
+  else {
+    for (const [name, unit] of Object.entries(reference.units)) {
+      if (measurement.units[name] !== unit) fail(`units.${name}`, unit, measurement.units[name]);
+    }
+  }
+  if (!sameKeys(reference.inputs, inputs)) fail("inputs", Object.keys(reference.inputs).sort(), Object.keys(inputs).sort());
+  else {
+    for (const [name, hash] of Object.entries(reference.inputs)) {
+      if (inputs[name] !== hash) fail(`inputs.${name}`, hash, inputs[name]);
+    }
+  }
+  if (!sameKeys(reference.limits, measurement.counters))
+    fail("counters", Object.keys(reference.limits).sort(), Object.keys(measurement.counters).sort());
+  else {
+    for (const [name, limit] of Object.entries(reference.limits)) {
+      if (measurement.counters[name] !== limit) fail(`counters.${name}`, limit, measurement.counters[name]);
+    }
+  }
+  if (digest !== reference.output_digest) fail("output_digest", reference.output_digest, digest);
+  if (outputBytes !== measurement.output_bytes) fail("output_bytes", measurement.output_bytes, outputBytes);
+  return failures;
+}
+
+function canonicalResult(
+  reference: Reference,
+  referenceHash: string,
+  measurement: Measurement,
+  inputs: Record<string, string>,
+  digest: string,
+  failures: Failure[],
+): Record<string, unknown> {
+  return {
+    schema: 1,
+    rank: reference.rank,
+    case: reference.case,
+    seed: measurement.seed,
+    units: sortedStrings(measurement.units),
+    inputs: sortedStrings(inputs),
+    counters: sortedNumbers(measurement.counters),
+    limits: sortedNumbers(reference.limits),
+    output_digest: digest,
+    reference: { revision: reference.provenance.revision, sha256: referenceHash },
+    verdict: failures.length ? "fail" : "pass",
+  };
+}
+
+function runCase(
+  rankDef: RankDef,
+  caseDef: CaseDef,
+  options: { resultsDir: string; cpus: string | null; inject?: string; overrides?: Record<string, string> },
+): CaseResult {
+  const reference = loadReference(rankDef.rank, caseDef.id);
+  if (!reference.reference) return { failures: reference.failures, text: null, result: null };
+  const overrides = options.overrides ?? {};
+  const fixtures = fixtureHashes(caseDef, overrides);
+  const missingFailures: Failure[] = fixtures.missing.map((name) => ({
+    case: `${rankDef.rank}/${caseDef.id}`,
+    field: `inputs.${name}`,
+    expected: reference.reference!.inputs[name] ?? "present",
+    actual: "missing",
+  }));
+  if (missingFailures.length) return { failures: missingFailures, text: null, result: null };
+
+  const outputRelative = `${options.resultsDir}/${rankDef.rank}/${caseDef.id}.bin`;
+  const resultRelative = `${options.resultsDir}/${rankDef.rank}/${caseDef.id}.json`;
+  mkdirSync(dirname(hostPath(outputRelative)), { recursive: true });
+  rmSync(hostPath(outputRelative), { force: true });
+  const args = [
+    containerPath(`${buildDir}/twill_perf`),
+    caseDef.id,
+    "--output",
+    containerPath(outputRelative),
+    ...caseArguments(caseDef, overrides),
+  ];
+  if (options.inject) args.push("--inject", options.inject);
+  const result = runDocker(args, { cpus: options.cpus, timeoutMs: 180_000 });
+  if (result.status === 2) throw new Infra(`${rankDef.rank}/${caseDef.id}: ${result.stderr.trim()}`);
+  if (result.status !== 0) {
+    return {
+      failures: [
+        {
+          case: `${rankDef.rank}/${caseDef.id}`,
+          field: "case",
+          expected: "a completed measurement",
+          actual: result.stderr.trim() || `exit ${result.status}`,
+        },
+      ],
+      text: null,
+      result: null,
+    };
+  }
+
+  let measurement: Measurement;
+  try {
+    measurement = JSON.parse(result.stdout.trim()) as Measurement;
+  } catch {
+    throw new Infra(`${rankDef.rank}/${caseDef.id}: the case did not print a measurement: ${result.stdout.trim()}`);
+  }
+  const outputHostPath = hostPath(outputRelative);
+  if (!existsSync(outputHostPath)) throw new Infra(`${rankDef.rank}/${caseDef.id}: the case wrote no output file`);
+  const output = readFileSync(outputHostPath);
+  const digest = "sha256:" + sha256(output);
+  const inputs = sortedStrings({ ...fixtures.inputs, ...measurement.inputs });
+  const failures = compare(reference.reference, measurement, inputs, digest, output.length);
+  const resultObject = canonicalResult(reference.reference, reference.hash, measurement, inputs, digest, failures);
+  const text = JSON.stringify(resultObject, null, 2) + "\n";
+  mkdirSync(dirname(hostPath(resultRelative)), { recursive: true });
+  writeFileSync(hostPath(resultRelative), text);
+  return { failures, text, result: resultObject };
+}
+
+function runRanks(selector: string, resultsDir: string, cpus: string | null): { failures: Failure[]; texts: Map<string, string> } {
+  const failures: Failure[] = [];
+  const texts = new Map<string, string>();
+  for (const rankDef of selectedRanks(selector)) {
+    for (const caseDef of rankDef.cases) {
+      const run = runCase(rankDef, caseDef, { resultsDir, cpus });
+      if (run.failures.length) failures.push(...run.failures);
+      if (run.text) texts.set(`${rankDef.rank}/${caseDef.id}`, run.text);
+      const id = `${rankDef.rank}/${caseDef.id}`;
+      log(`${run.failures.length ? "FAIL" : "PASS"} ${id}${run.result ? ` ${String(run.result.output_digest)}` : ""}`);
+    }
+  }
+  return { failures, texts };
+}
+
+function printPending() {
+  log(`PENDING ranks: ${registry.pending.map((entry) => entry.rank).join(" ")}`);
+}
+
+function commandCheck(selector: string, cpus: string | null) {
+  prepare(cpus);
+  printPending();
+  const { failures } = runRanks(selector, "build/perf/results", cpus);
+  if (failures.length) {
+    printFailures(failures);
+    throw new CheckFailed();
+  }
+  log(`check ${selector}: passed`);
+}
+
+type Load = { children: ReturnType<typeof spawn>[]; ready: Promise<void> };
+
+function startLoad(): Load {
+  const count = Math.max(1, availableParallelism());
+  const children: ReturnType<typeof spawn>[] = [];
+  let started = 0;
+  let resolveReady: () => void = () => {};
+  const ready = new Promise<void>((resolvePromise) => {
+    resolveReady = resolvePromise;
+  });
+  for (let i = 0; i < count; ++i) {
+    const child = spawn(process.execPath, ["-e", "process.stdout.write('ready\\n'); for (;;) {}"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    child.stdout?.on("data", () => {
+      started++;
+      if (started === count) resolveReady();
+    });
+    children.push(child);
+  }
+  return { children, ready };
+}
+
+function stopLoad(load: Load) {
+  for (const child of load.children) {
+    child.kill("SIGKILL");
+    child.stdout?.destroy();
+  }
+}
+
+async function commandVerify(selector: string, cpus: string | null) {
+  prepare(cpus);
+  printPending();
+  const runs: Map<string, string>[] = [];
+  for (let index = 0; index < 6; ++index) {
+    const resultsDir = `build/perf/verify/run-${index}`;
+    rmSync(hostPath(resultsDir), { recursive: true, force: true });
+    let load: Load | null = null;
+    if (index >= 3) {
+      load = startLoad();
+      await load.ready;
+    }
+    try {
+      const { failures, texts } = runRanks(selector, resultsDir, cpus);
+      if (failures.length) {
+        printFailures(failures);
+        throw new CheckFailed();
+      }
+      runs.push(texts);
+    } finally {
+      if (load) stopLoad(load);
+    }
+  }
+  let failures: Failure[] = [];
+  for (const key of runs[0].keys()) {
+    const first = runs[0].get(key)!;
+    for (let index = 1; index < runs.length; ++index) {
+      const other = runs[index].get(key)!;
+      if (other !== first) {
+        failures.push({
+          case: key,
+          field: `run_${index + 1}`,
+          expected: "sha256:" + sha256(first),
+          actual: "sha256:" + sha256(other),
+        });
+      }
+    }
+  }
+  if (failures.length) {
+    printFailures(failures);
+    throw new CheckFailed();
+  }
+  for (const [key, text] of runs[0]) log(`RESULT ${key} sha256:${sha256(text)} pass`);
+  log(`verify ${selector}: six runs matched byte for byte`);
+}
+
+async function commandSelfcheck(cpus: string | null) {
+  prepare(cpus);
+  const controls: { name: string; rank: string; caseId: string; inject?: string; overrides?: Record<string, string>; fields: string[] }[] = [
+    { name: "excess-operation", rank: "00", caseId: "editor", inject: "excess-op", fields: ["counters.roll_notes_drawn"] },
+    { name: "altered-sample", rank: "00", caseId: "audio-kernel", inject: "altered-sample", fields: ["output_digest"] },
+    {
+      name: "lost-queue-event",
+      rank: "00",
+      caseId: "queue",
+      inject: "lost-queue-event",
+      fields: ["counters.queue_events_applied", "counters.note_events", "output_digest"],
+    },
+    {
+      name: "missing-fixture",
+      rank: "00",
+      caseId: "queue",
+      overrides: { queue_tape: "tests/perf/fixtures/00/missing-queue-tape.txt" },
+      fields: ["inputs.queue_tape"],
+    },
+  ];
+  let rejected = 0;
+  for (const control of controls) {
+    const rankDef = findRank(control.rank);
+    const caseDef = rankDef.cases.find((entry) => entry.id === control.caseId);
+    if (!caseDef) throw new Infra(`selfcheck control ${control.name}: no case ${control.caseId}`);
+    const run = runCase(rankDef, caseDef, {
+      resultsDir: `build/perf/selfcheck/${control.name}`,
+      cpus,
+      inject: control.inject,
+      overrides: control.overrides,
+    });
+    const matched = run.failures.some((failure) => control.fields.some((field) => failure.field === field));
+    const complete = run.failures.every((failure) => failure.expected !== undefined && failure.actual !== undefined);
+    if (!run.failures.length || !matched || !complete) {
+      printFailures(run.failures);
+      throw new Infra(`selfcheck ${control.name}: the checker accepted the control or reported an incomplete diff`);
+    }
+    log(`SELFCHECK ${control.name}: rejected (${run.failures.length} differences)`);
+    for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
+    rejected++;
+  }
+  const clean = runRanks("00", "build/perf/selfcheck/clean", cpus);
+  if (clean.failures.length) {
+    printFailures(clean.failures);
+    throw new CheckFailed();
+  }
+  log(`selfcheck: ${rejected} controls rejected, clean rerun passed`);
+}
+
+function commandFreeze(rank: string, revision: string | null, cpus: string | null) {
+  if (!revision) throw new Infra("freeze requires --revision <sha> so every reference records its provenance");
+  prepare(cpus);
+  const rankDef = findRank(rank);
+  for (const caseDef of rankDef.cases) {
+    const fixtures = fixtureHashes(caseDef, {});
+    if (fixtures.missing.length) throw new Infra(`freeze ${rank}/${caseDef.id}: missing fixture ${fixtures.missing.join(", ")}`);
+    const outputRelative = `build/perf/freeze/${rank}/${caseDef.id}.bin`;
+    mkdirSync(dirname(hostPath(outputRelative)), { recursive: true });
+    rmSync(hostPath(outputRelative), { force: true });
+    const args = [
+      containerPath(`${buildDir}/twill_perf`),
+      caseDef.id,
+      "--output",
+      containerPath(outputRelative),
+      ...caseArguments(caseDef, {}),
+    ];
+    const result = runDocker(args, { cpus, timeoutMs: 180_000 });
+    if (result.status !== 0) throw new Infra(`freeze ${rank}/${caseDef.id}: ${result.stderr.trim() || `exit ${result.status}`}`);
+    const measurement = JSON.parse(result.stdout.trim()) as Measurement;
+    const output = readFileSync(hostPath(outputRelative));
+    const reference: Reference = {
+      schema: 1,
+      rank,
+      case: caseDef.id,
+      seed: measurement.seed,
+      units: sortedStrings(measurement.units),
+      inputs: sortedStrings({ ...fixtures.inputs, ...measurement.inputs }),
+      limits: sortedNumbers(measurement.counters),
+      output_digest: "sha256:" + sha256(output),
+      provenance: { revision, adapter, environment: environmentDigest() },
+    };
+    mkdirSync(dirname(referencePath(rank, caseDef.id)), { recursive: true });
+    writeFileSync(referencePath(rank, caseDef.id), JSON.stringify(reference, null, 2) + "\n");
+    log(`FREEZE ${rank}/${caseDef.id} ${reference.output_digest}`);
+  }
+}
+
+function commandList() {
+  readRegistry();
+  for (const rankDef of registry.ranks) {
+    for (const caseDef of rankDef.cases) log(`REGISTERED ${rankDef.rank} ${caseDef.id}: ${caseDef.description}`);
+  }
+  for (const entry of registry.pending) log(`PENDING ${entry.rank}${entry.issue ? ` (#${entry.issue})` : ""}`);
+}
+
+function usage(): never {
+  log("usage: ./tools/perf <check|verify> <rank|all> [--cpus N]");
+  log("       ./tools/perf selfcheck [--cpus N]");
+  log("       ./tools/perf freeze <rank> --revision SHA [--cpus N]");
+  log("       ./tools/perf list");
+  process.exit(2);
+}
+
+async function main(args: string[]) {
+  const positional: string[] = [];
+  let cpus: string | null = null;
+  let revision: string | null = null;
+  for (let i = 0; i < args.length; ++i) {
+    if (args[i] === "--cpus") {
+      cpus = args[++i] ?? usage();
+    } else if (args[i] === "--revision") {
+      revision = args[++i] ?? usage();
+    } else if (args[i].startsWith("-")) {
+      usage();
+    } else {
+      positional.push(args[i]);
+    }
+  }
+  const command = positional[0];
+  if (!command) usage();
+  readRegistry();
+  if (command === "list") return commandList();
+  if (command === "check") return commandCheck(positional[1] ?? usage(), cpus);
+  if (command === "verify") return commandVerify(positional[1] ?? usage(), cpus);
+  if (command === "selfcheck") return commandSelfcheck(cpus);
+  if (command === "freeze") return commandFreeze(positional[1] ?? usage(), revision, cpus);
+  usage();
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  if (error instanceof CheckFailed) process.exit(1);
+  if (error instanceof Infra) {
+    process.stderr.write(`INFRA: ${error.message}\n`);
+    process.exit(2);
+  }
+  process.stderr.write(`INFRA: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  process.exit(2);
+});

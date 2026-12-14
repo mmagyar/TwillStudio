@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "rank": "00",
+  "case": "editor",
+  "seed": 20260100,
+  "units": {
+    "canvas_fills": "fill_call",
+    "canvas_pixels": "pixel",
+    "editor_frames": "frame",
+    "roll_notes_drawn": "note_fill",
+    "roll_notes_scanned": "note",
+    "roll_row_builds": "row_rebuild",
+    "roll_row_comparisons": "row_comparison"
+  },
+  "inputs": {
+    "project": "fnv1a64:52a983959b762a3b"
+  },
+  "limits": {
+    "canvas_fills": 67230,
+    "canvas_pixels": 34531459,
+    "editor_frames": 52,
+    "roll_notes_drawn": 37237,
+    "roll_notes_scanned": 55177,
+    "roll_row_builds": 963,
+    "roll_row_comparisons": 631319
+  },
+  "output_digest": "sha256:1e6297b56e4a1aaf6a6f0f95a1ad5da173f9cd12dc46a35bb30eb9dfb3d00109",
+  "provenance": {
+    "revision": "eecaf6c0b9bbf03ad6941b24cb9f66b9de9430b1",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:2cad5337555f3ca36e23163d5b6d46b480f5a62d9af866ac465364c3bb081b1e"
+  }
+}

@@ -181,8 +181,17 @@ Remove the local `update.pub` and reconfigure with generation zero when returnin
 On a device: copy `build/knulli/twill_tests` and `tests/golden/` over and run it with
 `--golden-dir <dir>`.
 
+## Reproducible performance checks
+
+    ./tools/perf check 00
+    ./tools/perf verify 00
+    ./tools/perf selfcheck
+
+These need Docker and Node.js 24. The runner builds a digest-pinned Linux/amd64 image, a host `twill_perf` with work counters, a Cortex-A15 guest and a QEMU instruction counter, then compares canonical results with frozen references. Verdicts use counts and output digests, never elapsed time. See [tests/perf/README.md](tests/perf/README.md) for the pinned versions, counter definitions, result schema, negative controls and how to add a case.
+
 ## Tools
 
+- `-DTWILL_PERF=ON` builds `twill_perf` and enables the work counters. Shipping builds leave both out.
 - `twill_bench`: canvas, full-frame, editor and song-engine benchmark, no display needed.
   `TWILL_ENGINES=1` adds the per-engine breakdown. Editor cases print workload, redraw and edit counts with host timings reported separately.
 - `twill_macro_lab render <dir>`: renders each of the 24 macro-oscillator engines to a WAV.

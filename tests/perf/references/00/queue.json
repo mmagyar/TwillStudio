@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "rank": "00",
+  "case": "queue",
+  "seed": 20260100,
+  "units": {
+    "audio_frames": "frame",
+    "engine_blocks": "audio_callback",
+    "engine_callbacks": "audio_callback",
+    "engine_notes_started": "note",
+    "engine_voice_requests": "voice_request",
+    "engine_voices_stolen": "voice",
+    "note_events": "note",
+    "queue_events_applied": "tape_event"
+  },
+  "inputs": {
+    "project": "fnv1a64:22bc0d52c89bd51a",
+    "queue_project": "sha256:247f8fc1381728eb8161a6019892b38d0b2d97adf0e6a4a89a40c5dae4b35fd9",
+    "queue_tape": "sha256:115e13b78fdacf1321b800c22bf117471a54bb0bc9f99a99b463dd961f3608a6"
+  },
+  "limits": {
+    "audio_frames": 4352,
+    "engine_blocks": 17,
+    "engine_callbacks": 17,
+    "engine_notes_started": 4,
+    "engine_voice_requests": 4,
+    "engine_voices_stolen": 0,
+    "note_events": 4,
+    "queue_events_applied": 6
+  },
+  "output_digest": "sha256:c74e5ce0642b03ccd91379065fd40b2c7807c7d94b19a6faeb00d58f01c71e91",
+  "provenance": {
+    "revision": "eecaf6c0b9bbf03ad6941b24cb9f66b9de9430b1",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:2cad5337555f3ca36e23163d5b6d46b480f5a62d9af866ac465364c3bb081b1e"
+  }
+}

@@ -1,0 +1,11 @@
+tempo 100
+loop 0 30720
+track Lead 2
+track Pad 3
+note 0 0 60 480
+note 0 480 64 480
+note 0 960 67 960
+note 0 1920 72 1920
+note 1 0 48 1920
+note 1 1920 55 1920
+note 1 3840 52 3840

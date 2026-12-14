@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+  "packages": {
+    "ca-certificates": "20250419+deb13u1",
+    "cmake": "3.31.6-2",
+    "g++": "4:14.2.0-1",
+    "g++-arm-linux-gnueabihf": "4:14.2.0-1",
+    "gcc-arm-linux-gnueabihf": "4:14.2.0-1",
+    "libglib2.0-dev": "2.84.4-3~deb13u5",
+    "libsdl2-dev": "2.32.4+dfsg-1",
+    "ninja-build": "1.12.1-1",
+    "qemu-system-arm": "1:10.0.13+ds-0+deb13u1",
+    "qemu-system-data": "1:10.0.13+ds-0+deb13u1"
+  },
+  "probes": {
+    "cxx": "g++ (Debian 14.2.0-19) 14.2.0",
+    "arm_cxx": "arm-linux-gnueabihf-g++ (Debian 14.2.0-19) 14.2.0",
+    "qemu": "QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)",
+    "cmake": "cmake version 3.31.6",
+    "ninja": "1.12.1",
+    "glib": "2.84.4"
+  },
+  "locale": "C.UTF-8",
+  "host_optimization": "CMake Release (-O3 -DNDEBUG)",
+  "guest_isa": "armv7-a cortex-a15, NEON, VFPv4, hard float",
+  "guest_flags": [
+    "-O2",
+    "-marm",
+    "-mcpu=cortex-a15",
+    "-mfpu=neon",
+    "-mfloat-abi=hard",
+    "-ffp-contract=off",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-stack-protector",
+    "-DTWILL_VITA_NEON=1"
+  ],
+  "guest_clock": "one vCPU, no timers, no input devices",
+  "plugin_api": 4
+}

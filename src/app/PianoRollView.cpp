@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "app/PianoKeys.h"
+#include "perf/Counters.h"
 
 namespace twill {
 
@@ -104,6 +105,7 @@ std::string slot_label(const Track& t, int pitch) {
 }  // namespace
 
 void PianoRollView::rebuild_rows() {
+  perf::add(perf::kRollRowBuilds);
   const Project& p = app_.project();
   const Clip* clip = app_.open_clip();
   rows_.clear();
@@ -122,8 +124,10 @@ void PianoRollView::rebuild_rows() {
 }
 
 int PianoRollView::row_of(int pitch) const {
-  for (size_t i = 0; i < rows_.size(); ++i)
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    perf::add(perf::kRollRowComparisons);
     if (rows_[i] == pitch) return int(i);
+  }
   return -1;
 }
 
@@ -929,6 +933,7 @@ void PianoRollView::draw(Canvas& c) {
   // Notes: the track's colour, paler for quieter notes, outlined in its deep shade on paper.
   // Selected notes are solid in the deep shade (pale in the dark).
   for (const Note& n : clip->notes) {
+    perf::add(perf::kRollNotesScanned);
     Rect r = note_rect(n.start, n.length, n.pitch);
     if (r.empty() || r.right() < l.grid.x || r.x > l.grid.right()) continue;
     const bool sel = contains(selection_, n.id);
@@ -939,6 +944,7 @@ void PianoRollView::draw(Canvas& c) {
       c.fill(r, fill);
       if (!th.dark) c.stroke_rect(r, std::max(1, int(app_.u(1) + 0.5f)), deep);
     }
+    perf::add(perf::kRollNotesDrawn);
     if (n.num_locks > 0 || n.probability < 100 || n.glide) {
       const int d = std::max(2, int(app_.u(2.5f)));
       c.fill(Rect{r.x + d + line, r.y + (r.h - d) / 2, d, d}, sel ? fill : deep);
