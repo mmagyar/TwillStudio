@@ -18,15 +18,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define private public
-#include "engine/PlaitsVoice.h"
-#undef private
 #include "PluckTape.h"
 
 #include "app/App.h"
 #include "app/DemoSong.h"
 #include "engine/Dispatch.h"
 #include "engine/Engine.h"
+#include "engine/PluckBatch.h"
 #include "engine/SamplerRun.h"
 #include "engine/Snapshot.h"
 #include "gfx/Canvas.h"
@@ -1187,7 +1185,9 @@ uint64_t pluck_counter(const std::string& text, const char* key, bool& ok) {
 
 void run_pluck(const std::string& output_path, const std::string& tape_path, const std::string& expected_path,
                const std::string& guest_path, const std::string& inject) {
-  if (!inject.empty() && inject != "altered-sample") fail("pluck: unknown injection %s", inject.c_str());
+  if (!inject.empty() && inject != "altered-sample" && inject != "over-budget-instructions" &&
+      inject != "over-limit-scalar-grids")
+    fail("pluck: unknown injection %s", inject.c_str());
   if (guest_path.empty()) infra("pluck: no guest manifest was given");
   std::vector<uint8_t> tape;
   if (!read_file(tape_path, tape)) fail("pluck: the tape %s is missing or unreadable", tape_path.c_str());
@@ -1248,16 +1248,18 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
     if (e.section == 1) st.retired = false;
     st.gate = e.gate;
     st.quiet = e.quiet;
+    twill::PluckGridBatch batch;
     for (int j = 0; j < e.size; ++j) {
       if (st.retired) break;
       if (out_pos + 2 * 12 > samples.size()) fail("pluck: the tape exceeds the output bound");
       float main[12];
-      v.render_span(p, main, nullptr, j != 0);
+      const float* mono =
+          batch.render(v, p, main, twill::PluckGridBatch::Input{false, j != 0, 0, e.n, 0, 0, 0, 0});
       float peak = 0;
       for (int i = 0; i < 12; ++i) {
-        samples[2 * (out_pos + i)] = main[i] * e.gl;
-        samples[2 * (out_pos + i) + 1] = main[i] * e.gr;
-        peak = std::max(peak, std::fabs(main[i]));
+        samples[2 * (out_pos + i)] = mono[i] * e.gl;
+        samples[2 * (out_pos + i) + 1] = mono[i] * e.gr;
+        peak = std::max(peak, std::fabs(mono[i]));
       }
       out_pos += 12;
       section_frames[e.section] += 12;
@@ -1359,15 +1361,19 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
   output.write(samples.data(), samples.size() * sizeof(float));
   output.close();
 
+  uint64_t reported_instructions = instructions;
+  if (inject == "over-budget-instructions") reported_instructions = 753678115;
+  uint64_t reported_scalar = guest_scalar;
+  if (inject == "over-limit-scalar-grids") reported_scalar = 34005;
   std::vector<Count> counts;
   std::vector<Unit> units;
   auto add = [&](const char* name, uint64_t value, const char* unit) {
     counts.push_back(Count{name, value});
     units.push_back(Unit{name, unit});
   };
-  add("guest_instructions", instructions, "guest_arm_instruction");
+  add("guest_instructions", reported_instructions, "guest_arm_instruction");
   add("pluck_grouped_grids", guest_grouped, "grid");
-  add("pluck_scalar_grids", guest_scalar, "grid");
+  add("pluck_scalar_grids", reported_scalar, "grid");
   add("pluck_grids", guest_grids, "grid");
   add("pluck_group_attempts", guest_attempts, "group_attempt");
   for (int i = 0; i < 15; ++i) add(reason_keys[i], reasons[i], "grid");

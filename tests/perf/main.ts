@@ -968,6 +968,32 @@ async function commandSelfcheck(cpus: string | null) {
         { field: "inputs.pluck_tape", expected: reference.inputs.pluck_tape, actual: "missing" },
       ],
     },
+    {
+      name: "pluck-over-budget",
+      rank: "02",
+      caseId: "pluck",
+      inject: "over-budget-instructions",
+      expected: (reference) => [
+        {
+          field: "counters.guest_instructions",
+          expected: Math.floor((reference.limits.guest_instructions * 95) / 100),
+          actual: 753678115,
+        },
+      ],
+    },
+    {
+      name: "pluck-scalar-over-limit",
+      rank: "02",
+      caseId: "pluck",
+      inject: "over-limit-scalar-grids",
+      expected: (reference) => [
+        {
+          field: "counters.pluck_scalar_grids",
+          expected: reference.limits.pluck_scalar_grids,
+          actual: 34005,
+        },
+      ],
+    },
   ];
   let rejected = 0;
   for (const control of controls) {

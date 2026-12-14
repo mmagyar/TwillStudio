@@ -34,7 +34,7 @@
     "pluck_tape": "sha256:5fe48819b0f2128ffbf371c12e2699b8737e10ed68cf29630dee53934baca47c"
   },
   "limits": {
-    "guest_instructions": 782320166,
+    "guest_instructions": 793345384,
     "pluck_continuation_frames": 780,
     "pluck_edge_frames": 912,
     "pluck_fallback_gate": 94,

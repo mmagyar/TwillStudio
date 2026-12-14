@@ -9,13 +9,13 @@ arm-linux-gnueabihf-gcc $CFLAGS -c tests/perf/guest/start.s -o "$OUT/start.o"
 arm-linux-gnueabihf-gcc $CFLAGS -c tests/perf/guest/semihost.c -o "$OUT/semihost.o"
 arm-linux-gnueabihf-gcc $CFLAGS -ffunction-sections -fdata-sections -fno-builtin -c tests/perf/guest/runtime.c -o "$OUT/runtime.o"
 arm-linux-gnueabihf-g++ $FLAGS -fno-builtin -ffunction-sections -fdata-sections -c tests/perf/guest/pluck_support.cpp -o "$OUT/support.o"
-arm-linux-gnueabihf-g++ $FLAGS -DTEST -Isrc -Ithird_party/eurorack -fno-builtin -c tests/perf/guest/pluck.cpp -o "$OUT/pluck.o"
+arm-linux-gnueabihf-g++ $FLAGS -DTEST -DTWILL_PERF_COUNTERS=1 -Isrc -Ithird_party/eurorack -fno-builtin -c tests/perf/guest/pluck.cpp -o "$OUT/pluck.o"
 i=0
 pids=""
-for f in $(find third_party/eurorack -name '*.cc' | sort) src/engine/PlaitsVoice.cpp; do
+for f in $(find third_party/eurorack -name '*.cc' | sort) src/engine/PlaitsVoice.cpp src/perf/Counters.cpp; do
   i=$((i + 1))
   o="$OUT/er/$i.o"
-  arm-linux-gnueabihf-g++ $FLAGS -DTEST -Isrc -Ithird_party/eurorack -include cstdio -w -ffunction-sections -fdata-sections -c "$f" -o "$o" &
+  arm-linux-gnueabihf-g++ $FLAGS -DTEST -DTWILL_PERF_COUNTERS=1 -Isrc -Ithird_party/eurorack -include cstdio -w -ffunction-sections -fdata-sections -c "$f" -o "$o" &
   pids="$pids $!"
   if [ $((i % 8)) -eq 0 ]; then
     for p in $pids; do wait "$p"; done

@@ -1,4 +1,5 @@
 #include "engine/Engine.h"
+#include "engine/PluckBatch.h"
 #include "engine/SamplerRun.h"
 #include "perf/Counters.h"
 #ifdef TWILL_VITA_NEON
@@ -19,9 +20,6 @@ namespace twill {
 namespace {
 
 constexpr float kGlideSeconds = 0.06f;
-constexpr float kQuietLevel = 1e-4f;
-constexpr int kQuietBlocksToFree = Engine::kSampleRate / 10 / Engine::kSubBlock;  // 100 ms of silence
-constexpr int kMaxRingSamples = Engine::kSampleRate * 10;  // a released voice is freed after 10 s
 constexpr float kChokeSeconds = 0.005f;
 constexpr float kAudibleTail = 0.03f;  // -30 dB
 
@@ -67,22 +65,6 @@ void set_param(Settings& s, ParamId id, float v) {
   else if (id >= 20 && id < 40) s.sampler.set(id, v);
   else s.macro.set(id, v);
 }
-
-#ifdef TWILL_VITA_NEON
-perf::Counter pluck_reject_counter(int reason) {
-  switch (reason) {
-    case 1: return perf::kPluckFallbackTrigger;
-    case 2: return perf::kPluckFallbackNoise;
-    case 3: return perf::kPluckFallbackUnprepared;
-    case 4: return perf::kPluckFallbackParams;
-    case 5: return perf::kPluckFallbackRatio;
-    case 6: return perf::kPluckFallbackNoiseAmount;
-    case 7: return perf::kPluckFallbackMoving;
-    case 8: return perf::kPluckFallbackShort;
-    default: return perf::kPluckFallbackUnsupported;
-  }
-}
-#endif
 
 MacroParams macro_params_for(const MacroSettings& s, const ToneSettings& tone, float note) {
   MacroParams p;
@@ -1223,79 +1205,18 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     v.params.level = 1;
     v.params.envelope = 1;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
-#ifdef TWILL_VITA_NEON
-    constexpr int max_run = PlaitsVoice::kStringBlocks;
-    float packed[max_run * kSubBlock];
-    int buffered = 0;
-    int run_blocks = 0;
+    PluckGridBatch batch;
     const bool pluck = model == 19;
-    const bool attempt = pluck && v.params.fm_amount == 0 &&
-                         v.params.timbre_amount == 0 && v.params.morph_amount == 0;
-#endif
     for (int j = start; j < batch_size_; ++j) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
       if (v.track < 0) {
         out.tl = -1;
         continue;
       }
-#ifdef TWILL_VITA_NEON
-      int scalar_reason = -1;
-      if (!buffered && pluck) {
-        if (!attempt) {
-          scalar_reason = perf::kPluckFallbackUnsupported;
-        } else if (!v.synth.strings_ready(v.params)) {
-          scalar_reason = perf::kPluckFallbackWarmup;
-        } else {
-          int blocks = std::min(max_run, batch_size_ - j);
-          int guard = 0;
-          if (v.gate > 0) {
-            while (blocks > 0 && v.gate <= int64_t(blocks) * n) --blocks;
-            if (blocks == 0) guard = 1;
-          }
-          if (guard == 0) {
-            const int quiet_room = kQuietBlocksToFree - v.quiet;
-            if (quiet_room < blocks) {
-              blocks = quiet_room;
-              if (blocks <= 0) guard = 2;
-            }
-          }
-          if (guard == 0) {
-            while (blocks > 0 && clock_ + uint64_t((j + blocks) * n) - v.started > uint64_t(kMaxRingSamples)) --blocks;
-            if (blocks == 0) guard = 3;
-          }
-          if (blocks > 0) {
-            perf::add(perf::kPluckGroupAttempts);
-            if (v.synth.run_strings(packed, blocks)) {
-              buffered = blocks;
-              run_blocks = blocks;
-            } else {
-              scalar_reason = pluck_reject_counter(v.synth.string_reject_reason());
-            }
-          } else if (guard == 1) {
-            scalar_reason = perf::kPluckFallbackGate;
-          } else if (guard == 2) {
-            scalar_reason = perf::kPluckFallbackQuiet;
-          } else if (guard == 3) {
-            scalar_reason = perf::kPluckFallbackRing;
-          }
-        }
-      }
-      const float* mono = main;
-      if (buffered) {
-        mono = packed + (run_blocks - buffered) * kSubBlock;
-        --buffered;
-        perf::add(perf::kPluckGroupedGrids);
-      } else
-#endif
-        {
-          v.synth.render_span(v.params, main, nullptr, j != start);
-#ifdef TWILL_VITA_NEON
-          if (pluck) {
-            perf::add(perf::kPluckScalarGrids);
-            perf::add(scalar_reason >= 0 ? perf::Counter(scalar_reason) : perf::kPluckFallbackUnsupported);
-          }
-#endif
-        }
+      const uint64_t voice_clock = clock_ + uint64_t(j * n);
+      const float* mono = batch.render(
+          v.synth, v.params, main,
+          PluckGridBatch::Input{pluck, j != start, batch_size_ - j, n, v.gate, v.quiet, voice_clock, v.started});
       float peak = 0;
 #ifdef TWILL_VITA_NEON
       if (mono != main)
@@ -1315,7 +1236,6 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       out.meter = std::max(std::fabs(peak * gl), std::fabs(peak * gr));
       v.last_peak = std::max(peak, v.block_peak);
       v.block_peak = 0;
-      const uint64_t voice_clock = clock_ + uint64_t(j * n);
       if (v.gate > 0) {
         v.gate -= n;
         if (v.gate <= 0) release(v, voice_clock);
@@ -1361,10 +1281,8 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       v.params = p;
       v.synth.render(p, main, aux, n);
 #ifdef TWILL_VITA_NEON
-      if (model == 19 && v.instrument == InstrumentType::Macro && grid_end) {
-        perf::add(perf::kPluckScalarGrids);
-        perf::add(perf::kPluckFallbackUnsupported);
-      }
+      if (model == 19 && v.instrument == InstrumentType::Macro && grid_end)
+        PluckGridBatch::record_scalar_unsupported();
 #endif
       for (int i = 0; i < n; ++i) {
         const float x = set.macro.output == MacroOutput::Main ? main[i]

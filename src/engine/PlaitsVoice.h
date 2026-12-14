@@ -15,9 +15,7 @@ struct WaveGroup;
 
 namespace twill {
 
-#ifdef TWILL_VITA_NEON
-#define TWILL_PLUCK_VARIABLE_BLOCKS 1
-#endif
+class PluckGridBatch;
 
 struct MacroParams {
   int engine = 8;            // 0-23, see engine_name()
@@ -41,6 +39,8 @@ struct MacroParams {
 };
 
 class PlaitsVoice {
+  friend class PluckGridBatch;
+
  public:
   static constexpr int kNumEngines = 24;
   static constexpr int kSampleRate = 48000;

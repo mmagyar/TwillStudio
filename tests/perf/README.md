@@ -156,9 +156,11 @@ The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation
 - The edge section changes note, gate and pan, including 7-, 8- and 9-grid spans, retriggers and releases.
 
 The host scalar path renders the tape directly and produces the main, continuation and edge sample digests.
-The ARM guest embeds the same tape, renders with `twill::PlaitsVoice` and `plaits::StringEngine`, and reports its digests and counters.
+The ARM guest embeds the same tape, renders with `twill::PlaitsVoice` and `plaits::StringEngine`, and reports its digests.
+The grouping decision, guard clamping and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
+The guest reports the production `perf::read` counters.
 The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, and any missing expected output.
-The reference instruction count is 782,320,166 and the candidate must use at most 95% of it; the current candidate uses 607,427,470.
+The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 616,615,686.
 `pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
 `pluck_scalar_grids` must not exceed the reference count, and `guest_instructions` must satisfy the 95% limit.
 `pluck_grids` and the three frame counters must match the reference exactly.
@@ -303,7 +305,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs twelve mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
+`./tools/perf selfcheck` runs fourteen mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
@@ -319,6 +321,8 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 | Altered pluck sample | One low bit flipped in the Pluck host output | `output_digest` differs from the reference |
 | Altered master sample | One low bit flipped in the Demo master output | `output_digest` differs from the reference |
 | Missing pluck tape | Rank 02 Pluck tape path absent | `inputs.pluck_tape` expected hash, actual `missing` |
+| Pluck over instruction budget | Reported guest instruction count exceeds the 95% limit | `counters.guest_instructions` expected `753,678,114`, actual `753,678,115` |
+| Pluck scalar grid regression | Reported scalar grids exceed the reference limit | `counters.pluck_scalar_grids` expected `34,004`, actual `34,005` |
 
 The command then reruns ranks 00, 01, 16 and 02 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
@@ -332,7 +336,7 @@ The reference file of each case also pins its input hashes:
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
 | `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
-| `references/02/pluck.json` | `8bc0f0fc9b46b213fe8d237ae8c7c84654d4d4daac19498496ea65d601effb1f` |
+| `references/02/pluck.json` | `1d62b82a81f8c0760d70af19cdcd28b84fb0370fda218c7275c306d7b25191c1` |
 | `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
 
 ## Runner profiles
