@@ -526,6 +526,19 @@ void run_render_trace(const std::string& output_path, const std::string& tape_pa
   const bool audible = std::any_of(plain.begin(), plain.end(), [](float sample) { return std::abs(sample) > 0.001f; });
   if (!audible && inject.empty()) fail("render-trace: the audio render is silent");
   if (!identical && inject.empty()) fail("render-trace: the instrumented render changed the audio");
+  if (inject.empty()) {
+    const size_t expected_blocks = size_t(kRenderTraceAudioFrames / kRenderTraceAudioBlock);
+    if (recorder.lost() != 0 || recorder.size() != expected_blocks)
+      fail("render-trace: captured %zu of %zu block events with %llu lost", recorder.size(), expected_blocks,
+           static_cast<unsigned long long>(recorder.lost()));
+    for (size_t i = 0; i < recorder.size(); ++i) {
+      const twill::perf::TraceEvent& event = recorder.data()[i];
+      if (event.kind != twill::perf::TraceKind::Block || event.block != i ||
+          event.begin != i * uint64_t(kRenderTraceAudioBlock) ||
+          event.end != (i + 1) * uint64_t(kRenderTraceAudioBlock))
+        fail("render-trace: recorded block event %zu has the wrong span or id", i);
+    }
+  }
 
   std::string trace_text = "twill-perf/render-trace/1\n" + twill::perf::format_trace(tape);
   trace_text += "audio frames=" + std::to_string(kRenderTraceAudioFrames) +

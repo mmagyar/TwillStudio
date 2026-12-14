@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <charconv>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace twill::perf {
 namespace {
 
 constexpr size_t kMaxTraceEvents = 4096;
+constexpr size_t kMaxTraceLines = 8192;
+constexpr size_t kMaxTraceScenarios = 4096;
 
 template <typename T>
 bool parse_number(const std::string& text, T& value) {
@@ -16,20 +19,6 @@ bool parse_number(const std::string& text, T& value) {
   const char* end = begin + text.size();
   const auto result = std::from_chars(begin, end, value);
   return result.ec == std::errc() && result.ptr == end;
-}
-
-std::vector<std::string> lines_of(const std::string& text) {
-  std::vector<std::string> lines;
-  size_t start = 0;
-  while (start < text.size()) {
-    size_t end = text.find('\n', start);
-    if (end == std::string::npos) end = text.size();
-    std::string line = text.substr(start, end - start);
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    lines.push_back(line);
-    start = end + 1;
-  }
-  return lines;
 }
 
 bool validate_scenario(const TraceScenario& scenario, std::string& error) {
@@ -78,10 +67,6 @@ bool validate_scenario(const TraceScenario& scenario, std::string& error) {
   }
   for (const auto& entry : blocks) {
     const TraceEvent& block = entry.second;
-    if (block.begin > block.end) {
-      error = "scenario " + scenario.name + " has a block ending before it starts";
-      return false;
-    }
     auto found = stages.find(entry.first);
     if (found == stages.end()) {
       if (block.begin != block.end) {
@@ -91,8 +76,9 @@ bool validate_scenario(const TraceScenario& scenario, std::string& error) {
       continue;
     }
     auto& block_stages = found->second;
-    std::sort(block_stages.begin(), block_stages.end(),
-              [](const TraceEvent* a, const TraceEvent* b) { return a->begin < b->begin; });
+    std::sort(block_stages.begin(), block_stages.end(), [](const TraceEvent* a, const TraceEvent* b) {
+      return a->begin < b->begin || (a->begin == b->begin && a->end < b->end);
+    });
     uint64_t cursor = block.begin;
     for (const TraceEvent* stage : block_stages) {
       if (stage->begin != cursor) {
@@ -118,8 +104,9 @@ bool validate_scenario(const TraceScenario& scenario, std::string& error) {
       return false;
     }
     auto& intervals = found->second;
-    std::sort(intervals.begin(), intervals.end(),
-              [](const TraceEvent* a, const TraceEvent* b) { return a->begin < b->begin; });
+    std::sort(intervals.begin(), intervals.end(), [](const TraceEvent* a, const TraceEvent* b) {
+      return a->begin < b->begin || (a->begin == b->begin && a->end < b->end);
+    });
     uint64_t cursor = 0;
     for (const TraceEvent* interval : intervals) {
       if (interval->begin != cursor) {
@@ -142,7 +129,7 @@ uint64_t nearest_rank(const std::vector<uint64_t>& sorted, uint32_t percent) {
   return sorted[size_t(std::max<uint64_t>(1, std::min<uint64_t>(index, sorted.size()))) - 1];
 }
 
-}  // namespace
+}
 
 const char* stage_name(TraceStage stage) {
   switch (stage) {
@@ -171,8 +158,19 @@ bool parse_trace_tape(const std::string& text, TraceTape& tape, std::string& err
   tape = TraceTape{};
   size_t event_count = 0;
   size_t line_number = 0;
-  for (const std::string& line : lines_of(text)) {
+  size_t start = 0;
+  std::set<std::string> scenario_names;
+  while (start < text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) end = text.size();
+    std::string line = text.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    start = end + 1;
     ++line_number;
+    if (line_number > kMaxTraceLines) {
+      error = "the tape has more than " + std::to_string(kMaxTraceLines) + " lines";
+      return false;
+    }
     std::istringstream input(line);
     std::string key;
     input >> key;
@@ -205,11 +203,14 @@ bool parse_trace_tape(const std::string& text, TraceTape& tape, std::string& err
         error = "line " + std::to_string(line_number) + ": bad scenario";
         return false;
       }
-      for (const TraceScenario& existing : tape.scenarios)
-        if (existing.name == name) {
-          error = "line " + std::to_string(line_number) + ": duplicate scenario";
-          return false;
-        }
+      if (tape.scenarios.size() >= kMaxTraceScenarios) {
+        error = "the tape has more than " + std::to_string(kMaxTraceScenarios) + " scenarios";
+        return false;
+      }
+      if (!scenario_names.insert(name).second) {
+        error = "line " + std::to_string(line_number) + ": duplicate scenario";
+        return false;
+      }
       TraceScenario scenario;
       scenario.name = name;
       scenario.workers = workers;
@@ -347,4 +348,4 @@ std::string format_trace(const TraceTape& tape) {
   return out;
 }
 
-}  // namespace twill::perf
+}

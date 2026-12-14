@@ -584,7 +584,7 @@ void render_trace_benchmark() {
                 static_cast<unsigned long long>(summary.excess), static_cast<unsigned long long>(summary.median),
                 static_cast<unsigned long long>(summary.p95), static_cast<unsigned long long>(summary.p99),
                 static_cast<unsigned long long>(summary.max));
-    std::printf("  %-22s %llu busy, %llu wait, %llu idle, %llu elapsed worker-ticks\n", "",
+    std::printf("  %-22s %llu busy, %llu wait, %llu idle, %llu elapsed ticks\n", "",
                 static_cast<unsigned long long>(summary.busy), static_cast<unsigned long long>(summary.wait),
                 static_cast<unsigned long long>(summary.idle), static_cast<unsigned long long>(summary.elapsed));
   }

@@ -4782,6 +4782,45 @@ void test_render_trace_summary() {
     CHECK(overlap.idle == 60);
     CHECK(overlap.elapsed == 100);
   }
+  twill::perf::TraceScenario percentiles;
+  percentiles.name = "percentiles";
+  percentiles.workers = 1;
+  percentiles.budget = 100;
+  uint64_t at = 0;
+  for (int i = 0; i < 20; ++i) {
+    const uint64_t duration = i < 18 ? 80 : (i == 18 ? 100 : 200);
+    percentiles.events.push_back(twill::perf::TraceEvent{twill::perf::TraceKind::Block, twill::perf::TraceStage::Setup,
+                                                         uint64_t(i), 0, at, at + duration});
+    at += duration;
+  }
+  const twill::perf::ScenarioSummary ranked = twill::perf::summarize(percentiles);
+  CHECK(ranked.median == 80);
+  CHECK(ranked.p95 == 100);
+  CHECK(ranked.p99 == 200);
+  CHECK(ranked.max == 200);
+  twill::perf::TraceScenario even;
+  even.name = "even";
+  even.workers = 1;
+  even.budget = 100;
+  at = 0;
+  uint64_t even_block = 0;
+  for (uint64_t duration : {80, 90, 100, 120}) {
+    even.events.push_back(twill::perf::TraceEvent{twill::perf::TraceKind::Block, twill::perf::TraceStage::Setup,
+                                                  even_block++, 0, at, at + duration});
+    at += duration;
+  }
+  CHECK(twill::perf::summarize(even).median == 90);
+  twill::perf::TraceTape zero;
+  const std::string zero_late =
+      "budget 100\n"
+      "scenario zero workers 1\n"
+      "block 0 0 20\n"
+      "stage 0 setup 0 5\n"
+      "stage 0 dispatch 5 20\n"
+      "stage 0 schedule 5 5\n"
+      "worker 0 busy 0 20\n"
+      "worker 0 wait 0 0\n";
+  CHECK_MSG(twill::perf::parse_trace_tape(zero_late, zero, error), "%s", error.c_str());
   twill::perf::TraceTape round_trip;
   CHECK_MSG(twill::perf::parse_trace_tape(twill::perf::format_trace(tape), round_trip, error), "%s", error.c_str());
   CHECK(round_trip.scenarios.size() == 2);
@@ -4824,6 +4863,43 @@ void test_render_trace_summary() {
       "worker 0 busy 0 90\n";
   CHECK(!twill::perf::parse_trace_tape(orphan_stage, rejected, error));
   CHECK(error.find("unknown block") != std::string::npos);
+  const std::string duplicate_block =
+      "budget 100\n"
+      "scenario duplicate workers 1\n"
+      "block 0 0 80\n"
+      "stage 0 setup 0 80\n"
+      "block 0 0 80\n"
+      "worker 0 busy 0 80\n";
+  CHECK(!twill::perf::parse_trace_tape(duplicate_block, rejected, error));
+  CHECK(error.find("duplicate block") != std::string::npos);
+  const std::string block_gap =
+      "budget 100\n"
+      "scenario gap workers 1\n"
+      "block 1 0 80\n"
+      "stage 1 setup 0 80\n"
+      "worker 0 busy 0 80\n";
+  CHECK(!twill::perf::parse_trace_tape(block_gap, rejected, error));
+  CHECK(error.find("gap in its block ids") != std::string::npos);
+  const std::string short_worker =
+      "budget 100\n"
+      "scenario short workers 1\n"
+      "block 0 0 80\n"
+      "stage 0 setup 0 80\n"
+      "worker 0 busy 0 40\n";
+  CHECK(!twill::perf::parse_trace_tape(short_worker, rejected, error));
+  CHECK(error.find("does not account for every worker tick") != std::string::npos);
+  std::string too_many_events = "budget 100\nscenario big workers 1\n";
+  for (int i = 0; i < 4097; ++i) too_many_events += "worker 0 busy 0 1\n";
+  CHECK(!twill::perf::parse_trace_tape(too_many_events, rejected, error));
+  CHECK(error.find("more than 4096 events") != std::string::npos);
+  std::string too_many_scenarios = "budget 100\n";
+  for (int i = 0; i < 4097; ++i) too_many_scenarios += "scenario s" + std::to_string(i) + " workers 1\n";
+  CHECK(!twill::perf::parse_trace_tape(too_many_scenarios, rejected, error));
+  CHECK(error.find("more than 4096 scenarios") != std::string::npos);
+  std::string too_many_lines;
+  for (int i = 0; i < 8193; ++i) too_many_lines += "#\n";
+  CHECK(!twill::perf::parse_trace_tape(too_many_lines, rejected, error));
+  CHECK(error.find("more than 8192 lines") != std::string::npos);
 }
 
 void test_ui_track_names() {

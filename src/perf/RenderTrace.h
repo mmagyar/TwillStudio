@@ -89,4 +89,4 @@ ScenarioSummary summarize(const TraceScenario& scenario);
 const char* stage_name(TraceStage stage);
 bool parse_stage(const std::string& name, TraceStage& stage);
 
-}  // namespace twill::perf
+}

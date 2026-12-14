@@ -155,7 +155,7 @@ Tape lines are `budget N`, `scenario NAME workers N`, `block ID START END`, `sta
 | `stage_mix_ticks` | tick | mix ticks across every tape scenario |
 | `stage_effects_ticks` | tick | effects ticks across every tape scenario |
 | `stage_master_ticks` | tick | master ticks across every tape scenario |
-| `audio_identical` | 0 or 1 | instrumented and uninstrumented audio samples match |
+| `audio_identical` | boolean | instrumented and uninstrumented audio samples match |
 | `audio_trace_events` | event | block events recorded on the instrumented audio render |
 | `audio_trace_lost` | event | instrumented block events not recorded |
 
@@ -254,7 +254,7 @@ diff -r build/perf/verify/run-0 build/perf/verify/run-5
 1. Add the production operation counters behind `TWILL_PERF_COUNTERS` (`src/perf/Counters.h`) and place them on the production path.
 2. Add a subcommand to `tests/perf/cases.cpp`. It must print one measurement object and write its canonical output file.
 3. Add fixtures under `tests/perf/fixtures/<rank>/` and register them with the case in `tests/perf/registry.json`.
-4. Build a checkout of the base revision with the runner and measurement adapter from `tools/perf`, `tests/perf`, `src/perf` and `CMakeLists.txt` applied. Run `./tools/perf freeze <rank> --revision <base-sha>` there. Commit the reference files.
+4. Build a checkout of the base revision with the runner and measurement adapter from `tools/perf`, `tests/perf`, `src/perf`, `src/engine/Engine.h`, `src/engine/Engine.cpp` and `CMakeLists.txt` applied. Run `./tools/perf freeze <rank> --revision <base-sha>` there. Commit the reference files.
 5. Add a self-check control in `tests/perf/main.ts` that injects the case's known-bad variant and require its concrete expected and actual values to be rejected.
 6. Run `./tools/perf check <rank>`, `./tools/perf verify <rank>`, `./tools/perf selfcheck` and the existing `ctest` suite.
 
