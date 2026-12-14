@@ -64,6 +64,7 @@ class StringEngine : public Engine {
   StringVoice voice_[kNumStrings];
 
   float f0_[kNumStrings];
+  float last_note_;
   DelayLine<float, 16> f0_delay_;
   int active_string_;
   float* temp_buffer_;

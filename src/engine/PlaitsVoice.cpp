@@ -136,6 +136,10 @@ void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInpu
 }
 
 void PlaitsVoice::render_block(const MacroParams& p) {
+#ifdef TWILL_VITA_NEON
+  have_params_ = false;
+  string_warmup_ = 0;
+#endif
   plaits::Patch patch = {};
   patch.note = p.note - kTuningCorrection;
   patch.harmonics = p.harmonics;

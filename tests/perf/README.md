@@ -161,7 +161,7 @@ The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`Pl
 The guest reports the production `perf::read` counters.
 The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
 The reference limits were measured at revision `f61f891` with its fixed eight-grid grouping policy, replayed through the same tape and rank 02 guest harness.
-The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 619,431,755.
+The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 619,585,366.
 `pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
 `pluck_scalar_grids` must not exceed the reference count, and `guest_instructions` must satisfy the 95% limit.
 `pluck_grids` and the three frame counters must match the reference exactly.

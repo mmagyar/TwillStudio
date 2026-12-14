@@ -43,6 +43,7 @@ void StringEngine::Init(BufferAllocator* allocator) {
     f0_[i] = 0.01f;
   }
   active_string_ = kNumStrings - 1;
+  last_note_ = 0.0f;
   f0_delay_.Init(allocator->Allocate<float>(16));
 }
 
@@ -59,6 +60,7 @@ bool StringEngine::Steady(const EngineParameters& p, float* out, int blocks) {
   static_assert(kNumStrings == 3 && kBlockSize == 12);
   if (!p.random || p.trigger & (TRIGGER_UNPATCHED | TRIGGER_RISING_EDGE) || p.harmonics <= 0.26f)
     return false;
+  if (last_note_ != p.note) return false;
   float brightness = p.timbre * p.timbre;
   brightness += 0.25f * p.accent * (1.0f - brightness);
   float damping = p.morph + 0.25f * p.accent * (1.0f - p.morph);
@@ -182,6 +184,7 @@ bool StringEngine::Steady(const EngineParameters& p, float* out, int blocks) {
 int StringEngine::RejectReason(const EngineParameters& p) const {
   if (!p.random || p.trigger & (TRIGGER_UNPATCHED | TRIGGER_RISING_EDGE) || p.harmonics <= 0.26f)
     return 1;
+  if (last_note_ != p.note) return 4;
   float brightness = p.timbre * p.timbre;
   brightness += 0.25f * p.accent * (1.0f - brightness);
   float damping = p.morph + 0.25f * p.accent * (1.0f - p.morph);
@@ -231,6 +234,7 @@ void StringEngine::Render(
   
   const float f0 = NoteToFrequency(parameters.note);
   f0_[active_string_] = f0;
+  last_note_ = parameters.note;
   f0_delay_.Write(f0);
   
 #ifdef TWILL_VITA_NEON
