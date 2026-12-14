@@ -184,7 +184,7 @@ On a device: copy `build/knulli/twill_tests` and `tests/golden/` over and run it
 ## Tools
 
 - `twill_bench`: canvas, full-frame, editor and song-engine benchmark, no display needed.
-  `TWILL_ENGINES=1` adds the per-engine breakdown. The editor workloads and their recorded baseline are in [Docs/BENCHMARKS.md](Docs/BENCHMARKS.md).
+  `TWILL_ENGINES=1` adds the per-engine breakdown. Editor cases print workload, redraw and edit counts with host timings reported separately.
 - `twill_macro_lab render <dir>`: renders each of the 24 macro-oscillator engines to a WAV.
 - `twill_macro_lab bench [frames]`: cost per voice for each engine, as a share of one core.
 
