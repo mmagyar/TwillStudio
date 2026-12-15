@@ -567,6 +567,13 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
   else {
     const reported = new Set(reference.reported ?? []);
     const improvement = reference.improvement ?? {};
+    if (measurement.case === "pad") {
+      if (reported.size) fail("reported", "none", [...reported].join(","));
+      for (const name of ["held", "sweep", "chord", "total"]) {
+        const percent = name === "total" ? 70 : 80;
+        if (improvement[name] !== percent) fail(`improvement.${name}`, percent, improvement[name] ?? "missing");
+      }
+    }
     for (const [name, limit] of Object.entries(reference.limits)) {
       if (reported.has(name)) continue;
       const percent = improvement[name];
@@ -824,11 +831,15 @@ function checkPadLimits() {
   const { reference } = loadReference("03", "pad");
   if (!reference) throw new Infra("missing Pad reference");
   const limits = { held: 3934133, sweep: 6067831, chord: 12134396, total: 19369315 };
-  const check = (counters: Record<string, number>) =>
-    compare(reference, { ...reference, counters, output_bytes: 0 }, reference.inputs, reference.output_digest, 0);
+  const check = (counters: Record<string, number>, baseline = reference) =>
+    compare(baseline, { ...reference, counters, output_bytes: 0 }, reference.inputs, reference.output_digest, 0);
   if (check(limits).length) throw new Infra("Pad rejected the largest allowed counts");
   for (const [name, limit] of Object.entries(limits)) {
-    const failures = check({ ...limits, [name]: limit + 1 });
+    const excess = { ...limits, [name]: limit + 1 };
+    const bypass = check(excess, { ...reference, reported: [name] });
+    if (!hasExpected(bypass, { field: "reported", expected: "none", actual: name }))
+      throw new Infra(`Pad accepted a report-only ${name} budget`);
+    const failures = check(excess);
     if (failures.length !== 1 || !hasExpected(failures, { field: `counters.${name}`, expected: limit, actual: limit + 1 }))
       throw new Infra(`Pad ${name} failed its one-instruction control`);
     log("DIFF " + JSON.stringify(failures[0]));
