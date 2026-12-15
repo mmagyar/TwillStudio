@@ -48,7 +48,7 @@ __attribute__((noinline)) void print_error(const char* label, int stage) {
   semihost_write0(g_text);
 }
 
-alignas(16) unsigned char g_engine_storage[5][sizeof(Engine)];
+alignas(16) unsigned char g_engine_storage[7][sizeof(Engine)];
 alignas(16) unsigned char g_voice_storage[2][sizeof(PlaitsVoice)];
 alignas(16) float g_out[2 * 192];
 alignas(16) float g_ref[192];
@@ -62,11 +62,11 @@ struct RefState {
   bool retired;
 };
 
-twill::SnapTrack make_track(float harmonics) {
+twill::SnapTrack make_track_for(float harmonics, int engine, twill::FilterType filter) {
   twill::SnapTrack track;
   track.instrument = twill::InstrumentType::Macro;
   track.voices = 1;
-  track.macro.engine = 19;
+  track.macro.engine = engine;
   track.macro.harmonics = harmonics;
   track.macro.timbre = 0.5f;
   track.macro.morph = 0.5f;
@@ -76,10 +76,14 @@ twill::SnapTrack make_track(float harmonics) {
   track.macro.timbre_amount = 0;
   track.macro.morph_amount = 0;
   track.tone.amp_mode = 0;
-  track.tone.filter = twill::FilterType::Off;
+  track.tone.filter = filter;
   track.level = 1;
   track.pan = -1;
   return track;
+}
+
+twill::SnapTrack make_track(float harmonics) {
+  return make_track_for(harmonics, 19, twill::FilterType::Off);
 }
 
 MacroParams reference_params(float harmonics) {
@@ -101,14 +105,18 @@ MacroParams reference_params(float harmonics) {
   return p;
 }
 
-Engine* make_engine(int slot, float harmonics) {
+Engine* make_engine_for(int slot, float harmonics, int model, twill::FilterType filter) {
   Engine* engine = new (g_engine_storage[slot]) Engine(2);
   auto snapshot = std::make_unique<twill::Snapshot>();
-  snapshot->tracks.push_back(make_track(harmonics));
+  snapshot->tracks.push_back(make_track_for(harmonics, model, filter));
   engine->submit(std::move(snapshot));
   engine->start_workers(0, nullptr, nullptr, true);
   engine->audition(0, 84, 1.0f);
   return engine;
+}
+
+Engine* make_engine(int slot, float harmonics) {
+  return make_engine_for(slot, harmonics, 19, twill::FilterType::Off);
 }
 
 bool has_variation(const float* values, int count) {
@@ -171,6 +179,29 @@ int engine_scalar_fallback_check() {
     if (g_out[2 * i + 1] != 0.0f) return 6;
   }
   if (!has_variation(g_ref, 192)) return 7;
+  return 0;
+}
+
+int engine_non_pluck_check() {
+  Engine* engine = make_engine_for(5, 0.5f, 8, twill::FilterType::Off);
+  twill::perf::reset();
+  for (int pos = 0; pos < 192; pos += 6) engine->render(g_out + 2 * pos, 6, false);
+  if (twill::perf::read(twill::perf::kPluckScalarGrids) != 0) return 1;
+  if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 0) return 2;
+  if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 0) return 3;
+  if (twill::perf::read(twill::perf::kPluckGroupAttempts) != 0) return 4;
+  return 0;
+}
+
+int engine_filter_fallback_check() {
+  Engine* engine = make_engine_for(6, 0.5f, 19, twill::FilterType::LowHighPass);
+  twill::perf::reset();
+  for (int pos = 0; pos < 192; pos += 12) engine->render(g_out + 2 * pos, 12, false);
+  if (twill::perf::read(twill::perf::kPluckScalarGrids) != 16) return 1;
+  if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 16) return 2;
+  if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 0) return 3;
+  if (twill::perf::read(twill::perf::kPluckGroupAttempts) != 0) return 4;
+  if (!has_variation(g_out, 2 * 192)) return 5;
   return 0;
 }
 
@@ -237,6 +268,16 @@ extern "C" int guest_main() {
   stage = engine_scalar_fallback_check();
   if (stage != 0) {
     print_error("scalar", stage);
+    return 0;
+  }
+  stage = engine_non_pluck_check();
+  if (stage != 0) {
+    print_error("non_pluck", stage);
+    return 0;
+  }
+  stage = engine_filter_fallback_check();
+  if (stage != 0) {
+    print_error("filter", stage);
     return 0;
   }
   stage = engine_low_harmonics_check();
