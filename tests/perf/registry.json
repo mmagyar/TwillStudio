@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "fixtures": {
+    "pad_tape": "tests/perf/fixtures/03/pad-tape.bin",
+    "pad_adapter": "tests/perf/guest/pad.cpp",
     "queue_project": "tests/perf/fixtures/00/queue-project.txt",
     "queue_tape": "tests/perf/fixtures/00/queue-tape.txt",
     "sampler_pcm": "tests/perf/fixtures/00/sampler-pcm.bin",
@@ -148,6 +150,18 @@
       ]
     },
     {
+      "rank": "03",
+      "issue": 16,
+      "cases": [
+        {
+          "id": "pad",
+          "description": "Demo Pad held note, pitch sweep and sustained triad with scalar phase and stereo checks.",
+          "fixtures": ["pad_tape", "pad_adapter"],
+          "improvement": { "held": 80, "sweep": 80, "chord": 80, "total": 70 }
+        }
+      ]
+    },
+    {
       "rank": "16",
       "issue": 10,
       "cases": [
@@ -163,10 +177,6 @@
     }
   ],
   "pending": [
-    {
-      "rank": "03",
-      "issue": null
-    },
     {
       "rank": "04",
       "issue": null
