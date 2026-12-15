@@ -428,26 +428,49 @@ function build(cpus: string | null) {
     ].join("\n"),
   );
 
-  const pluckSymbols = mustDocker(["arm-linux-gnueabihf-nm", `${guestDir}/pluck/pluck.elf`], "read the pluck guest symbols", {
-    cpus,
-  });
-  let pluckStart = "";
-  let pluckEnd = "";
-  for (const line of pluckSymbols.split("\n")) {
-    const parts = line.trim().split(/\s+/);
-    if (parts.length === 3 && parts[2] === "__perf_kernel_start") pluckStart = parts[0];
-    if (parts.length === 3 && parts[2] === "__perf_kernel_end") pluckEnd = parts[0];
+  writeKernelManifest("pluck/pluck", "pluck-manifest", cpus);
+  const pad = `${guestDir}/pad`;
+  mkdirSync(hostPath(pad), { recursive: true });
+  const tape = registry.fixtures.pad_tape;
+  mustDocker([
+    "arm-linux-gnueabihf-objcopy", "-I", "binary", "-O", "elf32-littlearm", "-B", "arm",
+    "--redefine-sym", "_binary_pad_tape_bin_start=perf_pad_start",
+    "--redefine-sym", "_binary_pad_tape_bin_end=perf_pad_end",
+    basename(tape), containerPath(`${pad}/tape.o`),
+  ], "embed Pad tape", { cpus, workdir: containerPath(dirname(tape)) });
+  for (const [index, name] of ["held", "sweep", "chord"].entries()) {
+    mustDocker([
+      "arm-linux-gnueabihf-g++", ...lock.guest_flags, "-DTEST", `-DPAD_CASE=${index}`, "-Ithird_party/eurorack",
+      "-fno-builtin", "-static", "-no-pie", "-nostdlib", "-Wl,--gc-sections", "-T", "tests/perf/guest/pluck.ld",
+      "-o", `${pad}/${name}.elf`, `${guestDir}/start.o`, `${guestDir}/semihost.o`, `${guestDir}/pluck/runtime.o`,
+      "tests/perf/guest/pad.cpp", `${pad}/tape.o`, "-lgcc",
+    ], `build Pad ${name}`, { cpus });
+    writeKernelManifest(`pad/${name}`, `pad/${name}`, cpus);
   }
-  if (!pluckStart || !pluckEnd || BigInt("0x" + pluckEnd) <= BigInt("0x" + pluckStart))
-    throw new Infra("the pluck guest kernel region symbols are missing; the measurement region is invalid");
-  const pluckDisassembly = mustDocker(
-    ["arm-linux-gnueabihf-objdump", "-d", "--section=.perf_kernel", `${guestDir}/pluck/pluck.elf`],
-    "inspect the pluck guest kernel region",
+}
+
+function writeKernelManifest(kernel: string, manifest: string, cpus: string | null) {
+  const elf = `${guestDir}/${kernel}.elf`;
+  const symbols = mustDocker(["arm-linux-gnueabihf-nm", elf], `read ${kernel} symbols`, { cpus });
+  let start = "";
+  let end = "";
+  let stop = "";
+  for (const line of symbols.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length === 3 && parts[2] === "__perf_kernel_start") start = parts[0];
+    if (parts.length === 3 && parts[2] === "__perf_kernel_end") end = parts[0];
+    if (parts.length === 3 && parts[2] === "pad_measured") stop = parts[0];
+  }
+  const startAddress = parseInt(start, 16);
+  const endAddress = parseInt(end, 16);
+  if (!(endAddress > startAddress) || (kernel.startsWith("pad/") && !stop))
+    throw new Infra(`${kernel}: missing or invalid kernel measurement boundaries`);
+  const disassembly = mustDocker(
+    ["arm-linux-gnueabihf-objdump", "-d", "--section=.perf_kernel", elf],
+    `inspect the ${kernel} guest kernel region`,
     { cpus },
   );
-  const pluckStartAddress = parseInt(pluckStart, 16);
-  const pluckEndAddress = parseInt(pluckEnd, 16);
-  for (const line of pluckDisassembly.split("\n")) {
+  for (const line of disassembly.split("\n")) {
     const match = line.match(/^\s*[0-9a-f]+:\s+(?:[0-9a-f]{8}\s+)+(\S+)(?:\s+(.*))?$/i);
     if (!match) continue;
     const mnemonic = match[1].toLowerCase();
@@ -455,19 +478,19 @@ function build(cpus: string | null) {
     const operand = (match[2] ?? "").trim();
     if (mnemonic.startsWith("blx") && /^(?:r\d+|sl|fp|ip|lr|pc|sp)$/.test(operand)) continue;
     const target = operand.match(/^([0-9a-f]+)\b/i);
-    if (!target) throw new Infra(`the pluck guest kernel has a call without a static target: ${line.trim()}`);
+    if (!target) throw new Infra(`${kernel} has a call without a static target: ${line.trim()}`);
     const address = parseInt(target[1], 16);
-    if (!(address >= pluckStartAddress && address < pluckEndAddress))
-      throw new Infra(`the pluck guest kernel calls outside its marked region: ${line.trim()}`);
+    if (!(address >= startAddress && address < endAddress))
+      throw new Infra(`${kernel} calls outside its marked region: ${line.trim()}`);
   }
   writeFileSync(
-    hostPath(`${guestDir}/pluck-manifest.txt`),
+    hostPath(`${guestDir}/${manifest}.txt`),
     [
-      `elf=${containerPath(`${guestDir}/pluck/pluck.elf`)}`,
-      `engine_elf=${containerPath(`${guestDir}/pluck/engine.elf`)}`,
+      `elf=${containerPath(elf)}`,
+      kernel === "pluck/pluck" ? `engine_elf=${containerPath(`${guestDir}/pluck/engine.elf`)}` : `stop=0x${stop}`,
       `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
-      `start=0x${pluckStart}`,
-      `end=0x${pluckEnd}`,
+      `start=0x${start}`,
+      `end=0x${end}`,
       "",
     ].join("\n"),
   );
@@ -491,6 +514,7 @@ function fixtureHashes(caseDef: CaseDef, overrides: Record<string, string>): { i
 
 function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): string[] {
   const args: string[] = [];
+  if (caseDef.id === "pad") args.push("--guest", containerPath(`${guestDir}/pad`));
   if (caseDef.id === "queue") {
     args.push("--tape", containerPath(overrides.queue_tape ?? registry.fixtures.queue_tape));
     args.push("--project", containerPath(overrides.queue_project ?? registry.fixtures.queue_project));
@@ -543,6 +567,20 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
   else {
     const reported = new Set(reference.reported ?? []);
     const improvement = reference.improvement ?? {};
+    if (measurement.case === "pad") {
+      if (reported.size) fail("reported", "none", [...reported].join(","));
+      for (const name of ["held", "sweep", "chord", "total"]) {
+        const percent = name === "total" ? 70 : 80;
+        if (improvement[name] !== percent) fail(`improvement.${name}`, percent, improvement[name] ?? "missing");
+        const limit = reference.limits[name];
+        const count = measurement.counters[name];
+        if (!Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(limit * percent))
+          fail(`limits.${name}`, "positive integer safe to scale", limit ?? "missing");
+        if (!Number.isSafeInteger(count) || count <= 0 || !Number.isSafeInteger(count * 100))
+          fail(`counters.${name}`, "positive integer safe to scale", count ?? "missing");
+      }
+      if (failures.length) return failures;
+    }
     for (const [name, limit] of Object.entries(reference.limits)) {
       if (reported.has(name)) continue;
       const percent = improvement[name];
@@ -648,6 +686,9 @@ function runCase(
   const inputs = sortedStrings(mergeInputs(fixtures.inputs, measurement.inputs));
   const failures = compare(reference.reference, measurement, inputs, digest, output.length);
   const resultObject = canonicalResult(reference.reference, reference.hash, measurement, inputs, digest, failures);
+  if (caseDef.id === "pad") {
+    resultObject.audio_fnv1a64 = Object.fromEntries(output.toString().trim().split("\n").map(line => line.split("=")));
+  }
   const text = JSON.stringify(resultObject, null, 2) + "\n";
   mkdirSync(dirname(hostPath(resultRelative)), { recursive: true });
   writeFileSync(hostPath(resultRelative), text);
@@ -793,7 +834,31 @@ function hasExpected(failures: Failure[], expected: ExpectedDifference): boolean
   });
 }
 
+function checkPadLimits() {
+  const { reference } = loadReference("03", "pad");
+  if (!reference) throw new Infra("missing Pad reference");
+  const limits = { held: 3934133, sweep: 6067831, chord: 12134396, total: 19369315 };
+  const check = (counters: Record<string, number>, baseline = reference) =>
+    compare(baseline, { ...reference, counters, output_bytes: 0 }, reference.inputs, reference.output_digest, 0);
+  if (check(limits).length) throw new Infra("Pad rejected the largest allowed counts");
+  for (const [name, limit] of Object.entries(limits)) {
+    const excess = { ...limits, [name]: limit + 1 };
+    const malformed = structuredClone(reference);
+    Object.assign(malformed.limits, { [name]: "missing" });
+    if (!hasExpected(check(excess, malformed), { field: `limits.${name}`, actual: "missing" }))
+      throw new Infra(`Pad accepted a malformed ${name} budget`);
+    const bypass = check(excess, { ...reference, reported: [name] });
+    if (!hasExpected(bypass, { field: "reported", expected: "none", actual: name }))
+      throw new Infra(`Pad accepted a report-only ${name} budget`);
+    const failures = check(excess);
+    if (failures.length !== 1 || !hasExpected(failures, { field: `counters.${name}`, expected: limit, actual: limit + 1 }))
+      throw new Infra(`Pad ${name} failed its one-instruction control`);
+    log("DIFF " + JSON.stringify(failures[0]));
+  }
+}
+
 async function commandSelfcheck(cpus: string | null) {
+  checkPadLimits();
   prepare(cpus);
   const controls: Control[] = [
     {
@@ -1024,7 +1089,7 @@ async function commandSelfcheck(cpus: string | null) {
     for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
     rejected++;
   }
-  for (const rank of ["00", "01", "16", "02"]) {
+  for (const rank of ["00", "01", "16", "02", "03"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);

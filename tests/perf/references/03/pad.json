@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "rank": "03",
+  "case": "pad",
+  "seed": 20260100,
+  "units": {
+    "chord": "guest_arm_instruction",
+    "held": "guest_arm_instruction",
+    "sweep": "guest_arm_instruction",
+    "total": "guest_arm_instruction"
+  },
+  "inputs": {
+    "pad_adapter": "sha256:9d184670384bf728311208d292afa0ba8af575f71047dc3a88bc76fc6c648b95",
+    "pad_tape": "sha256:36132a6fc4b4d66b59b261fc266354ef89d53899f88dfcbf9e28baf43899c542"
+  },
+  "limits": {
+    "chord": 15167995,
+    "held": 4917667,
+    "sweep": 7584789,
+    "total": 27670451
+  },
+  "improvement": {
+    "chord": 80,
+    "held": 80,
+    "sweep": 80,
+    "total": 70
+  },
+  "output_digest": "sha256:62fb7f2292d1e8f9aa42ac7c82cf0c8cc9d20ece8267ebcac4d74bf838105d93",
+  "provenance": {
+    "revision": "70d255954b1db7a42ff9cf39635d29a07e5e9865",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

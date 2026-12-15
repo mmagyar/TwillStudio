@@ -68,7 +68,7 @@ class StringSynthOscillator {
   
 #ifdef TWILL_VITA_NEON
   struct FourVoices {
-    float32x4_t target[5];
+    float32x4_t target_frequency, target_gains;
     float32x4_t phase, next, value[5];
     int32x4_t segment;
     size_t size = 0;
@@ -98,35 +98,46 @@ class StringSynthOscillator {
 
   static bool RenderFour(const float* freq, const float* reg, float* out, float* aux,
                          size_t size, FourVoices& cache) {
-    for (int i = 0; i < 4; ++i) {
-      if (freq[i] * 8.0f > 0.5f) {
-        cache.size = 0;
-        return false;
-      }
+    auto all = [](uint32x4_t mask) {
+      auto pair = vand_u32(vget_low_u32(mask), vget_high_u32(mask));
+      return vget_lane_u32(vpmin_u32(pair, pair), 0) != 0;
+    };
+    const auto frequencies = vmulq_n_f32(vld1q_f32(freq), 8.0f);
+    if (!all(vcleq_f32(frequencies, vdupq_n_f32(0.5f)))) {
+      cache.size = 0;
+      return false;
     }
     auto phase = cache.phase;
     auto next = cache.next;
     auto segment = cache.segment;
-    auto& value = cache.value;
-    float32x4_t step[] = {vmulq_n_f32(vld1q_f32(freq), 8.0f),
-                          vdupq_n_f32((reg[0] + 2.0f * reg[1]) * 0.25f),
-                          vdupq_n_f32((reg[2] - reg[1] + 2.0f * reg[3]) * 0.25f),
-                          vdupq_n_f32((reg[4] - reg[3] + 2.0f * reg[5]) * 0.25f),
-                          vdupq_n_f32((reg[6] - reg[5]) * 0.25f)};
-    bool settled = cache.size == size;
-    for (int i = 0; settled && i < 5; ++i) {
-      auto match = vreinterpretq_u64_u32(vceqq_f32(step[i], cache.target[i]));
-      settled = (match[0] & match[1]) == UINT64_MAX;
-    }
+    auto frequency = cache.value[0];
+    auto gain8 = cache.value[1];
+    auto gain4 = cache.value[2];
+    auto gain2 = cache.value[3];
+    auto gain1 = cache.value[4];
+    const float32x4_t registration = {
+        reg[0] + 2.0f * reg[1],
+        reg[2] - reg[1] + 2.0f * reg[3],
+        reg[4] - reg[3] + 2.0f * reg[5],
+        reg[6] - reg[5]};
+    const auto gains = vmulq_n_f32(registration, 0.25f);
+    const bool settled = cache.size == size &&
+        all(vandq_u32(vceqq_f32(frequencies, cache.target_frequency),
+                      vceqq_f32(gains, cache.target_gains)));
+    float32x4_t step[5];
     if (!settled) {
-      cache.size = size;
+      cache.target_frequency = frequencies;
+      cache.target_gains = gains;
+      step[0] = frequencies;
+      for (int i = 0; i < 4; ++i) step[i + 1] = vdupq_n_f32(gains[i]);
+      auto unchanged = vdupq_n_u32(UINT32_MAX);
       for (int i = 0; i < 5; ++i) {
-        cache.target[i] = step[i];
-        for (int k = 0; k < 4; ++k) {
-          step[i][k] = (step[i][k] - value[i][k]) / float(size);
-          if (value[i][k] + step[i][k] != value[i][k]) cache.size = 0;
-        }
+        auto value = cache.value[i];
+        auto delta = vsubq_f32(step[i], value);
+        step[i] = delta / float(size);
+        unchanged = vandq_u32(unchanged, vceqq_f32(vaddq_f32(value, step[i]), value));
       }
+      cache.size = all(unchanged) ? size : 0;
     }
     float32x4_t half, quarter, eighth;
     auto update_offsets = [&] {
@@ -138,46 +149,61 @@ class StringSynthOscillator {
     for (size_t j = 0; j < size; ++j) {
       auto current = next;
       next = vdupq_n_f32(0);
-      if (!settled) for (int i = 0; i < 5; ++i) value[i] = vaddq_f32(value[i], step[i]);
-      phase = vaddq_f32(phase, value[0]);
+      if (!settled) {
+        frequency = vaddq_f32(frequency, step[0]);
+        gain8 = vaddq_f32(gain8, step[1]);
+        gain4 = vaddq_f32(gain4, step[2]);
+        gain2 = vaddq_f32(gain2, step[3]);
+        gain1 = vaddq_f32(gain1, step[4]);
+      }
+      phase = vaddq_f32(phase, frequency);
       auto upcoming = vcvtq_s32_f32(phase);
-      auto equal = vreinterpretq_u64_u32(vceqq_s32(upcoming, segment));
-      if ((vgetq_lane_u64(equal, 0) & vgetq_lane_u64(equal, 1)) != UINT64_MAX) {
-        for (int k = 0; k < 4; ++k) {
-          if (upcoming[k] == segment[k]) continue;
+      if (!all(vceqq_s32(upcoming, segment))) {
+        auto correct = [&](int k) {
+          if (upcoming[k] == segment[k]) return;
           float jump = 0;
           if (upcoming[k] == 8) {
             phase[k] -= 8;
             upcoming[k] = 0;
-            jump -= value[1][k];
+            jump -= gain8[k];
           }
-          if (!(upcoming[k] & 3)) jump -= value[2][k];
-          if (!(upcoming[k] & 1)) jump -= value[3][k];
-          jump -= value[4][k];
+          if (!(upcoming[k] & 3)) jump -= gain4[k];
+          if (!(upcoming[k] & 1)) jump -= gain2[k];
+          jump -= gain1[k];
           if (jump != 0) {
-            float t = (phase[k] - float(upcoming[k])) / value[0][k];
+            float t = (phase[k] - float(upcoming[k])) / frequency[k];
             current[k] += stmlib::ThisBlepSample(t) * jump;
             next[k] += stmlib::NextBlepSample(t) * jump;
           }
-        }
+        };
+        correct(0);
+        correct(1);
+        correct(2);
+        correct(3);
         segment = upcoming;
         update_offsets();
       }
       auto saw = [&](float32x4_t offset, float32x4_t gain) {
         return vmulq_f32(vsubq_f32(phase, offset), gain);
       };
-      next = vmlaq_n_f32(next, vmulq_f32(vsubq_f32(phase, vdupq_n_f32(4.0f)), value[1]), 0.125f);
-      next = vmlaq_n_f32(next, saw(half, value[2]), 0.25f);
-      next = vmlaq_n_f32(next, saw(quarter, value[3]), 0.5f);
-      next = vaddq_f32(next, saw(eighth, value[4]));
-      auto pair = vmla_n_f32(vdup_n_f32(0), vget_low_f32(current), 2.0f);
-      pair = vmla_n_f32(pair, vget_high_f32(current), 2.0f);
+      next = vmlaq_f32(next, saw(vdupq_n_f32(4.0f), gain8), vdupq_n_f32(0.125f));
+      next = vmlaq_f32(next, saw(half, gain4), vdupq_n_f32(0.25f));
+      next = vmlaq_f32(next, saw(quarter, gain2), vdupq_n_f32(0.5f));
+      next = vaddq_f32(next, saw(eighth, gain1));
+      auto doubled = vaddq_f32(current, current);
+      auto pair = vadd_f32(vdup_n_f32(0), vget_low_f32(doubled));
+      pair = vadd_f32(pair, vget_high_f32(doubled));
       out[j] = pair[0];
       aux[j] = pair[1];
     }
     cache.phase = phase;
     cache.next = next;
     cache.segment = segment;
+    cache.value[0] = frequency;
+    cache.value[1] = gain8;
+    cache.value[2] = gain4;
+    cache.value[3] = gain2;
+    cache.value[4] = gain1;
     return true;
   }
 #endif
