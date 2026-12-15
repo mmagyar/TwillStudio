@@ -1206,16 +1206,13 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     v.params.envelope = 1;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
     PluckSpanBatch batch;
-    const bool pluck = model == 19;
-    for (int j = start; j < batch_size_; ++j) {
+    if (v.track < 0) {
+      for (int j = start; j < batch_size_; ++j) job_out_[k * batch_size_ + j].tl = -1;
+      return;
+    }
+    batch.render_span(v.synth, v.params, model, v, start, batch_size_, n, clock_, main,
+                      [&](int j, uint64_t voice_clock, const float* mono) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
-      if (v.track < 0) {
-        out.tl = -1;
-        continue;
-      }
-      const uint64_t voice_clock = PluckSpanBatch::grid_clock(clock_, j, n);
-      const float* mono =
-          batch.render(v.synth, v.params, main, pluck, v, start, j, batch_size_, n, voice_clock);
       float peak = 0;
 #ifdef TWILL_VITA_NEON
       if (mono != main)
@@ -1242,7 +1239,12 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         v.quiet = v.last_peak < kQuietLevel ? v.quiet + 1 : 0;
         if (v.quiet > kQuietBlocksToFree || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;
       }
-    }
+      if (v.track < 0) {
+        for (int rest = j + 1; rest < batch_size_; ++rest) job_out_[k * batch_size_ + rest].tl = -1;
+        return false;
+      }
+      return true;
+    });
     return;
   }
   for (int j = start; j < batch_size_; ++j) {

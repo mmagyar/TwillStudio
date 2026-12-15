@@ -133,12 +133,26 @@ class PluckSpanBatch {
 #if defined(__GNUC__)
   __attribute__((always_inline))
 #endif
-  inline const float* render(PlaitsVoice& synth, const MacroParams& params, float* scalar_out, bool pluck,
-                             const VoiceState& voice, int start, int j, int batch_size, int grid_samples,
-                             uint64_t grid_clock) {
-    return batch_.render(synth, params, scalar_out,
-                         PluckGridBatch::Input{pluck, j != start, batch_size - j, grid_samples, voice.gate,
-                                               voice.quiet, grid_clock, voice.started});
+  static inline PluckGridBatch::Input make_input(bool pluck, const VoiceState& voice, int start, int j,
+                                          int batch_size, int grid_samples, uint64_t grid_clock) {
+    return PluckGridBatch::Input{pluck, j != start, batch_size - j, grid_samples, voice.gate, voice.quiet,
+                                 grid_clock, voice.started};
+  }
+
+  template <typename VoiceState, typename GridFn>
+#if defined(__GNUC__)
+  __attribute__((always_inline))
+#endif
+  inline void render_span(PlaitsVoice& synth, const MacroParams& params, int model, const VoiceState& voice,
+                          int start, int batch_size, int grid_samples, uint64_t clock, float* scalar_out,
+                          GridFn&& on_grid) {
+    const bool pluck = model == 19;
+    for (int j = start; j < batch_size; ++j) {
+      const uint64_t voice_clock = grid_clock(clock, j, grid_samples);
+      const float* mono = batch_.render(
+          synth, params, scalar_out, make_input(pluck, voice, start, j, batch_size, grid_samples, voice_clock));
+      if (!on_grid(j, voice_clock, mono)) return;
+    }
   }
 
  private:

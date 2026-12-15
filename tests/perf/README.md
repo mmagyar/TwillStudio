@@ -158,10 +158,10 @@ The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation
 The host scalar path renders the tape directly and produces the main, continuation and edge sample digests.
 The ARM guest embeds the same tape, renders with `twill::PlaitsVoice` and `plaits::StringEngine`, and reports its digests.
 The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`PluckSpanBatch`) and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
-The guest reports the production `perf::read` counters.
-The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
+The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, grouped and scalar counts, and output equality against a scalar voice.
+The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any failed or missing resumed-span check, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
 The reference limits were measured at revision `f61f891` with its fixed eight-grid grouping policy, replayed through the same tape and rank 02 guest harness.
-The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 619,585,366.
+The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 617,293,001.
 `pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
 `pluck_scalar_grids` must not exceed the reference count, and `guest_instructions` must satisfy the 95% limit.
 `pluck_grids` and the three frame counters must match the reference exactly.
@@ -200,11 +200,11 @@ The master render has no instruction limit because the host path does not build 
 | `pluck_fallback_ring` | grid | scalar grids rejected by the ring limit |
 | `pluck_fallback_tail` | grid | scalar grids rejected by the fixed run remainder in the base policy; the variable span batch never emits it |
 | `pluck_fallback_retry` | grid | scalar grids rejected after a prior failed grouping attempt in the base policy; the variable span batch never emits it |
-| `pluck_fallback_unsupported` | grid | scalar grids whose patch cannot use grouped string rendering |
-| `pluck_fallback_trigger` | grid | scalar grids rejected by a trigger edge or unpatch |
+| `pluck_fallback_unsupported` | grid | scalar grids whose patch cannot use grouped string rendering, including Engine macro-span scalar grids |
+| `pluck_fallback_trigger` | grid | scalar grids rejected by trigger state, missing random state or low harmonics |
 | `pluck_fallback_noise` | grid | scalar grids rejected while string noise excitation remains |
 | `pluck_fallback_unprepared` | grid | scalar grids rejected because a string was unprepared |
-| `pluck_fallback_params` | grid | scalar grids rejected because a string parameter changed |
+| `pluck_fallback_params` | grid | scalar grids rejected because a string parameter or active note changed |
 | `pluck_fallback_ratio` | grid | scalar grids rejected because a string ratio differed from one |
 | `pluck_fallback_noise_amount` | grid | scalar grids rejected because noise amount was nonzero |
 | `pluck_fallback_moving` | grid | scalar grids rejected because the delay was still moving |

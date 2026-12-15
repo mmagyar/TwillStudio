@@ -1033,7 +1033,8 @@ GuestManifest read_manifest(const std::string& path) {
   return manifest;
 }
 
-uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, std::string* full_output = nullptr) {
+uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, std::string* full_output = nullptr,
+                    bool allow_missing_digest = false) {
   const GuestManifest manifest = read_manifest(manifest_path);
   const std::string stdout_path = manifest_path + ".guest-out";
   const std::string stderr_path = manifest_path + ".guest-err";
@@ -1083,7 +1084,14 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, st
     at = guest_out.find("guest_digest=");
     source = &guest_out;
   }
-  if (at == std::string::npos) infra("audio-kernel: the guest printed no digest");
+  if (at == std::string::npos) {
+    if (allow_missing_digest) {
+      digest_out.clear();
+      std::remove(count_path.c_str());
+      return 0;
+    }
+    infra("audio-kernel: the guest printed no digest");
+  }
   digest_out = source->substr(at + 13, 16);
   if (digest_out.size() != 16) infra("audio-kernel: the guest digest is malformed: %s", source->c_str());
 
@@ -1218,8 +1226,8 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
   uint32_t last_section = 0;
   bool seen_size7 = false, seen_size8 = false, seen_size9 = false;
   bool seen_retrigger = false, seen_release = false, seen_pan = false;
-  bool pan_seen[8] = {};
-  float last_gl[8] = {}, last_gr[8] = {};
+  bool pan_seen[3][8] = {};
+  float last_gl[3][8] = {}, last_gr[3][8] = {};
   for (uint32_t si = 0; si < count; ++si) {
     PluckSpan e;
     read_pluck_span(data, si, e);
@@ -1227,9 +1235,6 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
         e.section < last_section)
       fail("pluck: bad span %u in %s", si, tape_path.c_str());
     last_section = e.section;
-    if (e.size == 7) seen_size7 = true;
-    if (e.size == 8) seen_size8 = true;
-    if (e.size == 9) seen_size9 = true;
     twill::MacroParams p;
     p.note = e.note;
     p.harmonics = e.harmonics;
@@ -1247,26 +1252,24 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
     p.envelope = e.envelope;
     twill::PlaitsVoice& v = *voices[e.job];
     State& st = states[e.job];
+    bool retrigger = false;
     if (e.started != st.started) {
-      if (st.started != ~0ull) seen_retrigger = true;
+      if (st.started != ~0ull) retrigger = true;
       v.note_on();
       st.started = e.started;
       st.retired = false;
     }
-    if (pan_seen[e.job] && (last_gl[e.job] != e.gl || last_gr[e.job] != e.gr)) seen_pan = true;
-    pan_seen[e.job] = true;
-    last_gl[e.job] = e.gl;
-    last_gr[e.job] = e.gr;
     if (e.section == 1) st.retired = false;
     st.gate = e.gate;
     st.quiet = e.quiet;
+    if (st.retired) continue;
+    bool span_rendered = false;
     twill::PluckSpanBatch batch;
-    for (int j = 0; j < e.size; ++j) {
-      if (st.retired) break;
+    float main[12];
+    batch.render_span(v, p, e.engine, st, 0, e.size, e.n, e.clock, main,
+                      [&](int, uint64_t grid_clock, const float* mono) {
       if (out_pos + 12 > kPluckMaxFrames) fail("pluck: the tape exceeds the output bound");
-      float main[12];
-      const uint64_t grid_clock = twill::PluckSpanBatch::grid_clock(e.clock, j, e.n);
-      const float* mono = batch.render(v, p, main, false, st, 0, j, e.size, e.n, grid_clock);
+      span_rendered = true;
       float peak = 0;
       for (int i = 0; i < 12; ++i) {
         samples[2 * (out_pos + i)] = mono[i] * e.gl;
@@ -1287,6 +1290,18 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
         if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.started > twill::kMaxRingSamples)
           st.retired = true;
       }
+      return !st.retired;
+    });
+    if (!span_rendered) continue;
+    if (e.size == 7) seen_size7 = true;
+    if (e.size == 8) seen_size8 = true;
+    if (e.size == 9) seen_size9 = true;
+    if (retrigger) seen_retrigger = true;
+    if (e.section == 2) {
+      if (pan_seen[2][e.job] && (last_gl[2][e.job] != e.gl || last_gr[2][e.job] != e.gr)) seen_pan = true;
+      pan_seen[2][e.job] = true;
+      last_gl[2][e.job] = e.gl;
+      last_gr[2][e.job] = e.gr;
     }
   }
   if (!seen_size7 || !seen_size8 || !seen_size9 || !seen_retrigger || !seen_release || !seen_pan)
@@ -1316,9 +1331,12 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
 
   std::string guest_output;
   std::string guest_digest;
-  const uint64_t instructions = run_guest(guest_path, guest_digest, &guest_output);
-  if (pluck_token(guest_output, "pluck_error") != "")
-    fail("pluck: the guest could not read its tape: %s", guest_output.c_str());
+  const uint64_t instructions = run_guest(guest_path, guest_digest, &guest_output, true);
+  const std::string pluck_error = pluck_token(guest_output, "pluck_error");
+  if (!pluck_error.empty()) fail("pluck: the guest reported pluck_error=%s", pluck_error.c_str());
+  if (guest_digest.empty()) fail("pluck: the guest printed no digest: %s", guest_output.c_str());
+  if (pluck_token(guest_output, "pluck_resume_ok") != "1")
+    fail("pluck: the resumed span self-check failed: %s", guest_output.c_str());
   const std::string guest_cont = pluck_token(guest_output, "guest_continuation");
   const std::string guest_edge = pluck_token(guest_output, "guest_edge");
   if (guest_digest != hex64(main_hash))
