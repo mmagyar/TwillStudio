@@ -48,7 +48,7 @@ __attribute__((noinline)) void print_error(const char* label, int stage) {
   semihost_write0(g_text);
 }
 
-alignas(16) unsigned char g_engine_storage[7][sizeof(Engine)];
+alignas(16) unsigned char g_engine_storage[8][sizeof(Engine)];
 alignas(16) unsigned char g_voice_storage[2][sizeof(PlaitsVoice)];
 alignas(16) float g_out[2 * 192];
 alignas(16) float g_ref[192];
@@ -183,20 +183,30 @@ int engine_scalar_fallback_check() {
 }
 
 int engine_non_pluck_check() {
-  Engine* engine = make_engine_for(5, 0.5f, 8, twill::FilterType::Off);
+  Engine* split = make_engine_for(5, 0.5f, 8, twill::FilterType::Off);
   twill::perf::reset();
-  for (int pos = 0; pos < 192; pos += 6) engine->render(g_out + 2 * pos, 6, false);
+  for (int pos = 0; pos < 192; pos += 6) split->render(g_out + 2 * pos, 6, false);
   if (twill::perf::read(twill::perf::kPluckScalarGrids) != 0) return 1;
   if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 0) return 2;
   if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 0) return 3;
   if (twill::perf::read(twill::perf::kPluckGroupAttempts) != 0) return 4;
+  if (twill::perf::read(twill::perf::kPluckFallbackWarmup) != 0) return 5;
+  Engine* whole = make_engine_for(7, 0.5f, 8, twill::FilterType::Off);
+  twill::perf::reset();
+  whole->render(g_out, 192, false);
+  if (twill::perf::read(twill::perf::kPluckScalarGrids) != 0) return 6;
+  if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 0) return 7;
+  if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 0) return 8;
+  if (twill::perf::read(twill::perf::kPluckGroupAttempts) != 0) return 9;
+  if (twill::perf::read(twill::perf::kPluckFallbackWarmup) != 0) return 10;
+  if (!has_variation(g_out, 2 * 192)) return 11;
   return 0;
 }
 
 int engine_filter_fallback_check() {
   Engine* engine = make_engine_for(6, 0.5f, 19, twill::FilterType::LowHighPass);
   twill::perf::reset();
-  for (int pos = 0; pos < 192; pos += 12) engine->render(g_out + 2 * pos, 12, false);
+  engine->render(g_out, 192, false);
   if (twill::perf::read(twill::perf::kPluckScalarGrids) != 16) return 1;
   if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 16) return 2;
   if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 0) return 3;
