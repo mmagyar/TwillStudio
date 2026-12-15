@@ -572,7 +572,14 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
       for (const name of ["held", "sweep", "chord", "total"]) {
         const percent = name === "total" ? 70 : 80;
         if (improvement[name] !== percent) fail(`improvement.${name}`, percent, improvement[name] ?? "missing");
+        const limit = reference.limits[name];
+        const count = measurement.counters[name];
+        if (!Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(limit * percent))
+          fail(`limits.${name}`, "positive integer safe to scale", limit ?? "missing");
+        if (!Number.isSafeInteger(count) || count <= 0 || !Number.isSafeInteger(count * 100))
+          fail(`counters.${name}`, "positive integer safe to scale", count ?? "missing");
       }
+      if (failures.length) return failures;
     }
     for (const [name, limit] of Object.entries(reference.limits)) {
       if (reported.has(name)) continue;
@@ -836,6 +843,10 @@ function checkPadLimits() {
   if (check(limits).length) throw new Infra("Pad rejected the largest allowed counts");
   for (const [name, limit] of Object.entries(limits)) {
     const excess = { ...limits, [name]: limit + 1 };
+    const malformed = structuredClone(reference);
+    Object.assign(malformed.limits, { [name]: "missing" });
+    if (!hasExpected(check(excess, malformed), { field: `limits.${name}`, actual: "missing" }))
+      throw new Infra(`Pad accepted a malformed ${name} budget`);
     const bypass = check(excess, { ...reference, reported: [name] });
     if (!hasExpected(bypass, { field: "reported", expected: "none", actual: name }))
       throw new Infra(`Pad accepted a report-only ${name} budget`);
