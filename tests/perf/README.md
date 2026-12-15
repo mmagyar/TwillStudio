@@ -20,10 +20,12 @@ The containers run with `--network none`.
 ./tools/perf check 00                    # one registered rank
 ./tools/perf check 01                    # voice dispatch and the demo cost tape
 ./tools/perf check 16                    # the render deadline trace
+./tools/perf check 02                    # Pluck vector grouping and the demo master output
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
 ./tools/perf verify 16
+./tools/perf verify 02
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
 ./tools/perf list                        # registered and pending ranks
@@ -144,6 +146,33 @@ Each tape line is the deterministic cost estimate from a preceding unmeasured id
 - `dispatch-expected.txt` is the independent expected output; the output digest and all integer counters
   gate the case. Elapsed time, host cycles and thread scheduling are not recorded.
 
+## The rank 02 cases
+
+The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation and edge comparison.
+`tests/perf/fixtures/02/pluck-tape.bin` holds 2,683 spans and 210,468 grids of 12 samples, using the warmed song state before bar 5.
+
+- The main section records the 2,668 production spans from bars 5–8, including 7-, 8- and 9-grid spans, note releases and retriggers.
+- The continuation section renders one 7-, 8- or 9-grid span per job from the state at the 460,800-frame boundary.
+- The edge section changes note, gate and pan, including 7-, 8- and 9-grid spans, retriggers and releases.
+
+The host scalar path renders the tape directly and produces the main, continuation and edge sample digests.
+The ARM guest embeds the same tape, renders with `twill::PlaitsVoice` and `plaits::StringEngine`, and reports its digests.
+The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`PluckSpanBatch`) and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
+The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output equality against a scalar voice.
+It also checks unsupported modulated patches, a low-harmonics patch, a string-noise trigger rejection and `record_scalar_unsupported()` counter deltas.
+A second guest links the production `Engine`, `Dispatch`, `Snapshot` and project code and runs macro callbacks. It compares the model-19 grouped fast path with an independent scalar voice, splits callbacks and checks the scalar and unsupported counts, confirms split and whole-grid model-8 callbacks leave those counters and warmup unchanged, confirms one filtered model-19 callback records every grid, and calls the resumed `Engine::render_span` fast path and low-harmonics scalar path with `start` 3.
+The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any failed or missing guest self-check, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
+The reference limits were measured at revision `f61f891` with its fixed eight-grid grouping policy, replayed through the same tape and rank 02 guest harness.
+The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 621,689,951.
+`pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
+`pluck_scalar_grids` must not exceed the reference count, and `guest_instructions` must satisfy the 95% limit.
+`pluck_grids` and the three frame counters must match the reference exactly.
+`pluck-expected.txt` is the frozen expected digest file written by the host scalar path.
+
+`pluck-master` renders the full eight-bar Demo song at 48 kHz stereo through the production `Engine` without workers.
+It compares the complete master digest with `pluck-master-expected.txt` and writes the master samples to the case output.
+The master render has no instruction limit because the host path does not build the Vita NEON engine.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -163,6 +192,29 @@ Each tape line is the deterministic cost estimate from a preceding unmeasured id
 | `queue_events_applied` | tape event | events applied from the tape |
 | `note_events` | note | `Engine::Observer::note_on` calls |
 | `audio_frames` | frame | rendered stereo frames |
+| `pluck_grouped_grids` | grid | grids emitted from a grouped `run_strings` buffer |
+| `pluck_scalar_grids` | grid | grids rendered one at a time |
+| `pluck_grids` | grid | total grids across the main, continuation and edge sections, derived as grouped plus scalar grids |
+| `pluck_group_attempts` | group attempt | calls made to grouped `run_strings` |
+| `pluck_fallback_warmup` | grid | scalar grids rejected because the span warmup was incomplete |
+| `pluck_fallback_gate` | grid | scalar grids rejected by the gate guard |
+| `pluck_fallback_quiet` | grid | scalar grids rejected by the quiet guard |
+| `pluck_fallback_ring` | grid | scalar grids rejected by the ring limit |
+| `pluck_fallback_tail` | grid | scalar grids rejected by the fixed run remainder in the base policy; the variable span batch never emits it |
+| `pluck_fallback_retry` | grid | scalar grids rejected after a prior failed grouping attempt in the base policy; the variable span batch never emits it |
+| `pluck_fallback_unsupported` | grid | scalar grids whose patch cannot use grouped string rendering, including Engine macro-span scalar grids |
+| `pluck_fallback_trigger` | grid | scalar grids rejected by trigger state or missing random state |
+| `pluck_fallback_noise` | grid | scalar grids rejected while string noise excitation remains |
+| `pluck_fallback_unprepared` | grid | scalar grids rejected because a string was unprepared |
+| `pluck_fallback_params` | grid | scalar grids rejected because a string parameter or active note changed |
+| `pluck_fallback_ratio` | grid | scalar grids rejected because a string ratio differed from one |
+| `pluck_fallback_noise_amount` | grid | scalar grids rejected because noise amount was nonzero |
+| `pluck_fallback_moving` | grid | scalar grids rejected because the delay was still moving |
+| `pluck_fallback_short` | grid | scalar grids rejected because the delay was too short |
+| `pluck_fallback_sum` | grid | sum of the fallback reason counters, derived from `perf::read` values |
+| `pluck_main_frames` | frame | stereo frames rendered from the main tape section |
+| `pluck_continuation_frames` | frame | stereo frames rendered from the continuation tape section |
+| `pluck_edge_frames` | frame | stereo frames rendered from the edge tape section |
 | `host_frames` | frame | frames the host sampler kernel returned |
 | `guest_instructions` | guest ARM instruction | executed guest instructions in the marked kernel |
 | `deadline_misses` | block | serial trace blocks whose elapsed ticks exceed the budget |
@@ -241,8 +293,11 @@ A result has no timestamp, host name, path, runtime or live clock value.
 }
 ```
 
-`limits` holds the exact integer limits copied from the reference.
-Comparison is exact; there is no tolerance, retry or slower-result acceptance.
+`limits` holds the integer limits copied from the reference.
+A counter listed in `reported` may change in either direction.
+A counter listed in `improvement` must satisfy `candidate × 100 ≤ limit × percent`.
+Every other counter must match exactly.
+There is no tolerance, retry or slower-result acceptance.
 
 A failed check prints one readable line and one machine-readable line per difference:
 
@@ -253,7 +308,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs nine mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
+`./tools/perf selfcheck` runs fourteen mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
@@ -266,8 +321,13 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
 | Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,412,210 → 1,527,514, `counters.demo_batch_max_ticks` 3,910 → 4,335, `counters.demo_claims` 12,529 → 9,034, and the output digest |
 | Missing demo cost tape | Rank 01 demo cost path absent | `inputs.demo_costs` expected hash, actual `missing` |
+| Altered pluck sample | One low bit flipped in the Pluck host output | `output_digest` differs from the reference |
+| Altered master sample | One low bit flipped in the Demo master output | `output_digest` differs from the reference |
+| Missing pluck tape | Rank 02 Pluck tape path absent | `inputs.pluck_tape` expected hash, actual `missing` |
+| Pluck over instruction budget | Reported guest instruction count exceeds the 95% limit | `counters.guest_instructions` expected `753,678,114`, actual `753,678,115` |
+| Pluck scalar grid regression | Reported scalar grids exceed the reference limit | `counters.pluck_scalar_grids` expected `34,004`, actual `34,005` |
 
-The command then reruns ranks 00, 01 and 16 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16 and 02 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -279,6 +339,8 @@ The reference file of each case also pins its input hashes:
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
 | `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
+| `references/02/pluck.json` | `1d62b82a81f8c0760d70af19cdcd28b84fb0370fda218c7275c306d7b25191c1` |
+| `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
 
 ## Runner profiles
 

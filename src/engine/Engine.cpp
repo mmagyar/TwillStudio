@@ -1,4 +1,5 @@
 #include "engine/Engine.h"
+#include "engine/PluckBatch.h"
 #include "engine/SamplerRun.h"
 #include "perf/Counters.h"
 #ifdef TWILL_VITA_NEON
@@ -19,9 +20,6 @@ namespace twill {
 namespace {
 
 constexpr float kGlideSeconds = 0.06f;
-constexpr float kQuietLevel = 1e-4f;
-constexpr int kQuietBlocksToFree = Engine::kSampleRate / 10 / Engine::kSubBlock;  // 100 ms of silence
-constexpr int kMaxRingSamples = Engine::kSampleRate * 10;  // a released voice is freed after 10 s
 constexpr float kChokeSeconds = 0.005f;
 constexpr float kAudibleTail = 0.03f;  // -30 dB
 
@@ -1207,33 +1205,14 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     v.params.level = 1;
     v.params.envelope = 1;
     v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
-#ifdef TWILL_VITA_NEON
-    constexpr int run = PlaitsVoice::kStringBlocks;
-    float packed[run * kSubBlock];
-    int buffered = 0;
-    bool attempt = model == 19 && v.params.fm_amount == 0 &&
-                   v.params.timbre_amount == 0 && v.params.morph_amount == 0;
-#endif
-    for (int j = start; j < batch_size_; ++j) {
+    PluckSpanBatch batch;
+    if (v.track < 0) {
+      for (int j = start; j < batch_size_; ++j) job_out_[k * batch_size_ + j].tl = -1;
+      return;
+    }
+    batch.render_span(v.synth, v.params, model, v, start, batch_size_, n, clock_, main,
+                      [&](int j, uint64_t voice_clock, const PluckGridBatch::Input&, const float* mono) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
-      if (v.track < 0) {
-        out.tl = -1;
-        continue;
-      }
-#ifdef TWILL_VITA_NEON
-      if (!buffered && attempt && j >= start + PlaitsVoice::kStringWarmup && j + run <= batch_size_ &&
-          (v.gate <= 0 || v.gate > run * n) && v.quiet <= kQuietBlocksToFree - run &&
-          clock_ + uint64_t((j + run) * n) - v.started <= uint64_t(kMaxRingSamples)) {
-        attempt = v.synth.run_strings(packed);
-        if (attempt) buffered = run;
-      }
-      const float* mono = main;
-      if (buffered) {
-        mono = packed + (run - buffered) * kSubBlock;
-        --buffered;
-      } else
-#endif
-        v.synth.render_span(v.params, main, nullptr, j != start);
       float peak = 0;
 #ifdef TWILL_VITA_NEON
       if (mono != main)
@@ -1253,7 +1232,6 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       out.meter = std::max(std::fabs(peak * gl), std::fabs(peak * gr));
       v.last_peak = std::max(peak, v.block_peak);
       v.block_peak = 0;
-      const uint64_t voice_clock = clock_ + uint64_t(j * n);
       if (v.gate > 0) {
         v.gate -= n;
         if (v.gate <= 0) release(v, voice_clock);
@@ -1261,7 +1239,12 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         v.quiet = v.last_peak < kQuietLevel ? v.quiet + 1 : 0;
         if (v.quiet > kQuietBlocksToFree || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;
       }
-    }
+      if (v.track < 0) {
+        for (int rest = j + 1; rest < batch_size_; ++rest) job_out_[k * batch_size_ + rest].tl = -1;
+        return false;
+      }
+      return true;
+    });
     return;
   }
   for (int j = start; j < batch_size_; ++j) {
@@ -1298,6 +1281,10 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       p.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
       v.params = p;
       v.synth.render(p, main, aux, n);
+#ifdef TWILL_VITA_NEON
+      if (model == 19 && v.instrument == InstrumentType::Macro && grid_end)
+        PluckGridBatch::record_scalar_unsupported();
+#endif
       for (int i = 0; i < n; ++i) {
         const float x = set.macro.output == MacroOutput::Main ? main[i]
                         : set.macro.output == MacroOutput::Aux ? aux[i]

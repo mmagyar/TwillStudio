@@ -32,7 +32,11 @@
 
 namespace twill {
 
+class PluckSpanBatch;
+
 class Engine {
+  friend class PluckSpanBatch;
+
  public:
   static constexpr int kSampleRate = PlaitsVoice::kSampleRate;
   static constexpr int kSubBlock = PlaitsVoice::kBlockSize;  // scheduling resolution, 0.25 ms

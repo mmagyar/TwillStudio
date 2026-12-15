@@ -199,10 +199,10 @@ class Voice {
       size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr);
   void ContinueMain(float trigger, Frame* frames, WaveInput* pending);
 #ifdef TWILL_VITA_NEON
-  bool RunStrings(float trigger, float* samples) {
+  int StringRejectReason() const { return string_engine_.RejectReason(held_.params); }
+  bool RunStrings(float trigger, float* samples, int blocks) {
     if (previous_engine_index_ != 19 || string_engine_.post_processing_settings.out_gain >= 0) return false;
-    constexpr int blocks = StringEngine::kRunBlocks;
-    if (!string_engine_.Run(held_.params, samples)) return false;
+    if (!string_engine_.Run(held_.params, samples, blocks)) return false;
     Modulations mod = {};
     mod.trigger_patched = true;
     mod.trigger = trigger;

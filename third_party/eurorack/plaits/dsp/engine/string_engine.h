@@ -52,17 +52,19 @@ class StringEngine : public Engine {
 
 #ifdef TWILL_VITA_NEON
   static constexpr int kRunBlocks = 8;
-  bool Run(const EngineParameters& p, float* out);
+  bool Run(const EngineParameters& p, float* out, int blocks);
+  int RejectReason(const EngineParameters& p) const;
 #endif
 
  private:
 #ifdef TWILL_VITA_NEON
-  template <int blocks, int count>
-  bool Steady(const EngineParameters& p, float* out);
+  template <int count>
+  bool Steady(const EngineParameters& p, float* out, int blocks);
 #endif
   StringVoice voice_[kNumStrings];
 
   float f0_[kNumStrings];
+  float last_note_;
   DelayLine<float, 16> f0_delay_;
   int active_string_;
   float* temp_buffer_;

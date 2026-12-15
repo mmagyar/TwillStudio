@@ -29,7 +29,7 @@ const char* const kEngineNames[PlaitsVoice::kNumEngines] = {
     "Modal resonator", "Bass drum",        "Snare drum",     "Hi-hat",
 };
 
-}  // namespace
+}
 
 const char* PlaitsVoice::engine_name(int engine) {
   return engine >= 0 && engine < kNumEngines ? kEngineNames[engine] : "?";
@@ -53,10 +53,26 @@ PlaitsVoice::~PlaitsVoice() {
 }
 
 #ifdef TWILL_VITA_NEON
-bool PlaitsVoice::run_strings(float* dst) {
+namespace {
+
+bool same_synth_params(const MacroParams& a, const MacroParams& b) {
+  return a.engine == b.engine && a.note == b.note && a.harmonics == b.harmonics && a.timbre == b.timbre &&
+         a.morph == b.morph && a.decay == b.decay && a.lpg_colour == b.lpg_colour && a.fm_amount == b.fm_amount &&
+         a.timbre_amount == b.timbre_amount && a.morph_amount == b.morph_amount && a.use_lpg == b.use_lpg &&
+         a.level == b.level && a.envelope == b.envelope;
+}
+
+}
+
+int PlaitsVoice::string_reject_reason() { return voice_->StringRejectReason(); }
+bool PlaitsVoice::strings_ready(const MacroParams& p) const {
+  return string_warmup_ == 0 && have_params_ && same_synth_params(p, last_params_);
+}
+bool PlaitsVoice::run_strings(float* dst, int blocks) {
   static_assert(kStringBlocks == plaits::StringEngine::kRunBlocks);
   static_assert(kStringWarmup > plaits::kTriggerDelay + 1);
-  if (!voice_->RunStrings(gate_ ? 1.0f : 0.0f, dst)) return false;
+  if (blocks < 1 || blocks > kStringBlocks || string_warmup_ != 0) return false;
+  if (!voice_->RunStrings(gate_ ? 1.0f : 0.0f, dst, blocks)) return false;
   rendered_high_ = gate_;
   return true;
 }
@@ -75,6 +91,19 @@ void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, M
 #endif
 
 void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat) {
+#ifdef TWILL_VITA_NEON
+  if (p.engine == 19) {
+    if (!have_params_ || !same_synth_params(p, last_params_)) {
+      last_params_ = p;
+      have_params_ = true;
+      string_warmup_ = kStringWarmup;
+    }
+    if (string_warmup_ > 0) --string_warmup_;
+  } else if (have_params_) {
+    have_params_ = false;
+    string_warmup_ = 0;
+  }
+#endif
   rendered_high_ = gate_ && !retrigger_;
   retrigger_ = false;
   const float trigger = rendered_high_ ? 1.0f : 0.0f;
@@ -112,6 +141,17 @@ void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInpu
 }
 
 void PlaitsVoice::render_block(const MacroParams& p) {
+#ifdef TWILL_VITA_NEON
+  if (p.engine != 19) {
+    if (have_params_) {
+      have_params_ = false;
+      string_warmup_ = 0;
+    }
+  } else if (!have_params_ || !same_synth_params(p, last_params_)) {
+    have_params_ = false;
+    string_warmup_ = 0;
+  }
+#endif
   plaits::Patch patch = {};
   patch.note = p.note - kTuningCorrection;
   patch.harmonics = p.harmonics;

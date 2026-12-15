@@ -1,0 +1,5 @@
+twill-perf/pluck-master/1
+frames=921600
+channels=2
+sample_rate=48000
+digest=fnv1a64:4d74ba52c0451291

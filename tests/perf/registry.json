@@ -8,7 +8,10 @@
     "render_expected": "tests/perf/fixtures/16/render-expected.txt",
     "dispatch_tape": "tests/perf/fixtures/01/dispatch-tape.txt",
     "demo_costs": "tests/perf/fixtures/01/demo-costs.txt",
-    "dispatch_expected": "tests/perf/fixtures/01/dispatch-expected.txt"
+    "dispatch_expected": "tests/perf/fixtures/01/dispatch-expected.txt",
+    "pluck_tape": "tests/perf/fixtures/02/pluck-tape.bin",
+    "pluck_expected": "tests/perf/fixtures/02/pluck-expected.txt",
+    "pluck_master_expected": "tests/perf/fixtures/02/pluck-master-expected.txt"
   },
   "ranks": [
     {
@@ -23,23 +26,17 @@
         {
           "id": "audio-kernel",
           "description": "Production sampler interpolation on the host and on the pinned ARM guest.",
-          "fixtures": ["sampler_pcm"]
+          "fixtures": [
+            "sampler_pcm"
+          ]
         },
         {
           "id": "queue",
           "description": "Production engine scheduling driven by a committed transport tape.",
-          "fixtures": ["queue_tape", "queue_project"]
-        }
-      ]
-    },
-    {
-      "rank": "16",
-      "issue": 10,
-      "cases": [
-        {
-          "id": "render-trace",
-          "description": "Fixed three-block deadlines, serial and three-worker schedules, overlapping workers, shifted finish and audio trace equivalence.",
-          "fixtures": ["render_tape", "render_expected"]
+          "fixtures": [
+            "queue_tape",
+            "queue_project"
+          ]
         }
       ]
     },
@@ -50,33 +47,158 @@
         {
           "id": "dispatch",
           "description": "Cost-aware three-lane dispatch, adaptive claims, serial, balanced and single-job controls, demo cost tape and deterministic mix.",
-          "fixtures": ["dispatch_tape", "demo_costs", "dispatch_expected"]
+          "fixtures": [
+            "dispatch_tape",
+            "demo_costs",
+            "dispatch_expected"
+          ]
+        }
+      ]
+    },
+    {
+      "rank": "02",
+      "issue": 15,
+      "cases": [
+        {
+          "id": "pluck",
+          "description": "Demo bars 5-8 Pluck solo with short spans, continuation, retriggers, releases and changing pan; host scalar and ARM guest grouped rendering.",
+          "fixtures": [
+            "pluck_tape",
+            "pluck_expected"
+          ],
+          "improvement": {
+            "guest_instructions": 95,
+            "pluck_scalar_grids": 100
+          },
+          "reported": [
+            "pluck_grouped_grids",
+            "pluck_group_attempts",
+            "pluck_fallback_warmup",
+            "pluck_fallback_gate",
+            "pluck_fallback_quiet",
+            "pluck_fallback_ring",
+            "pluck_fallback_tail",
+            "pluck_fallback_retry",
+            "pluck_fallback_unsupported",
+            "pluck_fallback_trigger",
+            "pluck_fallback_noise",
+            "pluck_fallback_unprepared",
+            "pluck_fallback_params",
+            "pluck_fallback_ratio",
+            "pluck_fallback_noise_amount",
+            "pluck_fallback_moving",
+            "pluck_fallback_short",
+            "pluck_fallback_sum"
+          ]
+        },
+        {
+          "id": "pluck-master",
+          "description": "Full eight-bar Demo song master output at 48 kHz stereo.",
+          "fixtures": [
+            "pluck_master_expected"
+          ]
+        }
+      ]
+    },
+    {
+      "rank": "16",
+      "issue": 10,
+      "cases": [
+        {
+          "id": "render-trace",
+          "description": "Fixed three-block deadlines, serial and three-worker schedules, overlapping workers, shifted finish and audio trace equivalence.",
+          "fixtures": [
+            "render_tape",
+            "render_expected"
+          ]
         }
       ]
     }
   ],
   "pending": [
-    { "rank": "02", "issue": null },
-    { "rank": "03", "issue": null },
-    { "rank": "04", "issue": null },
-    { "rank": "05", "issue": null },
-    { "rank": "06", "issue": null },
-    { "rank": "07", "issue": null },
-    { "rank": "08", "issue": null },
-    { "rank": "09", "issue": null },
-    { "rank": "10", "issue": null },
-    { "rank": "11", "issue": null },
-    { "rank": "12", "issue": null },
-    { "rank": "13", "issue": null },
-    { "rank": "14", "issue": null },
-    { "rank": "15", "issue": null },
-    { "rank": "17", "issue": null },
-    { "rank": "18", "issue": 12 },
-    { "rank": "19", "issue": 13 },
-    { "rank": "20", "issue": null },
-    { "rank": "21", "issue": null },
-    { "rank": "22", "issue": null },
-    { "rank": "23", "issue": null },
-    { "rank": "24", "issue": 1 }
+    {
+      "rank": "03",
+      "issue": null
+    },
+    {
+      "rank": "04",
+      "issue": null
+    },
+    {
+      "rank": "05",
+      "issue": null
+    },
+    {
+      "rank": "06",
+      "issue": null
+    },
+    {
+      "rank": "07",
+      "issue": null
+    },
+    {
+      "rank": "08",
+      "issue": null
+    },
+    {
+      "rank": "09",
+      "issue": null
+    },
+    {
+      "rank": "10",
+      "issue": null
+    },
+    {
+      "rank": "11",
+      "issue": null
+    },
+    {
+      "rank": "12",
+      "issue": null
+    },
+    {
+      "rank": "13",
+      "issue": null
+    },
+    {
+      "rank": "14",
+      "issue": null
+    },
+    {
+      "rank": "15",
+      "issue": null
+    },
+    {
+      "rank": "17",
+      "issue": null
+    },
+    {
+      "rank": "18",
+      "issue": 12
+    },
+    {
+      "rank": "19",
+      "issue": 13
+    },
+    {
+      "rank": "20",
+      "issue": null
+    },
+    {
+      "rank": "21",
+      "issue": null
+    },
+    {
+      "rank": "22",
+      "issue": null
+    },
+    {
+      "rank": "23",
+      "issue": null
+    },
+    {
+      "rank": "24",
+      "issue": 1
+    }
   ]
 }

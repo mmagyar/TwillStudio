@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "rank": "02",
+  "case": "pluck-master",
+  "seed": 20260100,
+  "units": {
+    "audio_frames": "frame"
+  },
+  "inputs": {
+    "pluck_master_expected": "sha256:1d6a0e0320002812c8db6d9d7c03eb7a5b2d61d1d45d997c4489cc4865cf1adf"
+  },
+  "limits": {
+    "audio_frames": 921600
+  },
+  "output_digest": "sha256:99281851295d9dae79a3caa8b327380f65fcc57b9ec18023d5459a879469a43b",
+  "provenance": {
+    "revision": "f61f8910ad4e6af91adb8c19c39dba94e4c4f741",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}
