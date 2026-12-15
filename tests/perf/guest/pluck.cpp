@@ -32,7 +32,7 @@ struct State {
 
 alignas(16) unsigned char g_voice_storage[8][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_resume_storage[2][sizeof(PlaitsVoice)];
-alignas(16) unsigned char g_account_storage[2][sizeof(PlaitsVoice)];
+alignas(16) unsigned char g_account_storage[4][2][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_reject_storage[2][sizeof(PlaitsVoice)];
 PlaitsVoice* g_voices[8] = {};
 PluckSpan g_spans[kPluckMaxSpans];
@@ -203,12 +203,17 @@ uint64_t hash_output(uint64_t hash, const float* main, const float* mono) {
   return hash_block(hash, quantized);
 }
 
-uint64_t zero_hash(int blocks) {
+uint64_t constant_hash(int blocks, float value) {
   const uint64_t basis = 1469598103934665603ull;
-  float zeros[12] = {};
+  float values[12];
+  for (int i = 0; i < 12; ++i) values[i] = value;
   uint64_t hash = basis;
-  for (int i = 0; i < blocks; ++i) hash = hash_block(hash, zeros);
+  for (int i = 0; i < blocks; ++i) hash = hash_block(hash, values);
   return hash;
+}
+
+bool is_silence(uint64_t hash, int blocks) {
+  return hash == constant_hash(blocks, 0.0f) || hash == constant_hash(blocks, 1.0f / 32768.0f);
 }
 
 MacroParams check_params() {
@@ -306,8 +311,7 @@ __attribute__((noinline)) int resume_check() {
   run_span(grouped_batch, *grouped_voice, grouped_state, 19, 3, 15, 1096, grouped_hash, true);
   run_span(scalar_batch, *scalar_voice, scalar_state, 0, 3, 15, 1096, scalar_hash, false);
   if (!inputs_ok || resumed_callbacks != 12) return 6;
-  const uint64_t zero = zero_hash(20);
-  if (grouped_hash == zero || scalar_hash == zero) return 7;
+  if (is_silence(grouped_hash, 20) || is_silence(scalar_hash, 20)) return 7;
   if (grouped_hash != scalar_hash) return 8;
   if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 20) return 9;
   if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 0) return 10;
@@ -316,11 +320,27 @@ __attribute__((noinline)) int resume_check() {
 
 __attribute__((noinline)) int accounting_check() {
   const uint64_t basis = 1469598103934665603ull;
-  {
+  struct Row {
+    float fm;
+    float timbre;
+    float morph;
+    float harmonics;
+    bool nonzero;
+  };
+  const Row rows[4] = {
+      {0.5f, 0, 0, 0.5f, true},
+      {0, 0.5f, 0, 0.5f, true},
+      {0, 0, 0.5f, 0.5f, true},
+      {0, 0, 0, 0.2f, false},
+  };
+  for (int r = 0; r < 4; ++r) {
     MacroParams p = check_params();
-    p.fm_amount = 0.5f;
-    PlaitsVoice* pluck_voice = new (g_account_storage[0]) PlaitsVoice();
-    PlaitsVoice* scalar_voice = new (g_account_storage[1]) PlaitsVoice();
+    p.fm_amount = rows[r].fm;
+    p.timbre_amount = rows[r].timbre;
+    p.morph_amount = rows[r].morph;
+    p.harmonics = rows[r].harmonics;
+    PlaitsVoice* pluck_voice = new (g_account_storage[r][0]) PlaitsVoice();
+    PlaitsVoice* scalar_voice = new (g_account_storage[r][1]) PlaitsVoice();
     pluck_voice->seed_random(0x21u);
     scalar_voice->seed_random(0x21u);
     pluck_voice->note_on();
@@ -336,10 +356,12 @@ __attribute__((noinline)) int accounting_check() {
       batch.render_span(voice, p, model, state, start, size, 12, clock, main,
                         [&](int j, uint64_t grid_clock, const PluckGridBatch::Input& input, const float* mono) {
         ++grids;
+        if (j < start || j >= size) inputs_ok = false;
         if (grid_clock != clock + static_cast<uint64_t>(j) * 12) inputs_ok = false;
         if (input.pluck != (model == 19)) inputs_ok = false;
         if (input.repeat != (j != start)) inputs_ok = false;
         if (input.remaining_grids != size - j) inputs_ok = false;
+        if (input.grid_samples != 12) inputs_ok = false;
         if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
           inputs_ok = false;
         if (input.clock != grid_clock) inputs_ok = false;
@@ -353,24 +375,28 @@ __attribute__((noinline)) int accounting_check() {
       PluckSpanBatch pre_batch_a, pre_batch_b;
       run(pre_batch_a, *pluck_voice, pluck_state, 0, 0, 12, 2000, pre_a);
       run(pre_batch_b, *scalar_voice, scalar_state, 0, 0, 12, 2000, pre_b);
-      if (!inputs_ok || pre_a != pre_b) return 11;
+      if (!inputs_ok || pre_a != pre_b) return 100 + r * 20 + 1;
     }
     twill::perf::reset();
     const uint64_t grouped_before = twill::perf::read(twill::perf::kPluckGroupedGrids);
     const uint64_t scalar_before = twill::perf::read(twill::perf::kPluckScalarGrids);
     const uint64_t unsupported_before = twill::perf::read(twill::perf::kPluckFallbackUnsupported);
+    const uint64_t attempts_before = twill::perf::read(twill::perf::kPluckGroupAttempts);
+    inputs_ok = true;
     PluckSpanBatch pluck_batch, scalar_batch;
     run(pluck_batch, *pluck_voice, pluck_state, 19, 2, 6, 2000, pluck_hash);
     run(scalar_batch, *scalar_voice, scalar_state, 0, 2, 6, 2000, scalar_hash);
-    if (!inputs_ok) return 12;
-    if (pluck_hash != scalar_hash || pluck_hash == zero_hash(4)) return 13;
-    if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 0) return 14;
-    if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 4) return 15;
-    if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) - unsupported_before != 4) return 16;
+    if (!inputs_ok) return 100 + r * 20 + 2;
+    if (pluck_hash != scalar_hash) return 100 + r * 20 + 3;
+    if (rows[r].nonzero && is_silence(pluck_hash, 4)) return 100 + r * 20 + 4;
+    if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 0) return 100 + r * 20 + 5;
+    if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 4) return 100 + r * 20 + 6;
+    if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) - unsupported_before != 4)
+      return 100 + r * 20 + 7;
+    if (twill::perf::read(twill::perf::kPluckGroupAttempts) - attempts_before != 0) return 100 + r * 20 + 8;
   }
   {
     MacroParams p = check_params();
-    p.harmonics = 0.2f;
     PlaitsVoice* pluck_voice = new (g_reject_storage[0]) PlaitsVoice();
     PlaitsVoice* scalar_voice = new (g_reject_storage[1]) PlaitsVoice();
     pluck_voice->seed_random(0x21u);
@@ -379,38 +405,51 @@ __attribute__((noinline)) int accounting_check() {
     scalar_voice->note_on();
     State pluck_state = held_state(3000);
     State scalar_state = held_state(3000);
+    twill::perf::reset();
     const uint64_t grouped_before = twill::perf::read(twill::perf::kPluckGroupedGrids);
     const uint64_t scalar_before = twill::perf::read(twill::perf::kPluckScalarGrids);
     const uint64_t attempts_before = twill::perf::read(twill::perf::kPluckGroupAttempts);
+    const uint64_t noise_before = twill::perf::read(twill::perf::kPluckFallbackNoise);
     const uint64_t trigger_before = twill::perf::read(twill::perf::kPluckFallbackTrigger);
     uint64_t pluck_hash = basis, scalar_hash = basis;
+    bool inputs_ok = true;
     auto run = [&](PluckSpanBatch& batch, PlaitsVoice& voice, State& state, int model, uint64_t& hash) {
       float main[12];
+      int grids = 0;
       batch.render_span(voice, p, model, state, 0, 8, 12, 3000, main,
-                        [&](int, uint64_t, const PluckGridBatch::Input&, const float* mono) {
+                        [&](int j, uint64_t grid_clock, const PluckGridBatch::Input& input, const float* mono) {
+        ++grids;
+        if (grid_clock != 3000 + static_cast<uint64_t>(j) * 12) inputs_ok = false;
+        if (input.pluck != (model == 19)) inputs_ok = false;
+        if (input.repeat != (j != 0)) inputs_ok = false;
+        if (input.remaining_grids != 8 - j) inputs_ok = false;
+        if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
+          inputs_ok = false;
         hash = hash_output(hash, main, mono);
         return true;
       });
+      if (grids != 8) inputs_ok = false;
     };
     PluckSpanBatch pluck_batch, scalar_batch;
     run(pluck_batch, *pluck_voice, pluck_state, 19, pluck_hash);
     run(scalar_batch, *scalar_voice, scalar_state, 0, scalar_hash);
-    if (pluck_hash != scalar_hash) return 21;
-    if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 0) return 22;
-    if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 8) return 23;
-    if (twill::perf::read(twill::perf::kPluckGroupAttempts) - attempts_before != 1) return 24;
-    if (twill::perf::read(twill::perf::kPluckFallbackTrigger) - trigger_before != 1) return 25;
+    if (!inputs_ok) return 200;
+    if (pluck_hash != scalar_hash) return 201;
+    if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 0) return 202;
+    if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 8) return 203;
+    if (twill::perf::read(twill::perf::kPluckGroupAttempts) - attempts_before != 1) return 204;
+    if (twill::perf::read(twill::perf::kPluckFallbackNoise) - noise_before != 1) return 205;
+    if (twill::perf::read(twill::perf::kPluckFallbackTrigger) - trigger_before != 0) return 206;
   }
   {
     const uint64_t scalar_before = twill::perf::read(twill::perf::kPluckScalarGrids);
     const uint64_t unsupported_before = twill::perf::read(twill::perf::kPluckFallbackUnsupported);
     PluckGridBatch::record_scalar_unsupported();
-    if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 1) return 31;
-    if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) - unsupported_before != 1) return 32;
+    if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 1) return 301;
+    if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) - unsupported_before != 1) return 302;
   }
   return 0;
 }
-
 }
 
 extern "C" int guest_main() {

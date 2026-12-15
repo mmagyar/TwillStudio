@@ -12,7 +12,7 @@ float sqrtf(float x) {
 float __sqrtf(float x) __attribute__((alias("sqrtf")));
 }
 
-alignas(16) static unsigned char g_arena[262144];
+alignas(16) static unsigned char g_arena[8388608];
 static std::size_t g_arena_used = 0;
 
 void* operator new(std::size_t size) {

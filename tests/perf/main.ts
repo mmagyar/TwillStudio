@@ -464,6 +464,7 @@ function build(cpus: string | null) {
     hostPath(`${guestDir}/pluck-manifest.txt`),
     [
       `elf=${containerPath(`${guestDir}/pluck/pluck.elf`)}`,
+      `engine_elf=${containerPath(`${guestDir}/pluck/engine.elf`)}`,
       `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
       `start=0x${pluckStart}`,
       `end=0x${pluckEnd}`,

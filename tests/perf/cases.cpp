@@ -1010,6 +1010,7 @@ std::vector<uint8_t> read_pcm(const std::string& path) {
 
 struct GuestManifest {
   std::string elf;
+  std::string engine_elf;
   std::string plugin;
   uint64_t start = 0;
   uint64_t end = 0;
@@ -1024,6 +1025,7 @@ GuestManifest read_manifest(const std::string& path) {
     if (equals == std::string::npos) continue;
     const std::string key = line.substr(0, equals), value = line.substr(equals + 1);
     if (key == "elf") manifest.elf = value;
+    else if (key == "engine_elf") manifest.engine_elf = value;
     else if (key == "plugin") manifest.plugin = value;
     else if (key == "start") manifest.start = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "end") manifest.end = std::strtoull(value.c_str(), nullptr, 0);
@@ -1173,6 +1175,45 @@ std::string pluck_token(const std::string& text, const char* key) {
     pos = after;
   }
   return "";
+}
+
+void run_engine_guest(const std::string& manifest_path) {
+  const GuestManifest manifest = read_manifest(manifest_path);
+  if (manifest.engine_elf.empty()) fail("pluck: the guest manifest has no engine guest: %s", manifest_path.c_str());
+  const std::string stdout_path = manifest_path + ".engine-out";
+  const std::string stderr_path = manifest_path + ".engine-err";
+  std::remove(stdout_path.c_str());
+  std::remove(stderr_path.c_str());
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, stderr_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  std::vector<std::string> owned = {"qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-smp", "1",
+                                    "-nodefaults", "-nographic", "-monitor", "none", "-semihosting-config",
+                                    "enable=on,target=native", "-kernel", manifest.engine_elf};
+  std::vector<char*> argv;
+  for (std::string& arg : owned) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = 0;
+  const int spawned = posix_spawnp(&pid, "qemu-system-arm", &actions, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if (spawned != 0) infra("pluck: cannot run qemu-system-arm: %s", std::strerror(spawned));
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) infra("pluck: waitpid failed: %s", std::strerror(errno));
+  bool out_ok = false, err_ok = false;
+  const std::string guest_out = read_text(stdout_path, out_ok);
+  const std::string guest_err = read_text(stderr_path, err_ok);
+  std::remove(stdout_path.c_str());
+  std::remove(stderr_path.c_str());
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    const std::string detail = guest_err + guest_out;
+    fail("pluck: the engine guest failed: %s", detail.c_str());
+  }
+  if (!out_ok && !err_ok) fail("pluck: cannot read the engine guest output");
+  const std::string output = guest_err + "\n" + guest_out;
+  if (pluck_token(output, "pluck_engine_ok") != "1")
+    fail("pluck: the engine guest self-check failed: %s", output.c_str());
 }
 
 uint64_t pluck_counter(const std::string& text, const char* key, bool& ok) {
@@ -1337,6 +1378,7 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
   if (guest_digest.empty()) fail("pluck: the guest printed no digest: %s", guest_output.c_str());
   if (pluck_token(guest_output, "pluck_resume_ok") != "1" || pluck_token(guest_output, "pluck_account_ok") != "1")
     fail("pluck: the guest self-check failed: %s", guest_output.c_str());
+  run_engine_guest(guest_path);
   const std::string guest_cont = pluck_token(guest_output, "guest_continuation");
   const std::string guest_edge = pluck_token(guest_output, "guest_edge");
   if (guest_digest != hex64(main_hash))

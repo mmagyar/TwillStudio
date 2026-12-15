@@ -29,8 +29,8 @@ class PluckGridBatch {
 #endif
   inline const float* render(PlaitsVoice& synth, const MacroParams& params, float* scalar_out, const Input& in) {
 #ifdef TWILL_VITA_NEON
-    const bool supported =
-        in.pluck && params.fm_amount == 0 && params.timbre_amount == 0 && params.morph_amount == 0;
+    const bool supported = in.pluck && params.harmonics > 0.26f && params.fm_amount == 0 &&
+                           params.timbre_amount == 0 && params.morph_amount == 0;
     int scalar_reason = -1;
     if (!buffered_ && in.pluck) {
       if (!supported) {
