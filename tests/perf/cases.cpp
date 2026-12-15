@@ -1267,7 +1267,7 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
     twill::PluckSpanBatch batch;
     float main[12];
     batch.render_span(v, p, e.engine, st, 0, e.size, e.n, e.clock, main,
-                      [&](int, uint64_t grid_clock, const float* mono) {
+                      [&](int, uint64_t grid_clock, const twill::PluckGridBatch::Input&, const float* mono) {
       if (out_pos + 12 > kPluckMaxFrames) fail("pluck: the tape exceeds the output bound");
       span_rendered = true;
       float peak = 0;
@@ -1335,8 +1335,8 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
   const std::string pluck_error = pluck_token(guest_output, "pluck_error");
   if (!pluck_error.empty()) fail("pluck: the guest reported pluck_error=%s", pluck_error.c_str());
   if (guest_digest.empty()) fail("pluck: the guest printed no digest: %s", guest_output.c_str());
-  if (pluck_token(guest_output, "pluck_resume_ok") != "1")
-    fail("pluck: the resumed span self-check failed: %s", guest_output.c_str());
+  if (pluck_token(guest_output, "pluck_resume_ok") != "1" || pluck_token(guest_output, "pluck_account_ok") != "1")
+    fail("pluck: the guest self-check failed: %s", guest_output.c_str());
   const std::string guest_cont = pluck_token(guest_output, "guest_continuation");
   const std::string guest_edge = pluck_token(guest_output, "guest_edge");
   if (guest_digest != hex64(main_hash))

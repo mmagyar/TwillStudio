@@ -92,12 +92,17 @@ void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, M
 
 void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat) {
 #ifdef TWILL_VITA_NEON
-  if (!have_params_ || !same_synth_params(p, last_params_)) {
-    last_params_ = p;
-    have_params_ = true;
-    string_warmup_ = kStringWarmup;
+  if (p.engine == 19) {
+    if (!have_params_ || !same_synth_params(p, last_params_)) {
+      last_params_ = p;
+      have_params_ = true;
+      string_warmup_ = kStringWarmup;
+    }
+    if (string_warmup_ > 0) --string_warmup_;
+  } else if (have_params_) {
+    have_params_ = false;
+    string_warmup_ = 0;
   }
-  if (string_warmup_ > 0) --string_warmup_;
 #endif
   rendered_high_ = gate_ && !retrigger_;
   retrigger_ = false;
@@ -137,7 +142,12 @@ void PlaitsVoice::render_span(const MacroParams& p, float* out, plaits::WaveInpu
 
 void PlaitsVoice::render_block(const MacroParams& p) {
 #ifdef TWILL_VITA_NEON
-  if (!have_params_ || !same_synth_params(p, last_params_)) {
+  if (p.engine != 19) {
+    if (have_params_) {
+      have_params_ = false;
+      string_warmup_ = 0;
+    }
+  } else if (!have_params_ || !same_synth_params(p, last_params_)) {
     have_params_ = false;
     string_warmup_ = 0;
   }

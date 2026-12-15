@@ -34,8 +34,10 @@ class PluckGridBatch {
     int scalar_reason = -1;
     if (!buffered_ && in.pluck) {
       if (!supported) {
+        latched_reason_ = -1;
         scalar_reason = perf::kPluckFallbackUnsupported;
       } else if (!synth.strings_ready(params)) {
+        latched_reason_ = -1;
         scalar_reason = perf::kPluckFallbackWarmup;
       } else {
         int blocks = std::min(PlaitsVoice::kStringBlocks, in.remaining_grids);
@@ -58,12 +60,18 @@ class PluckGridBatch {
           if (blocks == 0) guard = 3;
         }
         if (blocks > 0) {
-          perf::add(perf::kPluckGroupAttempts);
-          if (synth.run_strings(packed_, blocks)) {
-            buffered_ = blocks;
-            run_blocks_ = blocks;
+          if (latched_reason_ >= 0) {
+            scalar_reason = reject_counter(latched_reason_);
           } else {
-            scalar_reason = reject_counter(synth.string_reject_reason());
+            perf::add(perf::kPluckGroupAttempts);
+            if (synth.run_strings(packed_, blocks)) {
+              buffered_ = blocks;
+              run_blocks_ = blocks;
+            } else {
+              const int reason = synth.string_reject_reason();
+              scalar_reason = reject_counter(reason);
+              if (reason == 5 || reason == 6 || reason == 8) latched_reason_ = reason;
+            }
           }
         } else if (guard == 1) {
           scalar_reason = perf::kPluckFallbackGate;
@@ -117,6 +125,7 @@ class PluckGridBatch {
   float packed_[PlaitsVoice::kStringBlocks * PlaitsVoice::kBlockSize];
   int buffered_ = 0;
   int run_blocks_ = 0;
+  int latched_reason_ = -1;
 #endif
 };
 
@@ -149,9 +158,10 @@ class PluckSpanBatch {
     const bool pluck = model == 19;
     for (int j = start; j < batch_size; ++j) {
       const uint64_t voice_clock = grid_clock(clock, j, grid_samples);
-      const float* mono = batch_.render(
-          synth, params, scalar_out, make_input(pluck, voice, start, j, batch_size, grid_samples, voice_clock));
-      if (!on_grid(j, voice_clock, mono)) return;
+      const PluckGridBatch::Input input =
+          make_input(pluck, voice, start, j, batch_size, grid_samples, voice_clock);
+      const float* mono = batch_.render(synth, params, scalar_out, input);
+      if (!on_grid(j, voice_clock, input, mono)) return;
     }
   }
 

@@ -1211,7 +1211,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       return;
     }
     batch.render_span(v.synth, v.params, model, v, start, batch_size_, n, clock_, main,
-                      [&](int j, uint64_t voice_clock, const float* mono) {
+                      [&](int j, uint64_t voice_clock, const PluckGridBatch::Input&, const float* mono) {
       VoiceOut& out = job_out_[k * batch_size_ + j];
       float peak = 0;
 #ifdef TWILL_VITA_NEON
