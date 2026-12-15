@@ -508,6 +508,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--demo", containerPath(overrides.demo_costs ?? registry.fixtures.demo_costs));
     args.push("--expected", containerPath(overrides.dispatch_expected ?? registry.fixtures.dispatch_expected));
   }
+  if (caseDef.id === "subdivision") {
+    args.push("--tape", containerPath(overrides.subdivision_tape ?? registry.fixtures.subdivision_tape));
+    args.push("--expected", containerPath(overrides.subdivision_expected ?? registry.fixtures.subdivision_expected));
+  }
   if (caseDef.id === "pluck") {
     args.push("--tape", containerPath(overrides.pluck_tape ?? registry.fixtures.pluck_tape));
     args.push("--expected", containerPath(overrides.pluck_expected ?? registry.fixtures.pluck_expected));

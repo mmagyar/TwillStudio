@@ -26,6 +26,7 @@
 #include "engine/Engine.h"
 #include "engine/PluckBatch.h"
 #include "engine/SamplerRun.h"
+#include "engine/Sample.h"
 #include "engine/Snapshot.h"
 #include "gfx/Canvas.h"
 #include "model/ProjectFile.h"
@@ -1001,6 +1002,513 @@ void run_dispatch(const std::string& output_path, const std::string& tape_path, 
   print_measurement("dispatch", units, counts, {}, output.bytes);
 }
 
+constexpr int kSubdivisionFrames = 76800;
+constexpr int kSubdivisionBlock = 768;
+
+struct SubdivisionBatchSpec {
+  int blocks = 0;
+  std::vector<int> voice_costs;
+};
+
+struct SubdivisionScenarioSpec {
+  std::string name;
+  std::vector<SubdivisionBatchSpec> batches;
+};
+
+struct SubdivisionMetricTotals {
+  int64_t ticks = 0;
+  int64_t idle = 0;
+  int64_t sync = 0;
+  int64_t useful = 0;
+  int64_t claim_attempts = 0;
+  int64_t completion_publications = 0;
+  int64_t barrier_arrivals = 0;
+  int64_t wake_notifications = 0;
+  uint64_t ledger_entries = 0;
+};
+
+std::vector<SubdivisionScenarioSpec> read_subdivision_tape(const std::string& path) {
+  bool ok = false;
+  const std::string text = read_text(path, ok);
+  if (!ok) fail("subdivision: the tape %s is missing or unreadable", path.c_str());
+  std::vector<SubdivisionScenarioSpec> out;
+  SubdivisionScenarioSpec* current = nullptr;
+  for (const std::string& line : split_lines(text)) {
+    if (!line.empty() && line[0] == '#') continue;
+    const std::vector<std::string> parts = words(line);
+    if (parts.empty()) continue;
+    if (parts[0] == "scenario") {
+      if (parts.size() != 2) fail("subdivision: bad scenario line: %s", line.c_str());
+      for (const SubdivisionScenarioSpec& existing : out)
+        if (existing.name == parts[1]) fail("subdivision: duplicate scenario %s", parts[1].c_str());
+      out.push_back(SubdivisionScenarioSpec{parts[1], {}});
+      current = &out.back();
+    } else if (parts[0] == "batch") {
+      if (!current || parts.size() < 4) fail("subdivision: bad batch line: %s", line.c_str());
+      int blocks = 0, voices = 0;
+      if (!parse_int(parts[1], blocks) || blocks <= 0) fail("subdivision: bad block count: %s", line.c_str());
+      if (!parse_int(parts[2], voices) || voices <= 0) fail("subdivision: bad voice count: %s", line.c_str());
+      if (parts.size() != size_t(voices + 3)) fail("subdivision: voice cost count mismatch: %s", line.c_str());
+      SubdivisionBatchSpec batch;
+      batch.blocks = blocks;
+      batch.voice_costs.reserve(size_t(voices));
+      for (int i = 0; i < voices; ++i) {
+        int cost = 0;
+        if (!parse_int(parts[size_t(i + 3)], cost) || cost <= 0 || cost % blocks != 0)
+          fail("subdivision: bad voice cost: %s", line.c_str());
+        batch.voice_costs.push_back(cost);
+      }
+      current->batches.push_back(std::move(batch));
+    } else {
+      fail("subdivision: bad tape line: %s", line.c_str());
+    }
+  }
+  if (out.size() != 2) fail("subdivision: the tape must have dense and dry scenarios");
+  for (const SubdivisionScenarioSpec& scenario : out) {
+    if (scenario.name != "dense" && scenario.name != "dry")
+      fail("subdivision: unexpected scenario %s", scenario.name.c_str());
+    if (scenario.batches.size() != 100) fail("subdivision: scenario %s must have 100 batches", scenario.name.c_str());
+    for (const SubdivisionBatchSpec& batch : scenario.batches) {
+      if (batch.blocks != 64)
+        fail("subdivision: unexpected batch span %d", batch.blocks);
+      const int voices = int(batch.voice_costs.size());
+      if ((scenario.name == "dense" && voices != 8) || (scenario.name == "dry" && voices != 16))
+        fail("subdivision: scenario %s has %d voices", scenario.name.c_str(), voices);
+    }
+  }
+  return out;
+}
+
+std::vector<twill::dispatch::SubdivisionJob> subdivision_jobs(const SubdivisionBatchSpec& batch) {
+  std::vector<twill::dispatch::SubdivisionJob> jobs;
+  jobs.reserve(batch.voice_costs.size() + 1);
+  for (int cost : batch.voice_costs)
+    jobs.push_back(twill::dispatch::SubdivisionJob{twill::dispatch::WorkKind::Voice, cost, batch.blocks, 0});
+  const int voices = int(batch.voice_costs.size());
+  jobs.push_back(twill::dispatch::SubdivisionJob{
+      twill::dispatch::WorkKind::Mix, batch.blocks * voices * twill::dispatch::kMixVoiceBlockTickCost, batch.blocks,
+      voices});
+  return jobs;
+}
+
+std::string validate_subdivision_batch(const std::vector<twill::dispatch::SubdivisionJob>& jobs, int lanes,
+                                       const twill::dispatch::SubdivisionBatchResult& result) {
+  const size_t job_count = jobs.size();
+  std::vector<std::vector<bool>> covered(job_count);
+  for (size_t j = 0; j < job_count; ++j) covered[j].assign(size_t(jobs[j].blocks), false);
+  std::vector<int64_t> job_cost(job_count, 0);
+  std::vector<std::vector<twill::dispatch::SubjobLedgerEntry>> lane_entries(static_cast<size_t>(lanes));
+  int64_t max_voice_end = 0;
+  int64_t useful = 0;
+  for (const twill::dispatch::SubjobLedgerEntry& entry : result.ledger) {
+    if (entry.job < 0 || entry.job >= int(job_count)) return "subdivision: ledger entry names an unknown job";
+    if (entry.kind != jobs[size_t(entry.job)].kind) return "subdivision: ledger entry has the wrong kind";
+    if (entry.lane < 0 || entry.lane >= lanes) return "subdivision: ledger entry has an invalid lane";
+    if (entry.block_start < 0 || entry.block_count <= 0 ||
+        entry.block_start + entry.block_count > jobs[size_t(entry.job)].blocks)
+      return "subdivision: ledger entry has an invalid block range";
+    if (entry.cost <= 0 || entry.end - entry.start != entry.cost || entry.start < 0 || entry.end > result.ticks)
+      return "subdivision: ledger entry has an invalid interval";
+    for (int b = entry.block_start; b < entry.block_start + entry.block_count; ++b) {
+      if (covered[size_t(entry.job)][size_t(b)]) return "subdivision: duplicate completion in ledger";
+      covered[size_t(entry.job)][size_t(b)] = true;
+    }
+    job_cost[size_t(entry.job)] += entry.cost;
+    useful += entry.cost;
+    lane_entries[size_t(entry.lane)].push_back(entry);
+    if (entry.kind == twill::dispatch::WorkKind::Mix) {
+      const int expect = entry.block_count * jobs[size_t(entry.job)].voices * twill::dispatch::kMixVoiceBlockTickCost;
+      if (entry.cost != expect) return "subdivision: mix subjob cost does not match its primitives";
+      if (entry.start < max_voice_end) return "subdivision: mix subjob runs before its voice dependency";
+    } else {
+      max_voice_end = std::max(max_voice_end, entry.end);
+    }
+  }
+  for (size_t j = 0; j < job_count; ++j) {
+    for (bool seen : covered[j])
+      if (!seen) return "subdivision: omitted job completion in ledger";
+    if (job_cost[j] != jobs[j].cost) return "subdivision: ledger cost does not match the job";
+  }
+  for (int lane = 0; lane < lanes; ++lane) {
+    auto& entries = lane_entries[size_t(lane)];
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+      if (a.start != b.start) return a.start < b.start;
+      return a.end < b.end;
+    });
+    for (size_t i = 1; i < entries.size(); ++i)
+      if (entries[i].start < entries[i - 1].end) return "subdivision: lane entries overlap";
+  }
+  if (useful != result.useful) return "subdivision: useful work count does not match the ledger";
+  if (result.idle != int64_t(lanes) * result.ticks - result.useful)
+    return "subdivision: idle lane-ticks are inconsistent";
+  if (result.sync != result.claim_attempts + result.completion_publications + result.barrier_arrivals +
+                          result.wake_notifications)
+    return "subdivision: synchronization count is inconsistent";
+  return {};
+}
+
+SubdivisionMetricTotals simulate_subdivision_scenario(const SubdivisionScenarioSpec& scenario, int lanes,
+                                                      twill::dispatch::ScheduleKind kind,
+                                                      std::string* ledger_text, const char* inject) {
+  SubdivisionMetricTotals out;
+  for (size_t b = 0; b < scenario.batches.size(); ++b) {
+    const std::vector<twill::dispatch::SubdivisionJob> jobs = subdivision_jobs(scenario.batches[b]);
+    twill::dispatch::SubdivisionBatchResult result =
+        twill::dispatch::schedule_subdivision_batch(jobs.data(), int(jobs.size()), lanes, kind);
+    if (inject && std::string(inject) == "duplicate-completion" && kind == twill::dispatch::ScheduleKind::Subdivision &&
+        b == 0 && !result.ledger.empty()) {
+      result.ledger.push_back(result.ledger.front());
+      result.ledger.back().lane = (result.ledger.back().lane + 1) % lanes;
+    }
+    if (inject && std::string(inject) == "omitted-job" && kind == twill::dispatch::ScheduleKind::Subdivision && b == 0) {
+      const int drop = result.ledger.empty() ? -1 : result.ledger.front().job;
+      result.ledger.erase(std::remove_if(result.ledger.begin(), result.ledger.end(),
+                                         [drop](const auto& e) { return e.job == drop; }),
+                          result.ledger.end());
+    }
+    const std::string error = validate_subdivision_batch(jobs, lanes, result);
+    if (!error.empty()) fail("%s", error.c_str());
+    out.ticks += result.ticks;
+    out.idle += result.idle;
+    out.sync += result.sync;
+    out.useful += result.useful;
+    out.claim_attempts += result.claim_attempts;
+    out.completion_publications += result.completion_publications;
+    out.barrier_arrivals += result.barrier_arrivals;
+    out.wake_notifications += result.wake_notifications;
+    out.ledger_entries += result.ledger.size();
+    if (ledger_text) {
+      for (const twill::dispatch::SubjobLedgerEntry& entry : result.ledger) {
+        *ledger_text += "reference " + scenario.name + " " + std::to_string(lanes) + " " + std::to_string(b) + " " +
+                        (entry.kind == twill::dispatch::WorkKind::Voice ? "voice" : "mix") + " " +
+                        std::to_string(entry.job) + " " + std::to_string(entry.lane) + " " +
+                        std::to_string(entry.block_start) + " " + std::to_string(entry.block_count) + " " +
+                        std::to_string(entry.cost) + " " + std::to_string(entry.start) + " " +
+                        std::to_string(entry.end) + "\n";
+      }
+    }
+  }
+  return out;
+}
+
+SubdivisionMetricTotals subdivision_lower_bound(const SubdivisionScenarioSpec& scenario, int lanes) {
+  SubdivisionMetricTotals out;
+  for (const SubdivisionBatchSpec& batch : scenario.batches) {
+    const int voices = int(batch.voice_costs.size());
+    int64_t voice_total = 0;
+    int max_voice = 0;
+    for (int cost : batch.voice_costs) {
+      voice_total += cost;
+      max_voice = std::max(max_voice, cost);
+    }
+    const int64_t mix = int64_t(batch.blocks) * voices * twill::dispatch::kMixVoiceBlockTickCost;
+    const int64_t useful = voice_total + mix;
+    const int64_t work_bound = (useful + lanes - 1) / lanes;
+    const int64_t critical_bound = max_voice + int64_t(voices) * twill::dispatch::kMixVoiceBlockTickCost;
+    out.useful += useful;
+    out.ticks += std::max(work_bound, critical_bound);
+  }
+  return out;
+}
+
+struct SubdivisionSample {
+  twill::SampleData data;
+  SubdivisionSample() {
+    data.name = "subdivision-sample";
+    data.frames = 2048;
+    data.source_rate = 48000;
+    data.source_channels = 1;
+    data.channels = 1;
+    data.pcm.resize(size_t(data.frames));
+    for (int i = 0; i < data.frames; ++i) data.pcm[size_t(i)] = int16_t(((i * 7919 + 12345) % 6001) - 3000);
+  }
+};
+
+twill::Track subdivision_macro_track(int engine, int voices, float level) {
+  twill::Track t;
+  t.instrument = twill::InstrumentType::Macro;
+  t.voices = voices;
+  t.macro.engine = engine;
+  t.level = level;
+  return t;
+}
+
+twill::Track subdivision_sampler_track(float level) {
+  twill::Track t;
+  t.instrument = twill::InstrumentType::Sampler;
+  t.voices = 1;
+  t.level = level;
+  t.sampler.mode = twill::SamplerMode::Single;
+  t.sampler.sample = "subdivision-sample";
+  t.sampler.loop = twill::LoopMode::Forward;
+  t.sampler.loop_start = 0;
+  t.sampler.loop_end = 1;
+  return t;
+}
+
+struct SubdivisionProject {
+  twill::Project project;
+  std::vector<std::pair<int, uint8_t>> notes;
+};
+
+SubdivisionProject make_subdivision_dense_project() {
+  SubdivisionProject out;
+  out.project.name = "Subdivision dense voices";
+  out.project.tempo = 120;
+  out.project.tracks.push_back(subdivision_macro_track(19, 1, 0.05f));
+  out.project.tracks.push_back(subdivision_macro_track(6, 1, 0.05f));
+  out.project.tracks.push_back(subdivision_macro_track(13, 2, 0.05f));
+  out.project.tracks.push_back(subdivision_macro_track(8, 1, 0.05f));
+  out.project.tracks.push_back(subdivision_macro_track(11, 1, 0.05f));
+  out.project.tracks.push_back(subdivision_sampler_track(0.05f));
+  out.project.tracks.push_back(subdivision_sampler_track(0.05f));
+  out.notes = {{0, 60}, {1, 60}, {2, 60}, {2, 64}, {3, 60}, {4, 60}, {5, 60}, {6, 60}};
+  return out;
+}
+
+SubdivisionProject make_subdivision_dry_project() {
+  SubdivisionProject out;
+  out.project.name = "Subdivision dry mix";
+  out.project.tempo = 120;
+  for (int i = 0; i < 16; ++i) {
+    out.project.tracks.push_back(subdivision_sampler_track(0.01f));
+    out.notes.push_back({i, 60});
+  }
+  return out;
+}
+
+struct SubdivisionRender {
+  std::vector<float> audio;
+  std::vector<twill::perf::DispatchCaptureBatch> batches;
+};
+
+SubdivisionRender render_subdivision_project(const SubdivisionProject& setup, const twill::SampleData* sample,
+                                             int helpers, twill::perf::DispatchRecorder* recorder) {
+  twill::Engine engine(64);
+  engine.start_workers(helpers, nullptr, nullptr, true);
+  if (recorder) engine.set_dispatch_recorder(recorder);
+  auto resolver = [sample](const std::string& name) { return name == sample->name ? sample : nullptr; };
+  engine.submit(twill::build_snapshot(setup.project, twill::kMaxTracks, 1, resolver));
+  for (const auto& note : setup.notes) engine.live_note(note.first, note.second, 100);
+  SubdivisionRender out;
+  out.audio.resize(size_t(kSubdivisionFrames) * 2);
+  for (int pos = 0; pos < kSubdivisionFrames; pos += kSubdivisionBlock) {
+    const int frames = std::min(kSubdivisionBlock, kSubdivisionFrames - pos);
+    engine.render(&out.audio[size_t(pos) * 2], frames);
+  }
+  if (recorder) {
+    engine.set_dispatch_recorder(nullptr);
+    for (const auto& batch : recorder->batches())
+      if (!batch.costs.empty()) out.batches.push_back(batch);
+  }
+  return out;
+}
+
+uint64_t division_mix_digest(const std::vector<twill::perf::DispatchCaptureBatch>& batches) {
+  uint64_t hash = 1469598103934665603ull;
+  for (const auto& batch : batches) {
+    for (int voice : batch.mix) {
+      const int32_t value = voice;
+      hash = fnv1a(hash, &value, sizeof value);
+    }
+    const int32_t separator = -1;
+    hash = fnv1a(hash, &separator, sizeof separator);
+  }
+  return hash;
+}
+
+void run_subdivision(const std::string& output_path, const std::string& tape_path,
+                     const std::string& expected_path, const std::string& inject) {
+  if (!inject.empty() && inject != "at-limit" && inject != "over-tick" && inject != "over-idle" &&
+      inject != "over-sync" && inject != "duplicate-completion" && inject != "omitted-job" &&
+      inject != "altered-sample")
+    fail("subdivision: unknown injection %s", inject.c_str());
+  const std::vector<SubdivisionScenarioSpec> tape = read_subdivision_tape(tape_path);
+  const SubdivisionScenarioSpec* dense_ptr = nullptr;
+  const SubdivisionScenarioSpec* dry_ptr = nullptr;
+  for (const SubdivisionScenarioSpec& scenario : tape) {
+    if (scenario.name == "dense") dense_ptr = &scenario;
+    if (scenario.name == "dry") dry_ptr = &scenario;
+  }
+  if (!dense_ptr || !dry_ptr) fail("subdivision: the tape is missing a scenario");
+  const SubdivisionScenarioSpec& dense = *dense_ptr;
+  const SubdivisionScenarioSpec& dry = *dry_ptr;
+
+  std::string reference_text;
+  SubdivisionMetricTotals ref[2][2];
+  SubdivisionMetricTotals bound[2][2];
+  const SubdivisionScenarioSpec* scenarios[2] = {&dense, &dry};
+  const int lane_counts[2] = {3, 6};
+  for (int s = 0; s < 2; ++s) {
+    for (int l = 0; l < 2; ++l) {
+      ref[s][l] = simulate_subdivision_scenario(*scenarios[s], lane_counts[l], twill::dispatch::ScheduleKind::Merged,
+                                               &reference_text, nullptr);
+      bound[s][l] = subdivision_lower_bound(*scenarios[s], lane_counts[l]);
+    }
+  }
+
+  SubdivisionMetricTotals cand[2][2];
+  for (int s = 0; s < 2; ++s)
+    for (int l = 0; l < 2; ++l)
+      cand[s][l] = simulate_subdivision_scenario(*scenarios[s], lane_counts[l],
+                                                 twill::dispatch::ScheduleKind::Subdivision, nullptr, inject.c_str());
+
+  SubdivisionMetricTotals serial_cand = simulate_subdivision_scenario(dense, 1, twill::dispatch::ScheduleKind::Subdivision,
+                                                                      nullptr, nullptr);
+  if (serial_cand.ticks != serial_cand.useful || serial_cand.sync != 0)
+    fail("subdivision: the serial fallback did not run serially");
+  SubdivisionMetricTotals missing_helper = simulate_subdivision_scenario(dry, 2, twill::dispatch::ScheduleKind::Subdivision,
+                                                                         nullptr, nullptr);
+  int uneven_tiles = 0;
+  for (int s = 0; s < 2; ++s) {
+    for (int l = 0; l < 2; ++l) {
+      for (const SubdivisionBatchSpec& batch : scenarios[s]->batches) {
+        const int tiles = twill::dispatch::mix_tile_count(batch.blocks, lane_counts[l]);
+        const int first = twill::dispatch::mix_tile_blocks(batch.blocks, lane_counts[l], 0);
+        bool uneven = false;
+        for (int t = 1; t < tiles; ++t)
+          if (twill::dispatch::mix_tile_blocks(batch.blocks, lane_counts[l], t) != first) uneven = true;
+        if (uneven) ++uneven_tiles;
+      }
+    }
+  }
+  if (uneven_tiles == 0) fail("subdivision: no workload has uneven final tile groups");
+
+  if (inject == "duplicate-completion" || inject == "omitted-job") {
+    simulate_subdivision_scenario(dense, 3, twill::dispatch::ScheduleKind::Subdivision, nullptr, inject.c_str());
+  }
+
+  const SubdivisionSample sample;
+  twill::perf::DispatchRecorder parallel_recorder, serial_recorder, six_recorder;
+  const SubdivisionProject dense_project = make_subdivision_dense_project();
+  const SubdivisionProject dry_project = make_subdivision_dry_project();
+  const SubdivisionRender dense_parallel = render_subdivision_project(dense_project, &sample.data, 2, &parallel_recorder);
+  const SubdivisionRender dense_serial = render_subdivision_project(dense_project, &sample.data, 0, &serial_recorder);
+  const SubdivisionRender dense_six = render_subdivision_project(dense_project, &sample.data, 5, &six_recorder);
+  const SubdivisionRender dense_missing = render_subdivision_project(dense_project, &sample.data, 1, nullptr);
+  twill::perf::DispatchRecorder dry_parallel_recorder;
+  const SubdivisionRender dry_parallel = render_subdivision_project(dry_project, &sample.data, 2, &dry_parallel_recorder);
+  const SubdivisionRender dry_serial = render_subdivision_project(dry_project, &sample.data, 0, nullptr);
+  const SubdivisionRender dry_six = render_subdivision_project(dry_project, &sample.data, 5, nullptr);
+  const SubdivisionRender dry_missing = render_subdivision_project(dry_project, &sample.data, 1, nullptr);
+  const bool audio_identical = dense_parallel.audio == dense_serial.audio && dry_parallel.audio == dry_serial.audio &&
+                               dense_six.audio == dense_serial.audio && dry_six.audio == dry_serial.audio &&
+                               dense_missing.audio == dense_serial.audio && dry_missing.audio == dry_serial.audio;
+  if (!audio_identical && inject != "altered-sample") fail("subdivision: parallel and serial audio differ");
+  const auto matches_tape = [](const std::vector<twill::perf::DispatchCaptureBatch>& captured,
+                               const SubdivisionScenarioSpec& scenario) {
+    if (captured.size() != scenario.batches.size()) return false;
+    for (size_t i = 0; i < captured.size(); ++i)
+      if (captured[i].blocks != scenario.batches[i].blocks ||
+          captured[i].costs != scenario.batches[i].voice_costs)
+        return false;
+    return true;
+  };
+  const bool tape_match = matches_tape(parallel_recorder.batches(), dense) &&
+                          matches_tape(dry_parallel_recorder.batches(), dry) &&
+                          matches_tape(six_recorder.batches(), dense);
+  if (!tape_match) fail("subdivision: production capture does not match the frozen tape");
+  const uint64_t mix_parallel = division_mix_digest(parallel_recorder.batches());
+  const uint64_t mix_dry = division_mix_digest(dry_parallel_recorder.batches());
+  const uint64_t mix_six = division_mix_digest(six_recorder.batches());
+  const uint64_t mix_serial_dense = division_mix_digest(serial_recorder.batches());
+  if (mix_parallel != mix_serial_dense || mix_parallel != mix_six || mix_dry == 0)
+    fail("subdivision: mix order digest does not match serial rendering");
+
+  std::string text = "twill-perf/subdivision/1\n";
+  text += reference_text;
+  for (int s = 0; s < 2; ++s)
+    for (int l = 0; l < 2; ++l)
+      text += "bound " + scenarios[s]->name + " " + std::to_string(lane_counts[l]) + " ticks " +
+              std::to_string(bound[s][l].ticks) + " useful " + std::to_string(bound[s][l].useful) + "\n";
+  text += "audio frames " + std::to_string(kSubdivisionFrames) + "\n";
+  const uint64_t audio_hash_parallel =
+      fnv1a(1469598103934665603ull, dense_parallel.audio.data(), dense_parallel.audio.size() * sizeof(float));
+  uint64_t audio_hash_serial =
+      fnv1a(1469598103934665603ull, dense_serial.audio.data(), dense_serial.audio.size() * sizeof(float));
+  uint64_t dry_hash = fnv1a(1469598103934665603ull, dry_parallel.audio.data(), dry_parallel.audio.size() * sizeof(float));
+  uint64_t audio_hash = audio_hash_parallel;
+  audio_hash = fnv1a(audio_hash, &dry_hash, sizeof dry_hash);
+  if (inject == "altered-sample") {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &audio_hash, sizeof bits);
+    bits ^= 1u;
+    std::memcpy(&audio_hash, &bits, sizeof bits);
+  }
+  text += "audio digest fnv1a64:" + hex64(audio_hash) + "\n";
+  text += "audio serial digest fnv1a64:" + hex64(audio_hash_serial) + "\n";
+  text += "mix digest fnv1a64:" + hex64(mix_parallel) + "\n";
+  text += "audio identical " + std::to_string(audio_identical ? 1 : 0) + "\n";
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("subdivision: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && text != expected) fail("subdivision: the output does not match the expected output");
+
+  Output output(output_path);
+  output.text(text);
+  output.close();
+
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  auto add = [&](const std::string& name, uint64_t value, const char* unit) {
+    counts.push_back(Count{name, value});
+    units.push_back(Unit{name, unit});
+  };
+  auto key = [](int s, int l) { return std::string(s == 0 ? "dense" : "dry") + (l == 0 ? "3" : "6"); };
+  for (int s = 0; s < 2; ++s) {
+    for (int l = 0; l < 2; ++l) {
+      const std::string prefix = "reference_" + key(s, l);
+      add(prefix + "_ticks", uint64_t(ref[s][l].ticks), "tick");
+      add(prefix + "_idle", uint64_t(ref[s][l].idle), "lane_tick");
+      add(prefix + "_sync", uint64_t(ref[s][l].sync), "sync_event");
+      add(prefix + "_claims", uint64_t(ref[s][l].claim_attempts), "claim_attempt");
+      add(prefix + "_publications", uint64_t(ref[s][l].completion_publications), "completion_publication");
+      add(prefix + "_barriers", uint64_t(ref[s][l].barrier_arrivals), "barrier_arrival");
+      add(prefix + "_wakes", uint64_t(ref[s][l].wake_notifications), "wake_notification");
+      add("bound_" + key(s, l) + "_ticks", uint64_t(bound[s][l].ticks), "tick");
+    }
+  }
+  const int limit_ticks = 70;
+  const int limit_idle = 50;
+  const int limit_sync = 50;
+  for (int s = 0; s < 2; ++s) {
+    for (int l = 0; l < 2; ++l) {
+      const std::string prefix = key(s, l);
+      int64_t ticks = cand[s][l].ticks;
+      int64_t idle = cand[s][l].idle;
+      int64_t sync = cand[s][l].sync;
+      if (inject == "at-limit" || inject == "over-tick" || inject == "over-idle" || inject == "over-sync") {
+        ticks = (ref[s][l].ticks * limit_ticks) / 100 + (inject == "over-tick" ? 1 : 0);
+        idle = (ref[s][l].idle * limit_idle) / 100 + (inject == "over-idle" ? 1 : 0);
+        sync = (ref[s][l].sync * limit_sync) / 100 + (inject == "over-sync" ? 1 : 0);
+      }
+      add(prefix + "_ticks", uint64_t(ticks), "tick");
+      add(prefix + "_idle", uint64_t(idle), "lane_tick");
+      add(prefix + "_sync", uint64_t(sync), "sync_event");
+      add(prefix + "_candidate_claims", uint64_t(cand[s][l].claim_attempts), "claim_attempt");
+      add(prefix + "_candidate_publications", uint64_t(cand[s][l].completion_publications), "completion_publication");
+      add(prefix + "_candidate_barriers", uint64_t(cand[s][l].barrier_arrivals), "barrier_arrival");
+      add(prefix + "_candidate_wakes", uint64_t(cand[s][l].wake_notifications), "wake_notification");
+      add(prefix + "_ledger", uint64_t(cand[s][l].ledger_entries), "ledger_entry");
+    }
+  }
+  add("audio_frames", uint64_t(kSubdivisionFrames), "frame");
+  add("audio_identical", audio_identical ? 1u : 0u, "boolean");
+  add("mix_events", uint64_t(dry_parallel.batches.size()), "batch");
+  add("engine_batches", uint64_t(parallel_recorder.batches().size()), "batch");
+  add("engine_tape_match", tape_match ? 1u : 0u, "boolean");
+  add("serial_fallback_ticks", uint64_t(serial_cand.ticks), "tick");
+  add("missing_helper_valid", missing_helper.ledger_entries > 0 ? 1u : 0u, "boolean");
+  add("uneven_tile_batches", uint64_t(uneven_tiles), "batch");
+  add("reference_ledger_entries", uint64_t(ref[0][0].ledger_entries + ref[0][1].ledger_entries +
+                                           ref[1][0].ledger_entries + ref[1][1].ledger_entries),
+      "ledger_entry");
+  add("candidate_ledger_entries", uint64_t(cand[0][0].ledger_entries + cand[0][1].ledger_entries +
+                                           cand[1][0].ledger_entries + cand[1][1].ledger_entries),
+      "ledger_entry");
+  print_measurement("subdivision", units, counts, {}, output.bytes);
+}
+
 std::vector<uint8_t> read_pcm(const std::string& path) {
   std::vector<uint8_t> bytes;
   if (!read_file(path, bytes)) fail("audio-kernel: the PCM %s is missing or unreadable", path.c_str());
@@ -1514,7 +2022,7 @@ void run_pluck_master(const std::string& output_path, const std::string& expecte
 
 int usage() {
   std::fprintf(stderr,
-               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master> --output PATH "
+               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|subdivision> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
   return 2;
 }
@@ -1547,6 +2055,7 @@ int main(int argc, char** argv) {
   else if (name == "queue") run_queue(output, tape, project_path, inject);
   else if (name == "render-trace") run_render_trace(output, tape, expected, inject);
   else if (name == "dispatch") run_dispatch(output, tape, demo, expected, inject);
+  else if (name == "subdivision") run_subdivision(output, tape, expected, inject);
   else if (name == "audio-kernel") run_audio_kernel(output, pcm, guest, inject);
   else if (name == "pluck") run_pluck(output, tape, expected, guest, inject);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);

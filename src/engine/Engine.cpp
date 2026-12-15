@@ -1623,7 +1623,7 @@ void Engine::estimate_task_costs(int tasks) {
 #ifdef TWILL_PERF_COUNTERS
 void Engine::record_dispatch(int tasks) {
   if (dispatch_recorder_)
-    dispatch_recorder_->record(task_costs_.data(), tasks, task_order_.data(), jobs_.data(), n_jobs_);
+    dispatch_recorder_->record(task_costs_.data(), tasks, task_order_.data(), jobs_.data(), n_jobs_, batch_size_);
 }
 #endif
 
