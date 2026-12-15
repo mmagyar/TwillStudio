@@ -21,11 +21,13 @@ The containers run with `--network none`.
 ./tools/perf check 01                    # voice dispatch and the demo cost tape
 ./tools/perf check 16                    # the render deadline trace
 ./tools/perf check 02                    # Pluck vector grouping and the demo master output
+./tools/perf check 03                    # Pad oscillator instruction budgets and scalar equivalence
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
 ./tools/perf verify 16
 ./tools/perf verify 02
+./tools/perf verify 03
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
 ./tools/perf list                        # registered and pending ranks
@@ -172,6 +174,23 @@ The reference instruction count is 793,345,384 and the candidate must use at mos
 `pluck-master` renders the full eight-bar Demo song at 48 kHz stereo through the production `Engine` without workers.
 It compares the complete master digest with `pluck-master-expected.txt` and writes the master samples to the case output.
 The master render has no instruction limit because the host path does not build the Vita NEON engine.
+
+## The rank 03 case
+
+`pad-tape.bin` captures the oscillator inputs from `StringMachineEngine::Render` at `70d2559` for Demo Pad (engine 6, timbre 0.3, harmonics and morph 0.5).
+Each little-endian record holds four float frequencies, seven float registration values and a 32-bit frame count.
+The five streams are a held MIDI note 48, a linear sweep from 36 to 72, then the three simultaneous notes 48, 51 and 55 from the first Demo Pad chord.
+
+Each stream starts with 4,000 blocks of 12 frames.
+The ARM instruction counter covers oscillator initialization and the render calls, including ramp setup, phase wraps, waveform generation and stereo output.
+`pad_measured` stops counting before the scalar comparison and the 1,024 continuation frames.
+The continuation starts with blocks of 9, 10 and 11 frames, jumps to note 112 on the second block to force scalar fallback, then raises morph to 0.94 for 14 blocks.
+The guest checks every output byte, all four phases at frame 48,000 and after each continuation block, and rejects a one-sample phase shift.
+
+`held`, `sweep` and `chord` each allow 80% of the corresponding reference instruction count.
+`total` allows 70% of their sum.
+`./tools/perf selfcheck` checks the largest passing integer and the next instruction for each budget.
+The canonical result includes one FNV-1a digest per workload over both oscillator channels in voice order.
 
 ## Counter definitions
 

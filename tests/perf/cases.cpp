@@ -1014,6 +1014,7 @@ struct GuestManifest {
   std::string plugin;
   uint64_t start = 0;
   uint64_t end = 0;
+  uint64_t stop = 0;
 };
 
 GuestManifest read_manifest(const std::string& path) {
@@ -1029,6 +1030,7 @@ GuestManifest read_manifest(const std::string& path) {
     else if (key == "plugin") manifest.plugin = value;
     else if (key == "start") manifest.start = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "end") manifest.end = std::strtoull(value.c_str(), nullptr, 0);
+    else if (key == "stop") manifest.stop = std::strtoull(value.c_str(), nullptr, 0);
   }
   if (manifest.elf.empty() || manifest.plugin.empty() || manifest.end <= manifest.start)
     infra("audio-kernel: the guest manifest %s is incomplete", path.c_str());
@@ -1042,7 +1044,7 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, st
   const std::string stderr_path = manifest_path + ".guest-err";
   const std::string count_path = manifest_path + ".guest-count";
   const std::string plugin_arg = manifest.plugin + ",start=0x" + hex64(manifest.start) + ",end=0x" +
-                                 hex64(manifest.end) + ",out=" + count_path;
+                                 hex64(manifest.end) + ",stop=0x" + hex64(manifest.stop) + ",out=" + count_path;
 
   std::remove(stdout_path.c_str());
   std::remove(stderr_path.c_str());
@@ -1461,6 +1463,28 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
 }
 
 
+void run_pad(const std::string& output_path, const std::string& guest_path) {
+  Output output(output_path);
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  uint64_t total = 0;
+  for (const char* name : {"held", "sweep", "chord"}) {
+    const auto path = guest_path + "/" + name + ".txt";
+    if (!read_manifest(path).stop) infra("pad: missing measurement boundary for %s", name);
+    std::string digest, detail;
+    const auto count = run_guest(path, digest, &detail, true);
+    if (!count || digest.empty()) fail("pad: %s comparison failed: %s", name, detail.c_str());
+    counts.push_back({name, count});
+    units.push_back({name, "guest_arm_instruction"});
+    output.text(std::string(name) + "=" + digest + "\n");
+    total += count;
+  }
+  output.close();
+  counts.push_back({"total", total});
+  units.push_back({"total", "guest_arm_instruction"});
+  print_measurement("pad", units, counts, {}, output.bytes);
+}
+
 void run_pluck_master(const std::string& output_path, const std::string& expected_path, const std::string& inject) {
   if (!inject.empty() && inject != "altered-sample") fail("pluck-master: unknown injection %s", inject.c_str());
   DispatchPlatform platform;
@@ -1549,6 +1573,7 @@ int main(int argc, char** argv) {
   else if (name == "dispatch") run_dispatch(output, tape, demo, expected, inject);
   else if (name == "audio-kernel") run_audio_kernel(output, pcm, guest, inject);
   else if (name == "pluck") run_pluck(output, tape, expected, guest, inject);
+  else if (name == "pad") run_pad(output, guest);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);
   else return usage();
   return 0;
