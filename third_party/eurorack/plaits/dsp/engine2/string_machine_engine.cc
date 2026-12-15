@@ -58,6 +58,7 @@ void StringMachineEngine::Init(BufferAllocator* allocator) {
 void StringMachineEngine::Reset() {
 #ifdef TWILL_VITA_NEON
   oscillators_.size = 0;
+  cache_valid_ = false;
 #endif
   chords_.Reset();
   ensemble_.Reset();
@@ -97,23 +98,48 @@ void StringMachineEngine::Render(
     float* aux,
     size_t size,
     bool* already_enveloped) {
-  ONE_POLE(morph_lp_, parameters.morph, 0.1f);
-  ONE_POLE(timbre_lp_, parameters.timbre, 0.1f);
+  morph_lp_ += 0.1f * (parameters.morph - morph_lp_);
+  timbre_lp_ += 0.1f * (parameters.timbre - timbre_lp_);
 
-  chords_.set_chord(parameters.harmonics);
-
+  float f0, cutoff;
+#ifdef TWILL_VITA_NEON
+  static_assert(kChordNumNotes == 4);
+  const bool use_cache = cache_valid_ && parameters.note == cached_note_ &&
+                         parameters.harmonics == cached_harmonics_param_ &&
+                         parameters.timbre == cached_timbre_param_ && morph_lp_ == cached_morph_lp_;
+  if (use_cache) {
+    f0 = cached_f0_;
+    cutoff = cached_cutoff_;
+  } else {
+    chords_.set_chord(parameters.harmonics);
+    float registration = max(morph_lp_, 0.0f);
+    ComputeRegistration(registration, cached_registration_);
+    cached_registration_[kChordNumHarmonics * 2] = 0.0f;
+    f0 = NoteToFrequency(parameters.note) * 0.998f;
+    for (int i = 0; i < 4; ++i) cached_tones_[i] = f0 * chords_.ratio(i);
+    cutoff = 2.2f * f0 * SemitonesToRatio(120.0f * parameters.timbre);
+    svf_[0].set_f_q<FREQUENCY_DIRTY>(cutoff, 1.0f);
+    svf_[1].set_f_q<FREQUENCY_DIRTY>(cutoff * 1.5f, 1.0f);
+    cached_note_ = parameters.note;
+    cached_harmonics_param_ = parameters.harmonics;
+    cached_timbre_param_ = parameters.timbre;
+    cached_morph_lp_ = morph_lp_;
+    cached_f0_ = f0;
+    cached_cutoff_ = cutoff;
+    cache_valid_ = true;
+  }
+  const float* const harmonics = cached_registration_;
+  if (!StringSynthOscillator::RenderFour(cached_tones_, harmonics, out, aux, size, oscillators_))
+#else
   float harmonics[kChordNumHarmonics * 2 + 2];
+  chords_.set_chord(parameters.harmonics);
   float registration = max(morph_lp_, 0.0f);
   ComputeRegistration(registration, harmonics);
   harmonics[kChordNumHarmonics * 2] = 0.0f;
-
-  // Render string/organ sound.
-  const float f0 = NoteToFrequency(parameters.note) * 0.998f;
-#ifdef TWILL_VITA_NEON
-  static_assert(kChordNumNotes == 4);
-  float tones[4];
-  for (int i = 0; i < 4; ++i) tones[i] = f0 * chords_.ratio(i);
-  if (!StringSynthOscillator::RenderFour(tones, harmonics, out, aux, size, oscillators_))
+  f0 = NoteToFrequency(parameters.note) * 0.998f;
+  cutoff = 2.2f * f0 * SemitonesToRatio(120.0f * parameters.timbre);
+  svf_[0].set_f_q<FREQUENCY_DIRTY>(cutoff, 1.0f);
+  svf_[1].set_f_q<FREQUENCY_DIRTY>(cutoff * 1.5f, 1.0f);
 #endif
   {
     fill(out, out + size, 0.0f);
@@ -141,9 +167,6 @@ void StringMachineEngine::Render(
   }
   
   // Pass through VCF.
-  const float cutoff = 2.2f * f0 * SemitonesToRatio(120.0f * parameters.timbre);
-  svf_[0].set_f_q<FREQUENCY_DIRTY>(cutoff, 1.0f);
-  svf_[1].set_f_q<FREQUENCY_DIRTY>(cutoff * 1.5f, 1.0f);
 
   // Mixdown.
 #ifdef TWILL_VITA_NEON

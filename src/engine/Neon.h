@@ -21,32 +21,56 @@ struct Four {
 
 template <bool Scale, bool Packed = false>
 inline Four cubic(int16x4_t a, int16x4_t b, int16x4_t c, int16x4_t d, Four f) {
-  auto ab = vtrn_s16(a, b);
-  auto cd = vtrn_s16(c, d);
-  auto even = vtrn_s32(vreinterpret_s32_s16(ab.val[0]), vreinterpret_s32_s16(cd.val[0]));
-  auto odd = vtrn_s32(vreinterpret_s32_s16(ab.val[1]), vreinterpret_s32_s16(cd.val[1]));
-  if constexpr (Packed) {
-    auto m = vreinterpret_s16_s32(even.val[0]), x = vreinterpret_s16_s32(odd.val[0]);
-    auto y = vreinterpret_s16_s32(even.val[1]), z = vreinterpret_s16_s32(odd.val[1]);
-    auto slope = vsub_s16(y, m), v = vshl_n_s16(vsub_s16(x, y), 1);
-    auto w = vadd_s16(slope, v), t = vadd_s16(vadd_s16(w, v), vsub_s16(z, x));
-    auto half = [](int16x4_t q) { return Four(vcvtq_n_f32_s32(vmovl_s16(q), 1)); };
-    return ((half(t) * f - half(vadd_s16(w, t))) * f + half(slope)) * f + Four(vcvtq_f32_s32(vmovl_s16(x)));
-  }
-  auto floats = [](int32x2_t t) { return Four(vcvtq_f32_s32(vmovl_s16(vreinterpret_s16_s32(t)))); };
-  Four m = floats(even.val[0]), x = floats(odd.val[0]), y = floats(even.val[1]), z = floats(odd.val[1]);
   if constexpr (Scale) {
+    auto ab = vtrn_s16(a, b);
+    auto cd = vtrn_s16(c, d);
+    auto even = vtrn_s32(vreinterpret_s32_s16(ab.val[0]), vreinterpret_s32_s16(cd.val[0]));
+    auto odd = vtrn_s32(vreinterpret_s32_s16(ab.val[1]), vreinterpret_s32_s16(cd.val[1]));
+    auto floats = [](int32x2_t t) { return Four(vcvtq_f32_s32(vmovl_s16(vreinterpret_s16_s32(t)))); };
+    Four m = floats(even.val[0]), x = floats(odd.val[0]), y = floats(even.val[1]), z = floats(odd.val[1]);
     constexpr float scale = 1.0f / 32767.0f;
     m = m * scale;
     x = x * scale;
     y = y * scale;
     z = z * scale;
+    Four slope = (y - m) * 0.5f;
+    Four v = x - y, w = slope + v, t = w + v + (z - x) * 0.5f;
+    return ((t * f - (w + t)) * f + slope) * f + x;
   }
-  Four slope = (y - m) * 0.5f;
-  Four v = x - y, w = slope + v, t = w + v + (z - x) * 0.5f;
-  return ((t * f - (w + t)) * f + slope) * f + x;
+  int16x4_t m = a, x = b, y = c, z = d;
+  asm volatile(
+      "vtrn.16 %P0, %P1\n\t"
+      "vtrn.16 %P2, %P3\n\t"
+      "vtrn.32 %P0, %P2\n\t"
+      "vtrn.32 %P1, %P3"
+      : "+w"(m), "+w"(x), "+w"(y), "+w"(z));
+  if constexpr (Packed) {
+    auto slope = vsub_s16(y, m), v = vshl_n_s16(vsub_s16(x, y), 1);
+    auto w = vadd_s16(slope, v), t = vadd_s16(vadd_s16(w, v), vsub_s16(z, x));
+    auto half = [](int16x4_t q) { return Four(vcvtq_n_f32_s32(vmovl_s16(q), 1)); };
+    return ((half(t) * f - half(vadd_s16(w, t))) * f + half(slope)) * f + Four(vcvtq_f32_s32(vmovl_s16(x)));
+  }
+  auto floats = [](int16x4_t t) { return Four(vcvtq_f32_s32(vmovl_s16(t))); };
+  Four mf = floats(m), xf = floats(x), yf = floats(y), zf = floats(z);
+  Four slope = (yf - mf) * 0.5f;
+  Four v = xf - yf, w = slope + v, t = w + v + (zf - xf) * 0.5f;
+  return ((t * f - (w + t)) * f + slope) * f + xf;
 }
 
+
+inline Four cubic3(int16x4_t a, int16x4_t b, int16x4_t c, Four f) {
+  int16x4_t m = a, x = b, y = c, z;
+  asm volatile(
+      "vtrn.16 %P0, %P1\n\t"
+      "vtrn.16 %P2, %P3\n\t"
+      "vtrn.32 %P0, %P2\n\t"
+      "vtrn.32 %P1, %P3"
+      : "+w"(m), "+w"(x), "+w"(y), "=&w"(z));
+  auto slope = vsub_s16(y, m), v = vshl_n_s16(vsub_s16(x, y), 1);
+  auto w = vadd_s16(slope, v), t = vadd_s16(vadd_s16(w, v), vsub_s16(z, x));
+  auto half = [](int16x4_t q) { return Four(vcvtq_n_f32_s32(vmovl_s16(q), 1)); };
+  return ((half(t) * f - half(vadd_s16(w, t))) * f + half(slope)) * f + Four(vcvtq_f32_s32(vmovl_s16(x)));
+}
 template <bool Stereo>
 inline int sample(const int16_t* pcm, double& pos, double inc, float* l, float* r, int n) {
   int i = 0;
@@ -193,6 +217,31 @@ class Mixer {
     for (; i < n; ++i) {
       out[2 * i] = left_[i / 4][i % 4];
       out[2 * i + 1] = right_[i / 4][i % 4];
+    }
+  }
+
+  float write_peak(float* out, int n) const {
+    auto p = vdupq_n_f32(0);
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+      float32x4x2_t pair = {left_[i / 4], right_[i / 4]};
+      vst2q_f32(out + 2 * i, pair);
+      p = vmaxq_f32(p, vabsq_f32(left_[i / 4]));
+      p = vmaxq_f32(p, vabsq_f32(right_[i / 4]));
+    }
+    for (; i < n; ++i) {
+      const float l = left_[i / 4][i % 4], r = right_[i / 4][i % 4];
+      out[2 * i] = l;
+      out[2 * i + 1] = r;
+      p = vmaxq_f32(p, vdupq_n_f32(std::max(std::fabs(l), std::fabs(r))));
+    }
+    return maximum(p);
+  }
+
+  void write_segment(float* out, int start, int count) const {
+    for (int i = 0; i < count; i += 4) {
+      float32x4x2_t pair = {left_[(start + i) / 4], right_[(start + i) / 4]};
+      vst2q_f32(out + 2 * i, pair);
     }
   }
 };

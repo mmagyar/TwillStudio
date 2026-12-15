@@ -64,6 +64,17 @@ class StringMachineEngine : public Engine {
   stmlib::NaiveSvf svf_[2];
   float morph_lp_;
   float timbre_lp_;
+#ifdef TWILL_VITA_NEON
+  bool cache_valid_ = false;
+  float cached_note_ = 0.0f;
+  float cached_harmonics_param_ = 0.0f;
+  float cached_timbre_param_ = 0.0f;
+  float cached_morph_lp_ = 0.0f;
+  float cached_f0_ = 0.0f;
+  float cached_cutoff_ = 0.0f;
+  float cached_tones_[kChordNumNotes]{};
+  float cached_registration_[kChordNumHarmonics * 2 + 2]{};
+#endif
   
   DISALLOW_COPY_AND_ASSIGN(StringMachineEngine);
 };
