@@ -6,7 +6,7 @@
 namespace twill::dispatch {
 namespace {
 
-constexpr bool kSubdivisionEnabled = false;
+constexpr bool kSubdivisionEnabled = true;
 
 int macro_weight(int engine) {
   switch (engine) {
@@ -83,7 +83,6 @@ SubdivisionBatchResult schedule_merged(const SubdivisionJob* jobs, int job_count
     bool changed = false;
     for (int lane = 0; lane < lanes; ++lane) {
       if (free[size_t(lane)] != now) continue;
-      if (next >= voice_count) break;
       ++out.claim_attempts;
       if (changed) {
         free[size_t(lane)] = now + kClaimTickCost;

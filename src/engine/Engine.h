@@ -247,6 +247,27 @@ class Engine {
 #endif
   void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
+  struct SubdivisionTask {
+    int task = 0;
+    int block_start = 0;
+    int block_count = 0;
+  };
+  static constexpr int kMaxPlanLanes = 8;
+  bool subdivision_eligible() const;
+  void render_subdivision_jobs(int n, bool grid_start, bool grid_end, float glide_step);
+  void run_subdivision_helper(int lane, uint64_t generation);
+  void render_parallel_mix_tile(int block_start, int block_count);
+  std::vector<SubdivisionTask> plan_voice_lanes_[kMaxPlanLanes];
+  std::vector<SubdivisionTask> plan_mix_lanes_[kMaxPlanLanes];
+  bool parallel_mix_ready_ = false;
+  uint64_t plan_generation_ = 0;
+  std::atomic<uint64_t> plan_lane_generation_[kMaxPlanLanes] = {};
+  std::atomic<uint64_t> plan_phase1_ready_{0};
+  std::atomic<int> plan_phase0_done_{0};
+  std::atomic<int> plan_phase1_done_{0};
+  std::vector<float> parallel_mix_;
+  std::vector<float> parallel_peaks_;
+  std::vector<int> parallel_active_;
   void estimate_task_costs(int tasks);
   int voice_cost(int job) const;
 #ifdef TWILL_PERF_COUNTERS
@@ -265,7 +286,7 @@ class Engine {
   // this one by mistake, or lose one.
   void render_jobs();
   void claim_jobs();
-  void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow);
+  void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
   // A helper with nothing to take spins this long for more, then sleeps until there is some.
   static constexpr int kHelperSpinUs = 200;
   bool work_waiting() const;

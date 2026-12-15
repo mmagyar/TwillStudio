@@ -84,7 +84,21 @@
             "dry6_candidate_publications",
             "dry6_candidate_wakes",
             "dry6_ledger"
-          ]
+          ],
+          "improvement": {
+            "dense3_ticks": 70,
+            "dense3_idle": 50,
+            "dense3_sync": 50,
+            "dense6_ticks": 70,
+            "dense6_idle": 50,
+            "dense6_sync": 50,
+            "dry3_ticks": 70,
+            "dry3_idle": 50,
+            "dry3_sync": 50,
+            "dry6_ticks": 70,
+            "dry6_idle": 50,
+            "dry6_sync": 50
+          }
         }
       ]
     },

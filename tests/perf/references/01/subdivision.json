@@ -46,7 +46,7 @@
     "engine_batches": "batch",
     "engine_tape_match": "boolean",
     "missing_helper_valid": "boolean",
-    "mix_events": "batch",
+    "mix_events": "voice",
     "reference_dense3_barriers": "barrier_arrival",
     "reference_dense3_claims": "claim_attempt",
     "reference_dense3_idle": "lane_tick",
@@ -126,7 +126,7 @@
     "engine_batches": 100,
     "engine_tape_match": 1,
     "missing_helper_valid": 1,
-    "mix_events": 100,
+    "mix_events": 1600,
     "reference_dense3_barriers": 300,
     "reference_dense3_claims": 1100,
     "reference_dense3_idle": 213600,
@@ -158,6 +158,20 @@
     "reference_ledger_entries": 5200,
     "serial_fallback_ticks": 326400,
     "uneven_tile_batches": 400
+  },
+  "improvement": {
+    "dense3_ticks": 70,
+    "dense3_idle": 50,
+    "dense3_sync": 50,
+    "dense6_ticks": 70,
+    "dense6_idle": 50,
+    "dense6_sync": 50,
+    "dry3_ticks": 70,
+    "dry3_idle": 50,
+    "dry3_sync": 50,
+    "dry6_ticks": 70,
+    "dry6_idle": 50,
+    "dry6_sync": 50
   },
   "reported": [
     "candidate_ledger_entries",

@@ -999,6 +999,93 @@ async function commandSelfcheck(cpus: string | null) {
         },
       ],
     },
+    {
+      name: "missing-subdivision-tape",
+      rank: "01",
+      caseId: "subdivision",
+      overrides: { subdivision_tape: "tests/perf/fixtures/01/missing-subdivision-tape.txt" },
+      expected: (reference) => [
+        { field: "inputs.subdivision_tape", expected: reference.inputs.subdivision_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-subdivision-expected",
+      rank: "01",
+      caseId: "subdivision",
+      overrides: { subdivision_expected: "tests/perf/fixtures/01/missing-subdivision-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.subdivision_expected", expected: reference.inputs.subdivision_expected, actual: "missing" },
+      ],
+    },
+    {
+      name: "duplicate-subdivision-completion",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "duplicate-completion",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual: "twill_perf: subdivision: duplicate completion in ledger",
+        },
+      ],
+    },
+    {
+      name: "omitted-subdivision-job",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "omitted-job",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual: "twill_perf: subdivision: omitted job completion in ledger",
+        },
+      ],
+    },
+    {
+      name: "altered-subdivision-sample",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "subdivision-over-ticks",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "over-tick",
+      expected: (reference) =>
+        ["dense3", "dense6", "dry3", "dry6"].map((key) => ({
+          field: `counters.${key}_ticks`,
+          expected: Math.floor((reference.limits[`${key}_ticks`] * 70) / 100),
+          actual: Math.floor((reference.limits[`${key}_ticks`] * 70) / 100) + 1,
+        })),
+    },
+    {
+      name: "subdivision-over-idle",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "over-idle",
+      expected: (reference) =>
+        ["dense3", "dense6", "dry3", "dry6"].map((key) => ({
+          field: `counters.${key}_idle`,
+          expected: Math.floor((reference.limits[`${key}_idle`] * 50) / 100),
+          actual: Math.floor((reference.limits[`${key}_idle`] * 50) / 100) + 1,
+        })),
+    },
+    {
+      name: "subdivision-over-sync",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "over-sync",
+      expected: (reference) =>
+        ["dense3", "dense6", "dry3", "dry6"].map((key) => ({
+          field: `counters.${key}_sync`,
+          expected: Math.floor((reference.limits[`${key}_sync`] * 50) / 100),
+          actual: Math.floor((reference.limits[`${key}_sync`] * 50) / 100) + 1,
+        })),
+    },
   ];
   let rejected = 0;
   for (const control of controls) {
@@ -1027,6 +1114,30 @@ async function commandSelfcheck(cpus: string | null) {
     log(`SELFCHECK ${control.name}: rejected (${run.failures.length} differences)`);
     for (const failure of run.failures) log("DIFF " + JSON.stringify(failure));
     rejected++;
+  }
+  const passControls: Control[] = [
+    {
+      name: "subdivision-at-limit",
+      rank: "01",
+      caseId: "subdivision",
+      inject: "at-limit",
+      expected: () => [],
+    },
+  ];
+  for (const control of passControls) {
+    const rankDef = findRank(control.rank);
+    const caseDef = rankDef.cases.find((entry) => entry.id === control.caseId);
+    if (!caseDef) throw new Infra(`selfcheck control ${control.name}: no case ${control.caseId}`);
+    const run = runCase(rankDef, caseDef, {
+      resultsDir: `build/perf/selfcheck/${control.name}`,
+      cpus,
+      inject: control.inject,
+    });
+    if (run.failures.length) {
+      printFailures(run.failures);
+      throw new Infra(`selfcheck ${control.name}: the checker rejected the largest passing integer`);
+    }
+    log(`SELFCHECK ${control.name}: accepted`);
   }
   for (const rank of ["00", "01", "16", "02"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);

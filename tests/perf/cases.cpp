@@ -1374,10 +1374,6 @@ void run_subdivision(const std::string& output_path, const std::string& tape_pat
   }
   if (uneven_tiles == 0) fail("subdivision: no workload has uneven final tile groups");
 
-  if (inject == "duplicate-completion" || inject == "omitted-job") {
-    simulate_subdivision_scenario(dense, 3, twill::dispatch::ScheduleKind::Subdivision, nullptr, inject.c_str());
-  }
-
   const SubdivisionSample sample;
   twill::perf::DispatchRecorder parallel_recorder, serial_recorder, six_recorder;
   const SubdivisionProject dense_project = make_subdivision_dense_project();
@@ -1394,7 +1390,7 @@ void run_subdivision(const std::string& output_path, const std::string& tape_pat
   const bool audio_identical = dense_parallel.audio == dense_serial.audio && dry_parallel.audio == dry_serial.audio &&
                                dense_six.audio == dense_serial.audio && dry_six.audio == dry_serial.audio &&
                                dense_missing.audio == dense_serial.audio && dry_missing.audio == dry_serial.audio;
-  if (!audio_identical && inject != "altered-sample") fail("subdivision: parallel and serial audio differ");
+  if (!audio_identical) fail("subdivision: parallel and serial audio differ");
   const auto matches_tape = [](const std::vector<twill::perf::DispatchCaptureBatch>& captured,
                                const SubdivisionScenarioSpec& scenario) {
     if (captured.size() != scenario.batches.size()) return false;
@@ -1494,7 +1490,9 @@ void run_subdivision(const std::string& output_path, const std::string& tape_pat
   }
   add("audio_frames", uint64_t(kSubdivisionFrames), "frame");
   add("audio_identical", audio_identical ? 1u : 0u, "boolean");
-  add("mix_events", uint64_t(dry_parallel.batches.size()), "batch");
+  uint64_t mix_events = 0;
+  for (const auto& batch : dry_parallel_recorder.batches()) mix_events += batch.mix.size();
+  add("mix_events", mix_events, "voice");
   add("engine_batches", uint64_t(parallel_recorder.batches().size()), "batch");
   add("engine_tape_match", tape_match ? 1u : 0u, "boolean");
   add("serial_fallback_ticks", uint64_t(serial_cand.ticks), "tick");
