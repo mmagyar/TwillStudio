@@ -243,6 +243,8 @@ function readRegistry(): Registry {
       }
     }
   }
+  if (!registry.ranks.some(rank => rank.rank === "05" && rank.cases.some(entry => entry.id === "worker-waits")))
+    throw new Infra("required case 05/worker-waits is missing");
   return registry;
 }
 
@@ -295,19 +297,23 @@ function loadReference(rank: string, caseId: string): { reference: Reference | n
   return { reference, hash: "sha256:" + sha256(readFileSync(path)), failures: [] };
 }
 
-function prepare(cpus: string | null) {
+function prepare(cpus: string | null, selector = "all") {
   ensureImage();
   verifyEnvironment();
-  build(cpus);
+  build(cpus, selector);
 }
 
-function build(cpus: string | null) {
+function build(cpus: string | null, selector: string) {
   const lock = readLock();
   mustDocker(
     ["cmake", "-S", ".", "-B", buildDir, "-G", "Ninja", `-DCMAKE_BUILD_TYPE=${lock.host_build_type}`, "-DTWILL_PERF=ON"],
     "cmake configure",
     { cpus },
   );
+  if (selector === "05") {
+    mustDocker(["cmake", "--build", buildDir, "--target", "twill_workers", "-j", String(availableParallelism())], "build workers", { cpus });
+    return;
+  }
   mustDocker(["cmake", "--build", buildDir, "--target", "twill_perf", "-j", String(availableParallelism())], "build twill_perf", {
     cpus,
   });
@@ -606,6 +612,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--project", containerPath(overrides.pluck_song ?? registry.fixtures.pluck_song));
     args.push("--expected", containerPath(overrides.pluck_song_expected ?? registry.fixtures.pluck_song_expected));
   }
+  if (caseDef.id === "worker-waits") {
+    args.push("--tape", containerPath(overrides.worker_tape ?? registry.fixtures.worker_tape));
+    args.push("--expected", containerPath(overrides.worker_expected ?? registry.fixtures.worker_expected));
+  }
   if (caseDef.id === "realtime-audio") {
     args.push("--tape", containerPath(overrides.realtime_tape ?? registry.fixtures.realtime_tape));
     args.push("--expected", containerPath(overrides.realtime_expected ?? registry.fixtures.realtime_expected));
@@ -637,6 +647,20 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
   else {
     const reported = new Set(reference.reported ?? []);
     const improvement = reference.improvement ?? {};
+    if (measurement.case === "worker-waits") {
+      const fields = ["notifications", "wake_locks", "parks", "idle_polls", "failed_claims"];
+      const baseline = reference.limits.total;
+      if (!Number.isSafeInteger(baseline) || baseline <= 0 || !Number.isSafeInteger(baseline * 50))
+        fail("limits.total", "positive integer safe to scale", baseline ?? "missing");
+      if (improvement.total !== 50 || reported.has("total")) fail("improvement.total", 50, improvement.total ?? "missing");
+      for (const values of [reference.limits, measurement.counters]) {
+        const sum = fields.reduce((total, key) => total + values[key], 0);
+        if (!Number.isSafeInteger(sum) || sum <= 0 || sum !== values.total) fail("operation sum", sum, values.total);
+      }
+      const c = measurement.counters;
+      if (c.transitions > 200) fail("counters.transitions", 200, c.transitions);
+      if (c.idle_polls !== 0) fail("counters.idle_polls", 0, c.idle_polls);
+    }
     if (measurement.case === "pad" || measurement.case === "chords") {
       if (reported.size) fail("reported", "none", [...reported].join(","));
       const names = measurement.case === "pad"
@@ -717,6 +741,7 @@ function canonicalResult(
       : {}),
     output_digest: digest,
     reference: { revision: reference.provenance.revision, sha256: referenceHash },
+    ...(measurement.case === "worker-waits" ? { operation_limit: Math.floor(reference.limits.total / 2) } : {}),
     verdict: failures.length ? "fail" : "pass",
   };
 }
@@ -743,7 +768,7 @@ function runCase(
   mkdirSync(dirname(hostPath(outputRelative)), { recursive: true });
   rmSync(hostPath(outputRelative), { force: true });
   const args = [
-    containerPath(`${buildDir}/twill_perf`),
+    containerPath(`${buildDir}/${caseDef.id === "worker-waits" ? "twill_workers" : "twill_perf"}`),
     caseDef.id,
     "--output",
     containerPath(outputRelative),
@@ -813,7 +838,7 @@ function printPending() {
 }
 
 function commandCheck(selector: string, cpus: string | null) {
-  prepare(cpus);
+  prepare(cpus, selector);
   printPending();
   const { failures } = runRanks(selector, "build/perf/results", cpus);
   if (failures.length) {
@@ -867,8 +892,9 @@ function stopLoad(load: Load) {
 }
 
 async function commandVerify(selector: string, cpus: string | null) {
-  prepare(cpus);
+  prepare(cpus, selector);
   printPending();
+  if (selector === "05" || selector === "all") checkWorkerLimits();
   const runs: Map<string, string>[] = [];
   for (let index = 0; index < 6; ++index) {
     const resultsDir = `build/perf/verify/run-${index}`;
@@ -988,9 +1014,29 @@ function checkChordsLimits() {
   }
 }
 
+function checkWorkerLimits() {
+  const { reference } = loadReference("05", "worker-waits");
+  if (!reference) throw new Infra("missing worker reference");
+  const limit = Math.floor(reference.limits.total / 2);
+  const { parks, failed_claims, wake_locks } = reference.limits;
+  const notifications = limit - parks - failed_claims - wake_locks;
+  const counters = { ...reference.limits, idle_polls: 0, total: limit, notifications };
+  const check = (values: Record<string, number>, baseline = reference) =>
+    compare(baseline, { ...reference, counters: values, output_bytes: 0 }, reference.inputs, reference.output_digest, 0);
+  if (check(counters).length) throw new Infra("worker limit rejected");
+  const failures = check({ ...counters, total: limit + 1, notifications: notifications + 1 });
+  if (!hasExpected(failures, { field: "counters.total", expected: limit, actual: limit + 1 }))
+    throw new Infra("worker limit accepted an excess operation");
+  log("DIFF " + JSON.stringify(failures[0]));
+  const zero = { ...reference, limits: { ...reference.limits, total: 0 } };
+  if (!hasExpected(check(counters, zero), { field: "limits.total", actual: 0 }))
+    throw new Infra("worker limit accepted an empty reference");
+}
+
 async function commandSelfcheck(cpus: string | null) {
   checkPadLimits();
   checkChordsLimits();
+  checkWorkerLimits();
   prepare(cpus);
   const controls: Control[] = [
     {
@@ -1706,7 +1752,7 @@ async function commandSelfcheck(cpus: string | null) {
     }
     log(`SELFCHECK ${control.name}: accepted`);
   }
-  for (const rank of ["00", "01", "16", "02", "03", "04", "17", "18"]) {
+  for (const rank of ["00", "01", "16", "02", "03", "04", "05", "17", "18"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);
@@ -1719,7 +1765,7 @@ async function commandSelfcheck(cpus: string | null) {
 function commandFreeze(rank: string, revision: string | null, cpus: string | null) {
   if (!revision) throw new Infra("freeze requires --revision <sha> so every reference records its provenance");
   if (!/^[0-9a-f]{40}$/i.test(revision)) throw new Infra("freeze requires a full 40-character revision");
-  prepare(cpus);
+  prepare(cpus, rank);
   const rankDef = findRank(rank);
   for (const caseDef of rankDef.cases) {
     const fixtures = fixtureHashes(caseDef, {});
@@ -1728,7 +1774,7 @@ function commandFreeze(rank: string, revision: string | null, cpus: string | nul
     mkdirSync(dirname(hostPath(outputRelative)), { recursive: true });
     rmSync(hostPath(outputRelative), { force: true });
     const args = [
-      containerPath(`${buildDir}/twill_perf`),
+      containerPath(`${buildDir}/${caseDef.id === "worker-waits" ? "twill_workers" : "twill_perf"}`),
       caseDef.id,
       "--output",
       containerPath(outputRelative),

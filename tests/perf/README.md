@@ -23,6 +23,7 @@ The containers run with `--network none`.
 ./tools/perf check 02                    # Pluck vector grouping and the demo master output
 ./tools/perf check 03                    # Pad oscillator instruction budgets and scalar equivalence
 ./tools/perf check 04                    # Chords synthesis instruction budgets, scalar equivalence and Demo master
+./tools/perf check 05                    # worker wake and wait operations
 ./tools/perf check 17                    # real-time callback audit in direct and Safe playback
 ./tools/perf check 18                    # scalar and NEON audio equivalence across six fixtures
 ./tools/perf check all                   # every registered rank, in rank order
@@ -32,6 +33,7 @@ The containers run with `--network none`.
 ./tools/perf verify 02
 ./tools/perf verify 03
 ./tools/perf verify 04
+./tools/perf verify 05
 ./tools/perf verify 17
 ./tools/perf verify 18
 ./tools/perf verify all
@@ -256,6 +258,35 @@ The guest checks every output byte, all four phases at frame 48,000 and after ea
 `total` allows 70% of their sum.
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for each budget.
 The canonical result includes one FNV-1a digest per workload over both oscillator channels in voice order.
+
+## The rank 05 case
+
+Run `./tools/perf check 05` to compare worker synchronization with [the engine after #11](https://github.com/mmagyar/TwillStudio/commit/e1b4d2aabdc5b0a36e6f09301b48c080cd9e797b).
+Rank 05 builds a separate plugin-enabled engine in the pinned Linux image.
+The scheduler switches between the real worker loops on one thread.
+It replaces the kernel wait and broadcast with virtual park and wake events.
+
+The tape gives the burst count, idle ticks per gap and microseconds per tick.
+The next two lines give four simultaneous pitches and the helper order for their claims.
+Each claim holds its job until the helper's next turn.
+Both helpers finish in lane order.
+The callback stays active for all 99 gaps.
+Each runnable helper gets one poll per tick in lane order.
+Parked helpers take no turns.
+
+Count each broadcast call, wake mutex acquisition, park, idle poll and failed claim once.
+The initial work check and the recheck after registering a sleeper form one parking decision.
+Additional empty checks before the helper parks count as idle polls.
+An empty queue check inside a claim counts as a failed claim.
+The submitting thread's empty claim also counts.
+Track each sleeping helper's transition separately from the operation sum.
+The limit is half the frozen sum, rounded down.
+The final shutdown and the publication, plugin and stop controls run outside the count.
+
+The replay checks every burst against the ordered lane and job pairs in `worker-expected.txt`.
+It compares every stereo sample with a serial engine and includes the samples in the frozen digest.
+`./tools/perf verify 05` also checks the exact limit, one operation over and a zero reference.
+The virtual turns measure dispatch order. Device wake latency needs hardware testing.
 
 ## The rank 17 case
 

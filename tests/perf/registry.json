@@ -26,7 +26,10 @@
     "audio_equiv_tape": "tests/perf/fixtures/18/equiv-tape.bin",
     "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt",
     "realtime_tape": "tests/perf/fixtures/17/realtime-tape.txt",
-    "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt"
+    "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt",
+    "worker_tape": "tests/perf/fixtures/05/worker-tape.txt",
+    "worker_expected": "tests/perf/fixtures/05/worker-expected.txt",
+    "worker_adapter": "tests/perf/WorkerReplay.cpp"
   },
   "ranks": [
     {
@@ -233,6 +236,32 @@
       ]
     },
     {
+      "rank": "05",
+      "issue": 18,
+      "cases": [
+        {
+          "id": "worker-waits",
+          "description": "Two sleeping helpers render four voices per burst across fixed virtual idle spans.",
+          "fixtures": [
+            "worker_tape",
+            "worker_expected",
+            "worker_adapter"
+          ],
+          "reported": [
+            "notifications",
+            "wake_locks",
+            "parks",
+            "idle_polls",
+            "failed_claims",
+            "transitions"
+          ],
+          "improvement": {
+            "total": 50
+          }
+        }
+      ]
+    },
+    {
       "rank": "17",
       "issue": 11,
       "cases": [
@@ -262,10 +291,6 @@
     }
   ],
   "pending": [
-    {
-      "rank": "05",
-      "issue": null
-    },
     {
       "rank": "06",
       "issue": null
