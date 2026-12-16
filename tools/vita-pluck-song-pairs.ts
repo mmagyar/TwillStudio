@@ -51,13 +51,14 @@ function ftpList(remoteDir: string) {
   }
   return entries;
 }
-function ftpDownloadTree(remoteDir: string, localDir: string) {
+function ftpDownloadTree(remoteDir: string, localDir: string, skipPackage = false) {
   mkdirSync(localDir, { recursive: true });
   for (const entry of ftpList(remoteDir)) {
     const remote = remoteDir.endsWith("/") ? remoteDir + entry.name : remoteDir + "/" + entry.name;
     const local = join(localDir, entry.name);
-    if (entry.kind === "d") ftpDownloadTree(remote, local);
-    else {
+    if (entry.kind === "d") {
+      if (!(skipPackage && /\/sce_sys\/?$/.test(remoteDir) && entry.name === "package")) ftpDownloadTree(remote, local, skipPackage);
+    } else {
       const bytes = ftpGet(remote);
       mkdirSync(dirname(local), { recursive: true });
       writeFileSync(local, bytes);
@@ -190,7 +191,7 @@ async function runLaunch(session: number, kind: "warmup" | "pair", pair: number 
   }
 }
 
-ftpDownloadTree("ux0:/app/TWIL00001", originalDir);
+ftpDownloadTree("ux0:/app/TWIL00001", originalDir, true);
 originalHash = sha256(readFileSync(join(originalDir, "eboot.bin")));
 if (originalHash !== ORIGINAL_EBOOT_SHA256) throw new Error(`installed original eboot hash mismatch: ${originalHash}`);
 unzipVpk(baseVpk, baseStage);
@@ -207,8 +208,11 @@ for (const { session, warmup } of sessions) {
   for (const build of warmup) await runLaunch(session, "warmup", null, warmup[0], build);
   for (let p = 0; p < 5; ++p) {
     const first = (session === 1 ? (p % 2 === 0 ? "base" : "candidate") : (p % 2 === 0 ? "candidate" : "base"));
-    const base = await runLaunch(session, "pair", p, first, "base");
-    const candidate = await runLaunch(session, "pair", p, first, "candidate");
+    const second = first === "base" ? "candidate" : "base";
+    const firstLaunch = await runLaunch(session, "pair", p, first, first);
+    const secondLaunch = await runLaunch(session, "pair", p, first, second);
+    const base = first === "base" ? firstLaunch : secondLaunch;
+    const candidate = first === "base" ? secondLaunch : firstLaunch;
     pairs.push({ session, pair: p, first, base, candidate });
   }
 }

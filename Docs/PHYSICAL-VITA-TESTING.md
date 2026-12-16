@@ -177,6 +177,69 @@ In this session the final five-pair run produced:
 All 150 passes matched the expected hashes and reported zero late passes.
 The scratch scripts `/tmp/opencode/vita20-run-final-pairs.sh` and `/tmp/opencode/analyze-final-pairs.py` show the exact loop and aggregation used for this run.
 
+## All-Pluck full-song comparison
+
+The declared target for this comparison is the physical PS Vita 1000 reported by `sceKernelGetModel()` as `0x10000`, connected at `192.168.100.30`.
+Baseline revision `70d255954b1db7a42ff9cf39635d29a07e5e9865` and candidate revision `af96bd78e3d3c8e4b6e66fe22f3d403332e7a63d` were built as Release VPKs with the pinned VitaSDK image `vitasdk/vitasdk@sha256:670d6569aac2e316195372568adde3a9ce2d84aae600167321dbfab4fa7993de` (GCC 15.2.0, SDL2 2.32.8):
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
+  vitasdk/vitasdk@sha256:670d6569aac2e316195372568adde3a9ce2d84aae600167321dbfab4fa7993de \
+  sh -ec 'cmake --preset vita && cmake --build --preset vita'
+```
+
+The `vita` preset sets `CMAKE_BUILD_TYPE=Release` and `TWILL_HANDHELD=ON`; the recorded compiler flags are `-O3 -DNDEBUG -std=c++17 -mcpu=cortex-a9 -fno-math-errno -flto=auto`.
+Both scratch trees embedded the same temporary full-song harness (`PluckSongBench.h` plus the `PluckSongFixture.inc` generated from `tests/perf/fixtures/02/pluck-song.twill` and the `main.cpp` hook); the harness files stay outside committed source.
+The measured package hashes are:
+
+| Build | Revision | VPK SHA-256 |
+| --- | --- | --- |
+| Baseline | `70d255954b1db7a42ff9cf39635d29a07e5e9865` | `39b68bf83ee663cf05fd66d2243a8898e09da20590673c393190955916f8cd30` |
+| Candidate | `af96bd78e3d3c8e4b6e66fe22f3d403332e7a63d` | `66b90e0f6179a7eb38925109703c23b7eecbddc1da6673f0ab927d01674caa3e` |
+
+Each launch renders the frozen six-track all-Pluck arrangement once: the harness creates a fresh project, engine and snapshot, calls `locate(0)` and `play()`, and renders 921,600 frames in 900 blocks of 1,024 frames at 48 kHz stereo.
+That fresh launch resets song state for every render.
+The engine uses `start_workers(2, nullptr, nullptr, true)`; every launch logs `workers 2 block 1024`.
+Every launch logged the same clock and power state: `model 0x10000 arm_mhz 333 bus_mhz 222 gpu_mhz 111 charging 0 battery 90`.
+The runner fails on any changed clock, charging, worker or block setting, on any missing or duplicate result, on a hash other than `da608401c403347a`, or on a track count or nonzero track count other than 6.
+It also restores the original app after every launch and verifies the original `eboot.bin` SHA-256 `1122660c5b7caf610537b9de5769ce4d3712746e7dd813d66eefbaee99ab535b`.
+
+Run the complete two-session protocol with one command from the repository root:
+
+```sh
+bun tools/vita-pluck-song-pairs.ts \
+  --base /tmp/opencode/vita36/base/build/vita/TwillStudio.vpk \
+  --candidate /tmp/opencode/vita36/final-cand/build/vita/TwillStudio.vpk \
+  --base-revision 70d255954b1db7a42ff9cf39635d29a07e5e9865 \
+  --candidate-revision af96bd78e3d3c8e4b6e66fe22f3d403332e7a63d \
+  --label pluck36 \
+  --out .tmp/vita36/hardware-pluck36
+```
+
+The command warms up both builds once per session (those four renders are excluded from the medians), then runs five fresh-launch pairs per session.
+Session one starts the pairs `base, candidate`; each pair reverses the starting order, so pair 0 is `base, candidate`, pair 1 is `candidate, base`, and so on.
+Session two reverses the starting order again, starting with `candidate, base`.
+The command writes `summary.json` and every device log under `--out`, prints all ten pairs, and exits nonzero when the median candidate/base ratio exceeds `0.70`.
+
+The recorded run produced these ten pairs; every line had hash `da608401c403347a` for both builds:
+
+| Session | Pair | First build | Baseline total (us) | Candidate total (us) | Candidate / baseline |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 1 | 0 | base | 9,759,750 | 6,727,791 | 0.68934 |
+| 1 | 1 | candidate | 9,748,878 | 6,730,924 | 0.69043 |
+| 1 | 2 | base | 9,760,652 | 6,727,971 | 0.68930 |
+| 1 | 3 | candidate | 9,735,197 | 6,729,437 | 0.69125 |
+| 1 | 4 | base | 9,746,705 | 6,724,637 | 0.68994 |
+| 2 | 0 | candidate | 9,735,840 | 6,726,058 | 0.69086 |
+| 2 | 1 | base | 9,741,106 | 6,731,906 | 0.69108 |
+| 2 | 2 | candidate | 9,759,330 | 6,730,216 | 0.68962 |
+| 2 | 3 | base | 9,755,897 | 6,732,039 | 0.69005 |
+| 2 | 4 | candidate | 9,755,940 | 6,728,256 | 0.68966 |
+
+The ten-pair median is `9,752,387.5 us` for baseline and `6,728,846.5 us` for candidate, a ratio of `0.68997` and a `31.0%` reduction.
+Both medians meet the `<= 0.70` requirement, and all ten pair hashes match the frozen full-song digest `da608401c403347a`.
+Local evidence is the saved runner output and `summary.json` under `.tmp/vita36/hardware-pluck36`.
+
 ## Avoid common mistakes
 
 - Vita3K runs are not hardware runs.
