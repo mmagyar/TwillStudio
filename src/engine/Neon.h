@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "perf/Counters.h"
+
 namespace twill::neon {
 struct Four {
   float32x4_t v;
@@ -93,7 +95,9 @@ inline int sample(const int16_t* pcm, double& pos, double inc, float* l, float* 
     auto right = Stereo ? cubic<true>(b[0], b[1], b[2], b[3], t) : left;
     vst1q_f32(l + i, left.v);
     vst1q_f32(r + i, right.v);
+    perf::add(perf::kVectorSamplerFrames, 4);
   }
+  if (i < n) perf::add(perf::kScalarTailFrames, uint64_t(n - i));
   return i;
 }
 
@@ -111,7 +115,9 @@ inline void scale(float* l, float* r, int n, float from, float to) {
     auto gain = vmlaq_n_f32(vdupq_n_f32(from), index, step);
     vst1q_f32(l + i, vmulq_f32(vld1q_f32(l + i), gain));
     vst1q_f32(r + i, vmulq_f32(vld1q_f32(r + i), gain));
+    perf::add(perf::kVectorScaleFrames, 4);
   }
+  if (i < n) perf::add(perf::kScalarTailFrames, uint64_t(n - i));
   for (; i < n; ++i) {
     const float gain = from + step * float(i + 1);
     l[i] *= gain;
@@ -143,7 +149,9 @@ inline float pan(const float* l, const float* r, float gl, float gr, float* left
       input = vmaxq_f32(input, vabsq_f32(b));
       output = vmaxq_f32(output, vmaxq_f32(vabsq_f32(x), vabsq_f32(y)));
     }
+    perf::add(perf::kVectorPanFrames, 4);
   }
+  if (i < n) perf::add(perf::kScalarTailFrames, uint64_t(n - i));
   peak = maximum(input);
   float meter = maximum(output);
   for (; i < n; ++i) {

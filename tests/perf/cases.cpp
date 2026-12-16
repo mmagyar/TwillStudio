@@ -18,6 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "AudioEquivTape.h"
 #include "PluckTape.h"
 
 #include "app/App.h"
@@ -2136,10 +2137,420 @@ void run_pluck_song(const std::string& output_path, const std::string& project_p
   print_measurement("pluck-song", units, counts, {}, output.bytes);
 }
 
+struct EquivGuestFixture {
+  int kind = 0;
+  std::string name;
+  uint64_t frames = 0, main_frames = 0, continuation_frames = 0, channel_samples = 0;
+  uint64_t spans_frames[3] = {};
+  uint64_t spans_grids[3] = {};
+  uint64_t pluck_grouped = 0;
+  uint64_t pad_frames = 0;
+  uint64_t wavetable_voice_blocks = 0;
+  uint64_t sampler_frames = 0;
+  uint64_t pan_frames = 0;
+  uint64_t scale_frames = 0;
+  uint64_t scalar_tail_frames = 0;
+  uint64_t digest = 0;
+  std::vector<uint32_t> bits;
+};
+
+bool equiv_token(const std::vector<std::string>& tokens, const char* key, std::string& out) {
+  const std::string prefix = std::string(key) + "=";
+  for (const std::string& token : tokens) {
+    if (token.size() >= prefix.size() && token.compare(0, prefix.size(), prefix) == 0) {
+      out = token.substr(prefix.size());
+      return true;
+    }
+  }
+  return false;
+}
+
+bool equiv_u64_token(const std::vector<std::string>& tokens, const char* key, uint64_t& out) {
+  std::string text;
+  if (!equiv_token(tokens, key, text) || text.empty()) return false;
+  errno = 0;
+  char* end = nullptr;
+  const unsigned long long value = std::strtoull(text.c_str(), &end, 10);
+  if (errno != 0 || end != text.c_str() + text.size()) return false;
+  out = uint64_t(value);
+  return true;
+}
+
+bool parse_equiv_hex(const std::string& text, uint32_t& out) {
+  if (text.size() != 8) return false;
+  uint32_t value = 0;
+  for (char c : text) {
+    uint32_t digit;
+    if (c >= '0' && c <= '9') digit = uint32_t(c - '0');
+    else if (c >= 'a' && c <= 'f') digit = uint32_t(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') digit = uint32_t(c - 'A' + 10);
+    else return false;
+    value = (value << 4) | digit;
+  }
+  out = value;
+  return true;
+}
+
+bool parse_equiv_hex64(const std::string& text, uint64_t& out) {
+  uint32_t high = 0, low = 0;
+  if (text.size() != 16 || !parse_equiv_hex(text.substr(0, 8), high) ||
+      !parse_equiv_hex(text.substr(8, 8), low))
+    return false;
+  out = (uint64_t(high) << 32) | uint64_t(low);
+  return true;
+}
+
+bool parse_equiv_guest(const std::string& text, std::vector<EquivGuestFixture>& out, uint32_t expected_count,
+                       std::string& error) {
+  const std::vector<std::string> lines = split_lines(text);
+  out.clear();
+  for (size_t line_index = 0; line_index < lines.size(); ++line_index) {
+    const std::string& line = lines[line_index];
+    const size_t error_at = line.find("equiv_error=");
+    if (error_at != std::string::npos) {
+      error = line.substr(error_at);
+      return false;
+    }
+    if (line.rfind("EQUIV_FIXTURE ", 0) != 0) continue;
+    const std::vector<std::string> tokens = words(line.substr(14));
+    EquivGuestFixture f;
+    uint64_t index = 0, kind = 0;
+    std::string name, digest;
+    if (!equiv_u64_token(tokens, "index", index) || !equiv_u64_token(tokens, "kind", kind) ||
+        !equiv_token(tokens, "name", name) || !equiv_token(tokens, "digest", digest) ||
+        digest.rfind("fnv1a64:", 0) != 0 || digest.size() != 8 + 16 ||
+        !parse_equiv_hex64(digest.substr(8), f.digest)) {
+      error = "malformed fixture summary: " + line;
+      return false;
+    }
+    f.kind = int(kind);
+    f.name = name;
+    bool ok = index == out.size() && equiv_u64_token(tokens, "frames", f.frames) &&
+              equiv_u64_token(tokens, "main_frames", f.main_frames) &&
+              equiv_u64_token(tokens, "continuation_frames", f.continuation_frames) &&
+              equiv_u64_token(tokens, "channel_samples", f.channel_samples) &&
+              equiv_u64_token(tokens, "pluck_grouped", f.pluck_grouped) &&
+              equiv_u64_token(tokens, "pad_frames", f.pad_frames) &&
+              equiv_u64_token(tokens, "wavetable_voice_blocks", f.wavetable_voice_blocks) &&
+              equiv_u64_token(tokens, "sampler_frames", f.sampler_frames) &&
+              equiv_u64_token(tokens, "pan_frames", f.pan_frames) &&
+              equiv_u64_token(tokens, "scale_frames", f.scale_frames) &&
+              equiv_u64_token(tokens, "scalar_tail_frames", f.scalar_tail_frames);
+    for (int i = 0; i < 3; ++i) {
+      char frame_key[32], grid_key[32];
+      std::snprintf(frame_key, sizeof frame_key, "spans_frames_%d", i + 3);
+      std::snprintf(grid_key, sizeof grid_key, "spans_grids_%d", i + 3);
+      ok = ok && equiv_u64_token(tokens, frame_key, f.spans_frames[i]) &&
+           equiv_u64_token(tokens, grid_key, f.spans_grids[i]);
+    }
+    if (!ok || line_index + 1 >= lines.size() || lines[line_index + 1].rfind("EQUIV_SAMPLES ", 0) != 0) {
+      error = "malformed or incomplete fixture record: " + line;
+      return false;
+    }
+    const std::string& sample_line = lines[line_index + 1];
+    const size_t hex_start = std::string("EQUIV_SAMPLES ").size();
+    const std::string hex = sample_line.substr(hex_start);
+    if (hex.size() !=
+        size_t(twill::perf_case::kAudioEquivMainFrames + twill::perf_case::kAudioEquivContinuationFrames) * 2 * 8) {
+      error = "wrong sample count in fixture " + name;
+      return false;
+    }
+    f.bits.resize(hex.size() / 8);
+    for (size_t i = 0; i < f.bits.size(); ++i)
+      if (!parse_equiv_hex(hex.substr(i * 8, 8), f.bits[i])) {
+        error = "malformed sample data in fixture " + name;
+        return false;
+      }
+    out.push_back(std::move(f));
+    ++line_index;
+  }
+  if (out.size() != expected_count) {
+    error = "expected " + std::to_string(expected_count) + " fixtures, found " + std::to_string(out.size());
+    return false;
+  }
+  return true;
+}
+
+uint64_t equiv_hash_bits(const std::vector<uint32_t>& bits) {
+  uint64_t hash = 1469598103934665603ull;
+  for (uint32_t word : bits) {
+    for (int i = 0; i < 4; ++i) {
+      hash ^= uint8_t((word >> (8 * i)) & 0xffu);
+      hash *= 1099511628211ull;
+    }
+  }
+  return hash;
+}
+
+std::string run_equiv_guest(const std::string& elf_path) {
+  if (access(elf_path.c_str(), R_OK) != 0)
+    infra("audio-equivalence: the guest %s is missing or unreadable", elf_path.c_str());
+  const std::string stdout_path = elf_path + ".guest-out";
+  const std::string stderr_path = elf_path + ".guest-err";
+  std::remove(stdout_path.c_str());
+  std::remove(stderr_path.c_str());
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, stderr_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  std::vector<std::string> owned = {"qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-smp", "1",
+                                    "-nodefaults", "-nographic", "-monitor", "none", "-semihosting-config",
+                                    "enable=on,target=native", "-kernel", elf_path};
+  std::vector<char*> argv;
+  for (std::string& arg : owned) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = 0;
+  const int spawned = posix_spawnp(&pid, "qemu-system-arm", &actions, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if (spawned != 0) infra("audio-equivalence: cannot run qemu-system-arm: %s", std::strerror(spawned));
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) infra("audio-equivalence: waitpid failed: %s", std::strerror(errno));
+  bool out_ok = false, err_ok = false;
+  const std::string guest_out = read_text(stdout_path, out_ok);
+  const std::string guest_err = read_text(stderr_path, err_ok);
+  std::remove(stdout_path.c_str());
+  std::remove(stderr_path.c_str());
+  if (!out_ok && !err_ok) infra("audio-equivalence: cannot read the guest output");
+  const std::string combined = guest_err + "\n" + guest_out;
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    fail("audio-equivalence: the guest failed: %s", combined.c_str());
+  return combined;
+}
+
+void run_audio_equivalence(const std::string& output_path, const std::string& fixture_path,
+                           const std::string& expected_path, const std::string& guest_path,
+                           const std::string& inject) {
+  if (!inject.empty() && inject != "flip-first" && inject != "flip-boundary" && inject != "flip-final" &&
+      inject != "vector-disabled")
+    fail("audio-equivalence: unknown injection %s", inject.c_str());
+  std::vector<uint8_t> tape;
+  if (!read_file(fixture_path, tape))
+    fail("audio-equivalence: the fixture %s is missing or unreadable", fixture_path.c_str());
+  uint32_t fixture_count = 0;
+  if (!twill::perf_case::audio_equiv_tape_ok(tape.data(), tape.size(), fixture_count))
+    fail("audio-equivalence: the fixture %s is not a valid tape", fixture_path.c_str());
+  std::vector<twill::perf_case::AudioEquivFixture> fixtures(fixture_count);
+  for (uint32_t i = 0; i < fixture_count; ++i)
+    twill::perf_case::read_audio_equiv_fixture(tape.data(), i, fixtures[i]);
+  if (guest_path.empty()) infra("audio-equivalence: no guest directory was given");
+  const std::string scalar_elf = guest_path + "/scalar/audio_equiv.elf";
+  const std::string vector_elf = guest_path + "/vector/audio_equiv.elf";
+  const std::string scalar_text = run_equiv_guest(scalar_elf);
+  const std::string vector_text = run_equiv_guest(inject == "vector-disabled" ? scalar_elf : vector_elf);
+  std::vector<EquivGuestFixture> scalar_fixtures, vector_fixtures;
+  std::string error;
+  if (!parse_equiv_guest(scalar_text, scalar_fixtures, fixture_count, error))
+    fail("audio-equivalence: scalar guest output: %s", error.c_str());
+  if (!parse_equiv_guest(vector_text, vector_fixtures, fixture_count, error))
+    fail("audio-equivalence: vector guest output: %s", error.c_str());
+
+  for (uint32_t i = 0; i < fixture_count; ++i) {
+    const EquivGuestFixture& s = scalar_fixtures[i];
+    const EquivGuestFixture& v = vector_fixtures[i];
+    const char* expected_name = twill::perf_case::audio_equiv_fixture_name(fixtures[i].kind);
+    if (s.kind != fixtures[i].kind || v.kind != fixtures[i].kind || s.name != expected_name ||
+        v.name != expected_name) {
+      error = "fixture " + std::to_string(i) + " does not match the tape";
+      break;
+    }
+    if (s.frames != uint64_t(twill::perf_case::kAudioEquivMainFrames +
+                             twill::perf_case::kAudioEquivContinuationFrames) ||
+        s.main_frames != uint64_t(twill::perf_case::kAudioEquivMainFrames) ||
+        s.continuation_frames != uint64_t(twill::perf_case::kAudioEquivContinuationFrames) ||
+        s.channel_samples != uint64_t(twill::perf_case::kAudioEquivMainFrames +
+                                      twill::perf_case::kAudioEquivContinuationFrames) * 2 ||
+        v.frames != s.frames || v.main_frames != s.main_frames ||
+        v.continuation_frames != s.continuation_frames || v.channel_samples != s.channel_samples ||
+        s.bits.size() != s.channel_samples || v.bits.size() != v.channel_samples) {
+      error = "fixture " + std::string(expected_name) + " has wrong frame or channel counts";
+      break;
+    }
+    if (equiv_hash_bits(s.bits) != s.digest) {
+      error = "scalar digest mismatch for fixture " + std::string(expected_name);
+      break;
+    }
+    if (equiv_hash_bits(v.bits) != v.digest) {
+      error = "vector digest mismatch for fixture " + std::string(expected_name);
+      break;
+    }
+  }
+  if (!error.empty()) fail("audio-equivalence: %s", error.c_str());
+
+  if (inject == "flip-first" || inject == "flip-boundary" || inject == "flip-final") {
+    int frame = inject == "flip-first" ? 0 : inject == "flip-boundary" ? twill::perf_case::kAudioEquivMainFrames
+                                                                       : twill::perf_case::kAudioEquivMainFrames +
+                                                                             twill::perf_case::kAudioEquivContinuationFrames - 1;
+    int channel = inject == "flip-boundary" ? 1 : 0;
+    const size_t sample = size_t(2 * frame + channel);
+    if (sample >= vector_fixtures[0].bits.size()) fail("audio-equivalence: bad flip position");
+    vector_fixtures[0].bits[sample] ^= 1u;
+  }
+
+  uint64_t bit_differences = 0, compared = 0;
+  int first_fixture = -1, first_frame = -1, first_channel = -1;
+  uint32_t first_scalar = 0, first_vector = 0;
+  for (uint32_t fi = 0; fi < fixture_count; ++fi) {
+    const EquivGuestFixture& s = scalar_fixtures[fi];
+    const EquivGuestFixture& v = vector_fixtures[fi];
+    for (size_t i = 0; i < s.bits.size(); ++i) {
+      ++compared;
+      if (s.bits[i] != v.bits[i]) {
+        ++bit_differences;
+        if (first_fixture < 0) {
+          first_fixture = int(fi);
+          first_frame = int(i / 2);
+          first_channel = int(i % 2);
+          first_scalar = s.bits[i];
+          first_vector = v.bits[i];
+        }
+      }
+    }
+  }
+  if (bit_differences)
+    fail("audio-equivalence: mismatch fixture=%s frame=%d channel=%d scalar=0x%08x vector=0x%08x differences=%llu",
+         vector_fixtures[size_t(first_fixture)].name.c_str(), first_frame, first_channel, first_scalar,
+         first_vector, static_cast<unsigned long long>(bit_differences));
+
+  auto require_coverage = [&](const EquivGuestFixture& v, const char* path, uint64_t value) {
+    if (value == 0)
+      fail("audio-equivalence: missing coverage fixture=%s path=%s actual=0", v.name.c_str(), path);
+  };
+  for (uint32_t i = 0; i < fixture_count; ++i) {
+    const EquivGuestFixture& v = vector_fixtures[i];
+    switch (fixtures[i].kind) {
+      case twill::perf_case::kAudioEquivPluck:
+      case twill::perf_case::kAudioEquivReleaseTail:
+        require_coverage(v, "pluck_grouped", v.pluck_grouped);
+        break;
+      case twill::perf_case::kAudioEquivPad:
+        require_coverage(v, "pad_frames", v.pad_frames);
+        break;
+      case twill::perf_case::kAudioEquivChords:
+        require_coverage(v, "wavetable_voice_blocks", v.wavetable_voice_blocks);
+        break;
+      case twill::perf_case::kAudioEquivSamplerLoop:
+        require_coverage(v, "sampler_frames", v.sampler_frames);
+        break;
+      case twill::perf_case::kAudioEquivPanRamp:
+        require_coverage(v, "pan_frames", v.pan_frames);
+        require_coverage(v, "scale_frames", v.scale_frames);
+        break;
+      default:
+        fail("audio-equivalence: unknown fixture kind in tape");
+    }
+    require_coverage(v, "scalar_tail_frames", v.scalar_tail_frames);
+    for (int span = 0; span < 3; ++span) {
+      char frame_path[32], grid_path[32];
+      std::snprintf(frame_path, sizeof frame_path, "spans_frames_%d", span + 3);
+      std::snprintf(grid_path, sizeof grid_path, "spans_grids_%d", span + 3);
+      require_coverage(v, frame_path, v.spans_frames[span]);
+      require_coverage(v, grid_path, v.spans_grids[span]);
+    }
+  }
+
+  std::vector<uint64_t> scalar_digests(fixture_count), vector_digests(fixture_count);
+  for (uint32_t i = 0; i < fixture_count; ++i) {
+    scalar_digests[i] = equiv_hash_bits(scalar_fixtures[i].bits);
+    vector_digests[i] = equiv_hash_bits(vector_fixtures[i].bits);
+  }
+  std::string text = "twill-perf/audio-equivalence/1\n";
+  text += "fixtures=" + std::to_string(fixture_count) + "\n";
+  text += "main_frames=" + std::to_string(uint64_t(twill::perf_case::kAudioEquivMainFrames) * fixture_count) + "\n";
+  text += "continuation_frames=" +
+          std::to_string(uint64_t(twill::perf_case::kAudioEquivContinuationFrames) * fixture_count) + "\n";
+  text += "channel_samples_per_fixture=" +
+          std::to_string(uint64_t(twill::perf_case::kAudioEquivMainFrames +
+                                  twill::perf_case::kAudioEquivContinuationFrames) * 2) + "\n";
+  text += "compared_channel_samples=" + std::to_string(compared) + "\n";
+  text += "bit_differences=" + std::to_string(bit_differences) + "\n";
+  for (uint32_t i = 0; i < fixture_count; ++i) {
+    const EquivGuestFixture& v = vector_fixtures[i];
+    text += "fixture " + v.name + " scalar=fnv1a64:" + hex64(scalar_digests[i]) +
+            " vector=fnv1a64:" + hex64(vector_digests[i]);
+    auto add = [&](const char* key, uint64_t value) {
+      text += " ";
+      text += key;
+      text += "=";
+      text += std::to_string(value);
+    };
+    add("spans_frames_3", v.spans_frames[0]);
+    add("spans_frames_4", v.spans_frames[1]);
+    add("spans_frames_5", v.spans_frames[2]);
+    add("spans_grids_3", v.spans_grids[0]);
+    add("spans_grids_4", v.spans_grids[1]);
+    add("spans_grids_5", v.spans_grids[2]);
+    add("pluck_grouped", v.pluck_grouped);
+    add("pad_frames", v.pad_frames);
+    add("wavetable_voice_blocks", v.wavetable_voice_blocks);
+    add("sampler_frames", v.sampler_frames);
+    add("pan_frames", v.pan_frames);
+    add("scale_frames", v.scale_frames);
+    add("scalar_tail_frames", v.scalar_tail_frames);
+    text += "\n";
+  }
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok)
+    fail("audio-equivalence: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (text != expected) fail("audio-equivalence: the output does not match the expected output");
+
+  Output output(output_path);
+  output.text(text);
+  output.close();
+
+  uint64_t total_spans[3] = {}, total_grids[3] = {};
+  uint64_t pluck_grouped = 0, pad_frames = 0, wavetable_blocks = 0, sampler_frames = 0, pan_frames = 0,
+           scale_frames = 0, scalar_tails = 0;
+  for (const EquivGuestFixture& v : vector_fixtures) {
+    for (int i = 0; i < 3; ++i) {
+      total_spans[i] += v.spans_frames[i];
+      total_grids[i] += v.spans_grids[i];
+    }
+    pluck_grouped += v.pluck_grouped;
+    pad_frames += v.pad_frames;
+    wavetable_blocks += v.wavetable_voice_blocks;
+    sampler_frames += v.sampler_frames;
+    pan_frames += v.pan_frames;
+    scale_frames += v.scale_frames;
+    scalar_tails += v.scalar_tail_frames;
+  }
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  auto add = [&](const char* name, uint64_t value, const char* unit) {
+    counts.push_back(Count{name, value});
+    units.push_back(Unit{name, unit});
+  };
+  add("fixtures", fixture_count, "fixture");
+  add("main_frames", uint64_t(twill::perf_case::kAudioEquivMainFrames) * fixture_count, "frame");
+  add("continuation_frames", uint64_t(twill::perf_case::kAudioEquivContinuationFrames) * fixture_count, "frame");
+  add("channel_samples_per_fixture",
+      uint64_t(twill::perf_case::kAudioEquivMainFrames + twill::perf_case::kAudioEquivContinuationFrames) * 2,
+      "channel_sample");
+  add("compared_channel_samples", compared, "channel_sample");
+  add("bit_differences", bit_differences, "bit");
+  add("span_frames_3", total_spans[0], "call");
+  add("span_frames_4", total_spans[1], "call");
+  add("span_frames_5", total_spans[2], "call");
+  add("span_grids_3", total_grids[0], "call");
+  add("span_grids_4", total_grids[1], "call");
+  add("span_grids_5", total_grids[2], "call");
+  add("pluck_grouped_grids", pluck_grouped, "grid");
+  add("pad_vector_frames", pad_frames, "frame");
+  add("wavetable_vector_voice_blocks", wavetable_blocks, "voice_block");
+  add("sampler_vector_frames", sampler_frames, "frame");
+  add("pan_vector_frames", pan_frames, "frame");
+  add("scale_vector_frames", scale_frames, "frame");
+  add("scalar_tail_frames", scalar_tails, "frame");
+  print_measurement("audio-equivalence", units, counts, {}, output.bytes);
+}
+
 int usage() {
   std::fprintf(stderr,
-               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|subdivision> --output PATH "
-               "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
+               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
+               "subdivision|audio-equivalence> --output PATH "
+               "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
+               "[--expected PATH] [--inject NAME]\n");
   return 2;
 }
 
@@ -2148,7 +2559,7 @@ int usage() {
 int main(int argc, char** argv) {
   if (argc < 2) return usage();
   const std::string name = argv[1];
-  std::string output, tape, demo, project_path, pcm, guest, expected, inject;
+  std::string output, tape, demo, project_path, pcm, fixture, guest, expected, inject;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     auto value = [&](std::string& out) {
@@ -2160,6 +2571,7 @@ int main(int argc, char** argv) {
     else if (arg == "--demo") value(demo);
     else if (arg == "--project") value(project_path);
     else if (arg == "--pcm") value(pcm);
+    else if (arg == "--fixture") value(fixture);
     else if (arg == "--guest") value(guest);
     else if (arg == "--expected") value(expected);
     else if (arg == "--inject") value(inject);
@@ -2177,6 +2589,8 @@ int main(int argc, char** argv) {
   else if (name == "pad") run_pad(output, guest);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);
   else if (name == "pluck-song") run_pluck_song(output, project_path, expected, inject);
+  else if (name == "audio-equivalence")
+    run_audio_equivalence(output, fixture, expected, guest, inject);
   else return usage();
   return 0;
 }

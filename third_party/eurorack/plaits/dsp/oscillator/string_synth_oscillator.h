@@ -47,6 +47,9 @@
 #include "stmlib/dsp/dsp.h"
 #include "stmlib/dsp/parameter_interpolator.h"
 #include "stmlib/dsp/polyblep.h"
+#ifdef TWILL_PERF_COUNTERS
+#include "perf/Counters.h"
+#endif
 
 namespace plaits {
 
@@ -288,6 +291,9 @@ class StringSynthOscillator {
     cache.value[2] = gain4;
     cache.value[3] = gain2;
     cache.value[4] = gain1;
+#ifdef TWILL_PERF_COUNTERS
+    twill::perf::add(twill::perf::kVectorPadFrames, size);
+#endif
     return true;
   }
 #endif
