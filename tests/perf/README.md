@@ -23,6 +23,7 @@ The containers run with `--network none`.
 ./tools/perf check 02                    # Pluck vector grouping and the demo master output
 ./tools/perf check 03                    # Pad oscillator instruction budgets and scalar equivalence
 ./tools/perf check 04                    # Chords synthesis instruction budgets, scalar equivalence and Demo master
+./tools/perf check 18                    # scalar and NEON audio equivalence across six fixtures
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
@@ -30,6 +31,7 @@ The containers run with `--network none`.
 ./tools/perf verify 02
 ./tools/perf verify 03
 ./tools/perf verify 04
+./tools/perf verify 18
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
 ./tools/perf list                        # registered and pending ranks
@@ -290,6 +292,33 @@ The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a0
 It checks the frozen header and master digest `fnv1a64:7d4ec0e6513be4e1` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
 The case output file digest is `sha256:3e232d0661e489b20a61b60807a5df47f80a7a5b0b24b76e177d5a8da7a2317e`.
 
+## The rank 18 case
+
+`audio-equivalence` renders six fixtures for 4,096 stereo frames each plus 1,024 continuation frames:
+Pluck, Pad, Chords, sampler loops, pan ramps and release tails.
+The fixture tape `equiv-tape.bin` fixes every project parameter, note source, sampler loop, pan lane,
+state transition and render span. Each fixture is rendered once by a scalar guest and once by a vector
+guest, both compiled from the same production `Engine`, `PlaitsVoice`, `Effects`, `Snapshot` and DSP
+sources with the locked Cortex-A15 NEON flags and `-ffp-contract=off`; only `TWILL_VITA_NEON` differs.
+The continuation starts after a state transition at frame 4,096: a snapshot pan or macro change for
+Pluck, Pad and Chords, or note release for sampler loops, pan ramps and release tails.
+
+Main frames first render full-grid callbacks of 3, 4 and 5 grids (36, 48 and 60 frames), then the
+remaining frames and the continuation render callback spans of 3, 4 and 5 frames. Those spans exercise
+the vector width minus one, exact width and plus one for sampler interpolation, envelope scaling and
+panning, and leave scalar tails after vector chunks. The guests emit every channel sample in order.
+The host checks all 10,240 channel samples per fixture bit for bit, computes the scalar and vector
+digests itself, and rejects any first mismatch with its fixture, frame, channel and scalar/vector bits.
+The vector guest must report nonzero production execution for each eligible vector path and for scalar
+tails: `pluck_grouped_grids`, `pad_vector_frames`, `wavetable_vector_voice_blocks`,
+`sampler_vector_frames`, `pan_vector_frames`, `scale_vector_frames` and `scalar_tail_frames`.
+Disabling the vector path uses the scalar guest for both renders and fails with missing coverage.
+
+`equiv-expected.txt` is the frozen canonical text and `references/18/audio-equivalence.json` pins its
+digest, the fixture hashes, counter units and exact integer limits. The reference was frozen at
+`2d2d1d4` with 61,440 compared channel samples, zero bit differences, 6 fixtures, 24,576 main frames
+and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling never enter the result.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -401,6 +430,20 @@ The case output file digest is `sha256:3e232d0661e489b20a61b60807a5df47f80a7a5b0
 | `uneven_tile_batches` | batch | batches whose mix tile block counts differ |
 | `reference_ledger_entries` | ledger_entry | frozen merged ledger rows |
 | `candidate_ledger_entries` | ledger_entry | candidate subjob ledger rows (reported) |
+| `fixtures` | fixture | fixed fixtures in the rank 18 audio corpus |
+| `main_frames` | frame | main stereo frames summed over the fixed fixtures |
+| `continuation_frames` | frame | continuation stereo frames summed over the fixed fixtures |
+| `channel_samples_per_fixture` | channel_sample | stereo channel samples compared per fixture |
+| `compared_channel_samples` | channel_sample | scalar/vector channel sample pairs compared across all fixtures |
+| `bit_differences` | bit | unequal scalar/vector channel sample pairs |
+| `span_frames_3` / `span_frames_4` / `span_frames_5` | call | callback spans of 3, 4 and 5 frames across all fixtures |
+| `span_grids_3` / `span_grids_4` / `span_grids_5` | call | full-grid callback spans of 3, 4 and 5 grids across all fixtures |
+| `pad_vector_frames` | frame | frames produced by the vector Pad oscillator path |
+| `wavetable_vector_voice_blocks` | voice_block | wavetable voices rendered together by the vector group path, summed over grid blocks |
+| `sampler_vector_frames` | frame | frames processed by the vector sampler interpolation path |
+| `pan_vector_frames` | frame | frames processed by the vector pan path |
+| `scale_vector_frames` | frame | frames processed by the vector gain-ramp path |
+| `scalar_tail_frames` | frame | frames processed by scalar tails after vector chunks |
 
 ## Result files
 
@@ -453,7 +496,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs thirty-three mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs thirty-nine mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -491,8 +534,14 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Subdivision ticks over limit | Every combination is set one tick above its 70% tick limit | `counters.<combination>_ticks` expected floor of 70% of the reference, actual one more for `dense3`, `dense6`, `dry3`, `dry6` |
 | Subdivision idle over limit | Every combination is set one lane-tick above its 50% idle limit | `counters.<combination>_idle` expected floor of 50% of the reference, actual one more for all four combinations |
 | Subdivision sync over limit | Every combination is set one event above its 50% sync limit | `counters.<combination>_sync` expected floor of 50% of the reference, actual one more for all four combinations |
+| Missing audio equivalence tape | Rank 18 fixture tape path absent | `inputs.audio_equiv_tape` expected hash, actual `missing` |
+| Missing audio equivalence expected | Rank 18 expected output path absent | `inputs.audio_equiv_expected` expected hash, actual `missing` |
+| Audio equivalence first sample flip | One low bit flipped in fixture 0, frame 0, channel 0 | Case fails naming `fixture=pluck frame=0 channel=0`, scalar bits `0x00000000`, vector bits `0x00000001` and `differences=1` |
+| Audio equivalence boundary sample flip | One low bit flipped in fixture 0, frame 4096, channel 1 | Case fails naming `fixture=pluck frame=4096 channel=1`, scalar bits `0xbc480cca`, vector bits `0xbc480ccb` and `differences=1` |
+| Audio equivalence final sample flip | One low bit flipped in fixture 0, frame 5119, channel 0 | Case fails naming `fixture=pluck frame=5119 channel=0`, scalar bits `0xba18021b`, vector bits `0xba18021a` and `differences=1` |
+| Audio equivalence vector disabled | Rank 18 vector guest replaced by the scalar guest | Case fails with `missing coverage fixture=pluck path=pluck_grouped actual=0` |
 
-The command then reruns ranks 00, 01, 16, 02, 03 and 04 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16, 02, 03, 04 and 18 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -510,6 +559,7 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck-song.json` | `0fa58bd14ee12f2ef029e0113ce71d375f13b5e64742ce9bdeccba12199b8fa9` |
 | `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
 | `references/04/chords-demo.json` | `abbf74142482d83d2965c42dda2877a303fc8bef2926bfeadbac4134192bc1d2` |
+| `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 
 ## Runner profiles
 

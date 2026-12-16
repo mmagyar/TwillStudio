@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "rank": "18",
+  "case": "audio-equivalence",
+  "seed": 20260100,
+  "units": {
+    "bit_differences": "bit",
+    "channel_samples_per_fixture": "channel_sample",
+    "compared_channel_samples": "channel_sample",
+    "continuation_frames": "frame",
+    "fixtures": "fixture",
+    "main_frames": "frame",
+    "pad_vector_frames": "frame",
+    "pan_vector_frames": "frame",
+    "pluck_grouped_grids": "grid",
+    "sampler_vector_frames": "frame",
+    "scalar_tail_frames": "frame",
+    "scale_vector_frames": "frame",
+    "span_frames_3": "call",
+    "span_frames_4": "call",
+    "span_frames_5": "call",
+    "span_grids_3": "call",
+    "span_grids_4": "call",
+    "span_grids_5": "call",
+    "wavetable_vector_voice_blocks": "voice_block"
+  },
+  "inputs": {
+    "audio_equiv_expected": "sha256:12d137437778a3ec650d76edb8ff36ab937527cae6148beed3f7dea0e0c4b678",
+    "audio_equiv_tape": "sha256:5e9291c8abd159188a5d6e783569dfa7d56e62aaa95081667013b3bb9c68f7e0"
+  },
+  "limits": {
+    "bit_differences": 0,
+    "channel_samples_per_fixture": 10240,
+    "compared_channel_samples": 61440,
+    "continuation_frames": 6144,
+    "fixtures": 6,
+    "main_frames": 24576,
+    "pad_vector_frames": 5124,
+    "pan_vector_frames": 30672,
+    "pluck_grouped_grids": 637,
+    "sampler_vector_frames": 9364,
+    "scalar_tail_frames": 4877,
+    "scale_vector_frames": 9504,
+    "span_frames_3": 552,
+    "span_frames_4": 540,
+    "span_frames_5": 540,
+    "span_grids_3": 168,
+    "span_grids_4": 168,
+    "span_grids_5": 168,
+    "wavetable_vector_voice_blocks": 1008
+  },
+  "output_digest": "sha256:12d137437778a3ec650d76edb8ff36ab937527cae6148beed3f7dea0e0c4b678",
+  "provenance": {
+    "revision": "2d2d1d46d641fda20e17f16afddc62742678f2fa",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

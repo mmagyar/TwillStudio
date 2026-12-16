@@ -52,6 +52,7 @@ file(GLOB_RECURSE EURORACK_SOURCES CONFIGURE_DEPENDS
   third_party/eurorack/plaits/*.cc third_party/eurorack/stmlib/*.cc)
 add_library(eurorack STATIC ${EURORACK_SOURCES})
 target_include_directories(eurorack SYSTEM PUBLIC third_party/eurorack)
+target_include_directories(eurorack PRIVATE src)
 target_compile_definitions(eurorack PUBLIC TEST)
 target_compile_options(eurorack PRIVATE -w)  # upstream code, built as is
 # user_data.h calls printf without including stdio.h. Some compilers' headers happen to bring it
