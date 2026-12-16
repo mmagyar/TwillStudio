@@ -86,6 +86,8 @@ class Platform {
   // Audio.
   virtual bool audio_open(int preferred_rate, int preferred_block, AudioCallback cb, void* user) = 0;
   virtual AudioInfo audio_info() const = 0;
+  virtual unsigned delivered_blocks() const { return 0; }
+  virtual unsigned empty_blocks() const { return 0; }
   virtual void audio_close() = 0;
 
   // Recording (design §6, "Recording samples"): the system's inputs (a built-in mic, USB mics and

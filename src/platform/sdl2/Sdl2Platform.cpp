@@ -704,7 +704,7 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
   if (block >= 1024 && have.freq == rate) {
     render_pcm_.reset(new (std::nothrow) float[size_t(have.samples) * 2 * kRenderSlots]);
     render_queue_.reset();
-    render_read_ = render_empty_ = render_calls_ = 0;
+    delivered_ = render_empty_ = 0;
     render_stop_.store(false);
     render_space_ = SDL_CreateSemaphore(kRenderSlots);
     render_ready_ = SDL_CreateSemaphore(0);
@@ -784,7 +784,7 @@ void Sdl2Platform::audio_close() {
     render_stop_.store(true);
     SDL_SemPost(render_space_);
     render_thread_.join();
-    log("Safe audio: %u empty output blocks of %u", render_empty_, render_calls_);
+    log("Safe audio: %u empty output blocks of %u", render_empty_.load(), delivered_.load() + render_empty_.load());
   }
   if (render_space_) SDL_DestroySemaphore(render_space_);
   if (render_ready_) SDL_DestroySemaphore(render_ready_);
@@ -1224,7 +1224,6 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
   int frames = len / int(2 * sizeof(float));
 #ifdef __vita__
   if (self->render_thread_.joinable()) {
-    ++self->render_calls_;
     if (frames != self->audio_info_.block_frames) {
       perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceSizeMismatch);
       std::memset(stream, 0, len);
@@ -1257,6 +1256,7 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
     const float* samples = self->render_pcm_.get() + slot * frames * 2;
     std::memcpy(stream, samples, len);
     self->render_queue_.release_read();
+    ++self->delivered_;
     SDL_SemPost(self->render_space_);
     return;
   }

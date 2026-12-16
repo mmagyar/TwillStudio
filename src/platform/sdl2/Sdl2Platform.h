@@ -164,7 +164,9 @@ class Sdl2Platform : public Platform {
   std::atomic<bool> render_stop_{false};
   std::unique_ptr<float[]> render_pcm_;
   SafeSlotQueue<kRenderSlots> render_queue_;
-  unsigned render_read_ = 0, render_empty_ = 0, render_calls_ = 0;
+  std::atomic<unsigned> delivered_{0}, render_empty_{0};
+  unsigned delivered_blocks() const override { return delivered_.load(); }
+  unsigned empty_blocks() const override { return render_empty_.load(); }
 #endif
   SDL_AudioDeviceID audio_dev_ = 0;
   OutputCompressor compressor_;  // handhelds: the chip's own, off while audio is open

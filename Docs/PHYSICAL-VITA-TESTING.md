@@ -80,10 +80,38 @@ If the helper exits before restoring, restore explicitly with `.tmp/vita20/stage
 bun /tmp/opencode/restore-vita20-orig.ts
 ```
 
-## Build benchmark VPKs
+## Run the performance benchmark
 
-A normal VPK contains no benchmark entry point.
-For on-device timing, use a scratch copy of the source tree and add the temporary benchmark harness.
+Open **Main menu → Performance benchmark** on the Vita with playback stopped.
+Choose **Normal** or **Stress** and **Low** or **Safe** with Left/Right.
+The buffer selection applies only to the benchmark.
+Press **B** or **Start** to stop. The original editor, undo history and audio preference stay in place.
+
+- **Offline render** processes 393,216 frames (8.192 seconds at 48 kHz) without waiting for the device. Read `elapsed_us`, `realtime_x` and `late/renders`.
+- **Live playback stress** plays the same passage through the device. The arrangement scrolls one bar and track one pans back and forth every 12,288 rendered frames. Read `late/renders` and `empty/callbacks` separately. Low renders directly. Safe renders ahead, so a late render can still reach a full output callback.
+- **Run both** starts each test with a fresh engine and writes both rows to one report.
+
+### Freeze a baseline for another ticket
+
+1. On the baseline build choose the buffer mode and run **Calibrate stress**. It starts at one track and adds a track after a clean passage. A late render triggers a repeat at that level. Two consecutive live passages with late renders save that level. Each part plays overlapping dyads through two detuned sample layers, a filter, drive and effects sends.
+2. Keep `benchmarks/stress-v1-safe.txt` or `benchmarks/stress-v1-low.txt` with the reports. The single digit is the track count. If no level through eight qualifies, the previous file stays intact. A missing or invalid file selects level one. Record the displayed level.
+3. Choose **Stress** and **Run both** at least twice. Install the candidate with the same data folder, or copy the saved level into its benchmarks folder before launch. Select the same mode, verify the level and repeat **Run both** without recalibrating.
+4. Copy `ux0:/data/TwillStudio/benchmarks/run-*.txt` from the device. Dev builds use `ux0:/data/TwillDev/`. Each line contains space-separated `key=value` fields. Attach the raw reports and both revisions to the optimization ticket. Builds without Git metadata use the compile date and time as the build identifier.
+5. Pair only complete, non-calibration rows from the same device with matching workload version, level, tracks, script and action count, duration, clock, worker count, rates, mode, block size and queue depth. Compare each test separately. Report both counts and denominators side by side. For equal render totals, late reduction is `100 × (baseline late − candidate late) / baseline late`. For different output totals, compare empty fractions. For example, 12/384 to 9/384 is a 25% reduction. **Zero baseline late blocks give insufficient evidence of a reduction.** Report absolute counts when the baseline is zero.
+
+### Register a compiled workload
+
+Add an entry after Stress in `presets` in [Benchmark.cpp](../src/app/Benchmark.cpp).
+Give it a stable version, a project builder and a versioned action function.
+Follow [BenchmarkProjects.cpp](../src/app/BenchmarkProjects.cpp) to populate a fresh editor and submit the initial snapshot.
+The runner passes level zero to custom builders and calls the live action with a zero-based step.
+Bump the relevant version when the project or actions change. Compile the same entry into both builds.
+Use these measurements for [hardware comparisons](https://github.com/mmagyar/TwillStudio/issues/9).
+Run [deterministic checks](https://github.com/mmagyar/TwillStudio/issues/31) and [sustained qualification](https://github.com/mmagyar/TwillStudio/issues/25) separately.
+
+## Build scratch comparison VPKs
+
+For instrumented engine comparisons, use a scratch copy of the source tree and add the temporary benchmark harness.
 Do not commit `CompareBench.h` or the `main.cpp` benchmark hook to the production branch.
 
 Copy the harness from the base tree used for this session:
@@ -256,7 +284,7 @@ Local evidence is the saved runner output and `summary.json` under `.tmp/vita36/
   Do not change `start_workers(2)` to three workers for the requirement measurement.
 - Restore the original app after every launch.
   Verify the downloaded `eboot.bin` hash instead of relying on the `promoted` response alone.
-- Keep the benchmark harness out of committed source.
+- Keep the temporary comparison harness out of committed source.
   Rebuild the final candidate VPK after any branch edit, and verify that the VPK contains the intended commit and harness.
 - Run the host performance checks separately from the physical run.
   The branch requires `./tools/perf check 01`, `./tools/perf selfcheck` and `./tools/perf verify 01`; those checks do not exercise the Vita device.

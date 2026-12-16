@@ -23,7 +23,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <sstream>
 #include "app/App.h"
+#include "app/Benchmark.h"
 #include "app/Paper.h"
 #include "app/ArrangementView.h"
 #include "app/InstrumentView.h"
@@ -4012,7 +4014,167 @@ void test_stepped_param_names() {
   CHECK(std::fabs(twill::step_track_param(t, twill::kParamHarmonics, 0.5f, 1, false, 0.01f) - 0.51f) < 1e-5f);
 }
 
-// The settings menu: the song, its music, export, MIDI, then the app's own settings and help.
+void test_performance_benchmark() {
+  UiDriver ui;
+  auto& app = ui.app;
+  auto& device = ui.platform;
+  const auto original = twill::save_project(app.project());
+  app.history().set_tempo(137);
+  const auto edited = twill::save_project(app.project());
+  const auto revision = app.history().revision();
+  const auto previous = device.audio_user;
+  const auto block = device.opened_block;
+  app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  CHECK(device.audio_user != previous);
+  float audio[2048]{};
+  bool heard = false;
+  auto play = [&] {
+    device.audio_cb(device.audio_user, audio, device.audio_info().block_frames);
+    for (float sample : audio) heard |= std::abs(sample) > 0.0001f;
+  };
+  for (int i = 0; i < 13; ++i) play();
+  ui.tap(twill::kB);
+  CHECK(device.audio_user == previous);
+  CHECK(device.opened_block == block);
+  CHECK(app.history().revision() == revision);
+  CHECK(twill::save_project(app.project()) == edited);
+  CHECK(app.notice_open());
+  ui.tap(twill::kA);
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  int calls = 0;
+  while (device.audio_user != previous && calls < 2000) {
+    play();
+    if (++calls % 16 == 0) ui.step(0);
+  }
+  CHECK(heard);
+  CHECK(device.audio_user == previous);
+  CHECK(app.history().revision() == revision);
+  CHECK(twill::save_project(app.project()) == edited);
+  CHECK(device.files.at(twill::App::kAutosaveName) == original);
+  int complete = 0, interrupted = 0;
+  for (auto& file : device.files) {
+    if (file.first.find("benchmarks/run-") != 0) continue;
+    std::istringstream report(std::string(file.second.begin(), file.second.end()));
+    std::map<std::string, std::string> fields;
+    std::string pair;
+    while (report >> pair) {
+      auto pos = pair.find('=');
+      if (pos != std::string::npos) fields[pair.substr(0, pos)] = pair.substr(pos + 1);
+    }
+    if (fields["status"] == "complete") {
+      ++complete;
+      CHECK(std::atoi(fields["renders"].c_str()) == calls);
+      CHECK(std::atoi(fields["callbacks"].c_str()) == calls);
+      CHECK(std::atoi(fields["actions"].c_str()) > 1);
+    } else {
+      ++interrupted;
+      CHECK(fields["status"] == "incomplete");
+      CHECK(std::atoi(fields["renders"].c_str()) == 13);
+    }
+  }
+  CHECK(complete == 1 && interrupted == 1);
+}
+
+void test_benchmark_calibration() {
+  twill::Calibration c;
+  const int first = c.level;
+  CHECK(!c.record(9));
+  CHECK(c.level == first);
+  CHECK(!c.record(0));
+  CHECK(c.level > first);
+  const int next = c.level;
+  CHECK(!c.record(2));
+  CHECK(c.record(5));
+  CHECK(c.level == next);
+  twill::Calibration quiet;
+  for (int i = 0; i < 100 && !quiet.exhausted(); ++i) CHECK(!quiet.record(0));
+  CHECK(quiet.exhausted());
+}
+
+void test_benchmark_both() {
+  struct Device : twill::NullPlatform {
+    unsigned drained = 0;
+    unsigned delivered_blocks() const override { return drained; }
+    unsigned empty_blocks() const override { return 7; }
+    twill::AudioInfo audio_info() const override { return {audio_rate, opened_block, 3 * opened_block}; }
+  } device;
+  twill::App app(device);
+  twill::Canvas screen;
+  screen.resize(960, 544);
+  app.start();
+  app.frame({}, screen);
+  app.open_benchmark();
+  auto select = [&](const char* name) {
+    int i = 0;
+    for (const auto& field : app.inspector_fields()) {
+      if (field.label == name) {
+        app.select_inspector_row(i);
+        return;
+      }
+      ++i;
+    }
+    CHECK(false);
+  };
+  auto tap = [&](uint32_t button) {
+    twill::InputState state{};
+    state.held = button;
+    app.frame(state, screen);
+    app.frame({}, screen);
+  };
+  select("Audio buffer");
+  tap(twill::kRight);
+  select("Run both");
+  tap(twill::kA);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (app.benchmarking() && device.audio_user == &app && std::chrono::steady_clock::now() < deadline) {
+    app.frame({}, screen);
+    std::this_thread::yield();
+  }
+  CHECK(device.audio_user != &app);
+  float audio[2048]{};
+  const unsigned expected = unsigned(8.192 * device.audio_rate / device.opened_block + 0.5);
+  for (unsigned i = 0; i < expected; ++i) {
+    device.audio_cb(device.audio_user, audio, device.opened_block);
+    if (i % 12 == 0) app.frame({}, screen);
+  }
+  device.drained = expected - 1;
+  app.frame({}, screen);
+  CHECK(app.benchmarking());
+  ++device.drained;
+  app.frame({}, screen);
+  CHECK(!app.benchmarking());
+  CHECK(device.audio_user == &app);
+  int rows = 0;
+  for (const auto& file : device.files) {
+    if (file.first.find("benchmarks/run-") != 0) continue;
+    std::istringstream report(std::string(file.second.begin(), file.second.end()));
+    std::string line;
+    while (std::getline(report, line)) {
+      std::istringstream stream(line);
+      std::string pair;
+      std::map<std::string, std::string> fields;
+      while (stream >> pair) {
+        auto pos = pair.find('=');
+        fields[pair.substr(0, pos)] = pair.substr(pos + 1);
+      }
+      CHECK(fields["status"] == "complete");
+      CHECK(std::atoi(fields["renders"].c_str()) == int(expected));
+      if (++rows == 1) {
+        CHECK(std::atof(fields["realtime_x"].c_str()) > 0);
+        CHECK(std::atof(fields["elapsed_us"].c_str()) > 0);
+      } else {
+        CHECK(std::atoi(fields["callbacks"].c_str()) == int(expected + device.empty_blocks()));
+        CHECK(std::atoi(fields["empty"].c_str()) == int(device.empty_blocks()));
+      }
+    }
+  }
+  CHECK(rows == 2);
+  app.stop();
+}
+
 void test_ui_settings_order() {
   UiDriver ui;
   ui.tap(twill::kMenu);
@@ -6974,6 +7136,9 @@ int main(int argc, char** argv) {
   const TestCase tests[] = {
       {"timing_at_120", test_timing_at_120},
       {"chiptune_arpeggio", test_chiptune_arpeggio},
+      {"performance_benchmark", test_performance_benchmark},
+      {"benchmark_calibration", test_benchmark_calibration},
+      {"benchmark_both", test_benchmark_both},
       {"ui_settings_order", test_ui_settings_order},
       {"ui_arrange_stretch_extends", test_ui_arrange_stretch_extends},
       {"ui_arrange_repeat_preview", test_ui_arrange_repeat_preview},

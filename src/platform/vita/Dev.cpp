@@ -176,7 +176,7 @@ void Controller::send_status(const unsigned char* request, bool accepted) {
   int n = std::snprintf(reinterpret_cast<char*>(packet + 26), sizeof packet - 26 - tag,
                         "play=%d bench=%d safe=%d tick=%d voices=%d workers=%d MHz=%d frames=%u blocks=%u "
                         "render_us=%u last_us=%u helper_us=%u late=%u empty=%u preferred_safe=%d queued=%d audio_ok=%d build=%u confirmed=%d offset=%u update=%d",
-                        e.playing(), app_.dev_benchmark, audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
+                        e.playing(), app_.dev_benchmark || app_.benchmarking(), audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
                         scePowerGetArmClockFrequency(), played.load(), blocks.load(), render_us.load(), last_us.load(),
                         helper_us.load(), unsigned(e.late_blocks()), empty.load(), app_.safe_audio(), audio.queued_frames,
                         app_.audio_ok(), build(), confirmed_, update_.offset(), update_.status());
@@ -254,6 +254,7 @@ void Controller::receive() {
 bool Controller::apply(unsigned char command) {
   auto& engine = app_.engine();
   if (command == 's') {
+    app_.stop_benchmark();
     app_.dev_benchmark = false;
     if (engine.transport_active()) engine.stop();
     redraw_stop_ = true;

@@ -11,6 +11,7 @@
 #include <set>
 
 #include "app/ArrangementView.h"
+#include "app/Benchmark.h"
 #include "app/DemoSong.h"
 #include "app/FactorySounds.h"
 #include "app/InstrumentView.h"
@@ -62,9 +63,17 @@ bool App::start() {
     if (!error.empty()) p_.log("autosave not loaded: %s", error.c_str());
     project_ = make_demo_song();
   }
-  open_.assign(project_.tracks.size(), Placement{});
-  validate_open_clips();
+  init_engine();
+  init_views();
+  sync_engine();
+  midi_sender_ = std::make_unique<MidiSender>(*engine_, p_.midi());
+  const bool ok = open_audio();
+  if (p_.real_time() && p_.midi()) midi_sender_->start_thread();
+  saved_revision_ = history_.revision();
+  return ok;
+}
 
+void App::init_engine() {
   engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices());
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
 #ifdef __vita__
@@ -75,17 +84,28 @@ bool App::start() {
     p_.log("voices render on %d threads", engine_->workers() + 1);
   }
   engine_->set_output_boost_db(float(boost_db_));
+}
+
+void App::init_views() {
+  open_.assign(project_.tracks.size(), Placement{});
+  validate_open_clips();
   arrangement_ = std::make_unique<ArrangementView>(*this);
   roll_ = std::make_unique<PianoRollView>(*this);
   instrument_ = std::make_unique<InstrumentView>(*this);
   mixer_ = std::make_unique<MixerView>(*this);
-  sync_engine();
+}
 
-  midi_sender_ = std::make_unique<MidiSender>(*engine_, p_.midi());
-  const bool ok = open_audio();
-  if (p_.real_time() && p_.midi()) midi_sender_->start_thread();
-  saved_revision_ = history_.revision();
-  return ok;
+void App::open_benchmark() {
+  if (!benchmark_) benchmark_ = std::make_unique<Benchmark>(*this);
+  benchmark_->menu();
+}
+
+bool App::benchmarking() const {
+  return benchmark_ && benchmark_->active();
+}
+
+void App::stop_benchmark() {
+  if (benchmarking()) benchmark_->interrupt();
 }
 
 bool App::open_audio() {
@@ -184,6 +204,7 @@ std::string App::audio_buffer_text() const {
 }
 
 void App::stop() {
+  stop_benchmark();
   // For anyone reporting dropouts: the log says how close the audio came to its limit.
   p_.log("audio load: highest %.0f%%, %u blocks late", engine_->load_highest() * 100, unsigned(engine_->late_blocks()));
   autosave(true);
@@ -405,7 +426,7 @@ bool App::dev_idle() const {
     auto it = samples_.find(entry.first);
     return it != samples_.end() && it->second.use_count() == 1;
   });
-  return !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
+  return !benchmarking() && !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
          loader_->idle() && load_queue_.empty() && pick_.path.empty() &&
          (!audio_ok_ || (!retiring && synced_loads_ == loads_done_ &&
                          engine_->playing_revision() == snapshot_counter_));
@@ -1881,6 +1902,10 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   const uint64_t now = p_.micros();
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
+  if (benchmarking()) {
+    benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
+    return !quit_;
+  }
   if (audio_change_pending_ && !engine_->transport_active() && !quit_) {
     audio_change_pending_ = false;
     p_.audio_close();

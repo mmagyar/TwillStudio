@@ -473,6 +473,10 @@ void ArrangementView::open_main_menu() {
   if (!app.platform().system_sets_audio_buffer())
     fields.push_back({"Audio buffer", [&app] { return app.audio_buffer_text(); },
                       [&app](int, bool) { app.set_safe_audio(!app.safe_audio()); }});
+#ifdef __vita__
+  fields.push_back({"Performance benchmark", [] { return button_labels("press A"); }, nullptr,
+                    [&app] { app.open_benchmark(); }});
+#endif
   heading("Help");
   fields.push_back({"Controls", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_controls(); }});
   fields.push_back({"About", [] { return button_labels("press A"); }, nullptr, [&app] { app.open_about(); }});
