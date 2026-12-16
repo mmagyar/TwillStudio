@@ -37,6 +37,16 @@ constexpr float kGlideSeconds = 0.06f;
 constexpr float kChokeSeconds = 0.005f;
 constexpr float kAudibleTail = 0.03f;  // -30 dB
 
+#ifdef TWILL_VITA_NEON
+inline void wait_for_batch_event() {
+  asm volatile("wfe" ::: "memory");
+}
+
+inline void signal_batch_event() {
+  asm volatile("dsb ishst\nsev" ::: "memory");
+}
+#endif
+
 inline void cpu_relax() {
 #if defined(__aarch64__) || defined(__arm__)
   asm volatile("yield");
@@ -155,9 +165,6 @@ Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique
   // Each voice's noise generator starts the same way every time, so a render is repeatable, and
   // differently from the others', so voices don't share their noise.
   for (size_t i = 0; i < voices_.size(); ++i) voices_[i]->synth.seed_random(0x21u + uint32_t(i) * 0x9E3779B9u);
-#ifdef __vita__
-  for (int& flag : wake_flags_) flag = -1;
-#endif
 }
 
 void Engine::request_worker_stop() {
@@ -171,10 +178,7 @@ Engine::~Engine() {
     for (std::thread& w : workers_) w.join();
   }
 #ifdef __vita__
-  for (int& flag : wake_flags_) {
-    if (flag >= 0) sceKernelDeleteEventFlag(flag);
-    flag = -1;
-  }
+  if (wake_flag_ >= 0) sceKernelDeleteEventFlag(wake_flag_);
 #elif defined(__APPLE__)
   for (auto signal : wake_signals_)
     if (signal) dispatch_release(signal);
@@ -1139,16 +1143,6 @@ void Engine::render_mix_tile(int tile, int start, int end) {
   parallel_tile_active_[size_t(tile)] = count;
 }
 
-void Engine::run_mix_tiles() {
-  for (;;) {
-    const int tile = mix_next_.fetch_add(1, std::memory_order_relaxed);
-    if (tile >= mix_tile_count_) return;
-    const int start = tile * kMixTile;
-    const int end = std::min(start + kMixTile, batch_size_);
-    render_mix_tile(tile, start, end);
-  }
-}
-
 bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& active) {
   if (pending_count_ || snap_->midi_clock_out || preview_ || master_bypass_) return false;
   for (int k = 0; k < n_jobs_; ++k)
@@ -1159,20 +1153,8 @@ bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& act
                         in_callback_.load(std::memory_order_relaxed) &&
                         parallel_mix_.size() >= size_t(batch_size_) * 2 * kSubBlock;
   if (parallel) {
-    mix_tile_count_ = (batch_size_ + kMixTile - 1) / kMixTile;
-    mix_next_.store(0, std::memory_order_relaxed);
-    mix_arrived_.store(0, std::memory_order_relaxed);
-    const uint64_t epoch = ++mix_epoch_counter_;
-    mix_epoch_.store(epoch, std::memory_order_release);
-    wake_sleepers();
-    run_mix_tiles();
-    mix_arrived_.fetch_add(1, std::memory_order_acq_rel);
-    int spins = 0;
-    while (mix_arrived_.load(std::memory_order_acquire) < lanes) {
-      if (quit_workers_.load(std::memory_order_relaxed)) break;
-      wait_for_workers(spins);
-    }
-    for (int tile = 0; tile < mix_tile_count_; ++tile) {
+    dispatch_batch(BatchPhase::Mix);
+    for (int tile = 0; tile < lanes; ++tile) {
       const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
       for (int t = 0; t < kMaxTracks; ++t) peaks[t] = std::max(peaks[t], tp[t]);
       active += parallel_tile_active_[size_t(tile)];
@@ -1238,17 +1220,12 @@ void Engine::pack_groups() {
 #endif
 
 void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
-  render_task_range(k, n, gs, ge, glide, 0, batch_size_);
-}
-
-void Engine::render_task_range(int k, int n, bool gs, bool ge, float glide, int start, int end) {
 #ifndef TWILL_VITA_NEON
-  (void)end;
-  render_span_chunk(k, n, gs, ge, glide, start, batch_size_);
+  render_span(k, n, gs, ge, glide);
 #else
-  if (!grouped_) return render_span_chunk(k, n, gs, ge, glide, start, end);
+  if (!grouped_) return render_span(k, n, gs, ge, glide);
   const auto& group = groups_[k];
-  if (group.count == 1) return render_span_chunk(group.first[0], n, gs, ge, glide, start, end);
+  if (group.count == 1) return render_span(group.first[0], n, gs, ge, glide);
   plaits::WaveGroup waves;
   Voice* active[4];
   PlaitsVoice* synth[4];
@@ -1316,12 +1293,7 @@ void Engine::render_task_range(int k, int n, bool gs, bool ge, float glide, int 
 }
 
 void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start) {
-  render_span_chunk(k, n, grid_start, grid_end, glide_step, start, batch_size_);
-}
-
-void Engine::render_span_chunk(int k, int n, bool grid_start, bool grid_end, float glide_step, int start,
-                               int end) {
-  const int limit = end < batch_size_ ? end : batch_size_;
+  const int limit = batch_size_;
   Voice& v = *voices_[size_t(jobs_[k])];
   if (v.track < 0) {
     for (int j = start; j < limit; ++j) job_out_[k * batch_size_ + j].tl = -1;
@@ -1562,11 +1534,10 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
       constexpr int span = 48;
       job_out_.resize(voices_.size() * span);
 #ifdef TWILL_VITA_NEON
-      const size_t max_tiles = (job_out_.size() + size_t(kMixTile) - 1) / kMixTile + 1;
       parallel_mix_.resize(job_out_.size() * 2 * kSubBlock);
       parallel_mix_peaks_.resize(job_out_.size());
-      parallel_tile_peaks_.resize(max_tiles * kMaxTracks);
-      parallel_tile_active_.resize(max_tiles);
+      parallel_tile_peaks_.resize(kMaxPlanLanes * kMaxTracks);
+      parallel_tile_active_.resize(kMaxPlanLanes);
       mix_parallel_ok_ = true;
 #else
       parallel_mix_.resize(job_out_.size() * 2 * kSubBlock);
@@ -1582,11 +1553,11 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
 #else
     (void)batch_voices;
 #endif
-    for (int i = 0; i < count && workers_.size() < 7; ++i) {
+    for (int i = 0; i < count && workers_.size() < kMaxPlanLanes - 1; ++i) {
       const int lane = int(workers_.size()) + 1;
 #ifdef __vita__
-      wake_flags_[lane] = sceKernelCreateEventFlag("twill-wake", 0, 0, nullptr);
-      if (wake_flags_[lane] < 0) break;
+      if (wake_flag_ < 0) wake_flag_ = sceKernelCreateEventFlag("twill-wake", SCE_EVENT_WAITMULTIPLE, 0, nullptr);
+      if (wake_flag_ < 0) break;
 #elif defined(__APPLE__)
       wake_signals_[lane] = dispatch_semaphore_create(0);
       if (!wake_signals_[lane]) break;
@@ -1609,8 +1580,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
   perf::AuditRoleScope role_scope(perf::AuditRole::Helper);
   bool real_time = false;
 #ifdef TWILL_VITA_NEON
-  uint64_t chunk_seen = 0;
-  uint64_t mix_seen = 0;
+  uint32_t batch_seen = 0;
 #else
   uint64_t plan_seen = 0;
 #endif
@@ -1618,8 +1588,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
   auto pending = [&] {
     if (!in_callback_.load(std::memory_order_acquire)) return false;
 #ifdef TWILL_VITA_NEON
-    return chunk_epoch_.load(std::memory_order_acquire) != chunk_seen ||
-           mix_epoch_.load(std::memory_order_acquire) != mix_seen;
+    return batch_epoch_.load(std::memory_order_acquire) != batch_seen;
 #else
     return work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen;
 #endif
@@ -1631,6 +1600,12 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       real_time = want;
     }
     if (!pending()) {
+#ifdef TWILL_VITA_NEON
+      if (in_callback_.load(std::memory_order_acquire)) {
+        wait_for_batch_event();
+        continue;
+      }
+#endif
       const uint32_t seen = wake_epoch_.load(std::memory_order_seq_cst);
       sleepers_.fetch_or(bit, std::memory_order_seq_cst);
       const bool cancel = quit_workers_.load(std::memory_order_acquire) || pending();
@@ -1648,7 +1623,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
 #elif defined(__vita__)
       (void)seen;
       unsigned int bits = 0;
-      sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
+      sceKernelWaitEventFlag(wake_flag_, bit, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR_PAT, &bits, nullptr);
 #elif defined(__APPLE__)
       (void)seen;
       dispatch_semaphore_wait(wake_signals_[lane], DISPATCH_TIME_FOREVER);
@@ -1669,20 +1644,9 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
     }
 #endif
 #ifdef TWILL_VITA_NEON
-    const uint64_t ce = chunk_epoch_.load(std::memory_order_acquire);
-    if (ce != chunk_seen) {
-      chunk_seen = ce;
-      run_voice_chunks();
-      chunk_arrived_.fetch_add(1, std::memory_order_acq_rel);
-      continue;
-    }
-    const uint64_t me = mix_epoch_.load(std::memory_order_acquire);
-    if (me != mix_seen) {
-      mix_seen = me;
-      run_mix_tiles();
-      mix_arrived_.fetch_add(1, std::memory_order_acq_rel);
-      continue;
-    }
+    batch_seen = batch_epoch_.load(std::memory_order_acquire);
+    run_batch_lane(lane);
+    if (helpers_left_.fetch_sub(1, std::memory_order_acq_rel) == 1) signal_batch_event();
 #else
     const uint64_t lane_generation = plan_lane_generation_[lane].load(std::memory_order_acquire);
     if (lane_generation != plan_seen) {
@@ -1709,6 +1673,9 @@ bool Engine::work_waiting() const {
 }
 
 void Engine::wake_sleepers() {
+#ifdef TWILL_VITA_NEON
+  signal_batch_event();
+#endif
   const uint32_t waiting = sleepers_.exchange(0, std::memory_order_seq_cst);
   if (!waiting) return;
   wake_epoch_.fetch_add(1, std::memory_order_seq_cst);
@@ -1720,10 +1687,7 @@ void Engine::wake_sleepers() {
 #endif
   ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(&wake_epoch_), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #elif defined(__vita__)
-  for (int i = 0; i < int(workers_.size()); ++i) {
-    const int lane = i + 1;
-    if (waiting & (1u << lane)) sceKernelSetEventFlag(wake_flags_[lane], 1u);
-  }
+  sceKernelSetEventFlag(wake_flag_, waiting);
 #elif defined(__APPLE__)
   for (int lane = 1; lane <= int(workers_.size()); ++lane)
     if (waiting & (1u << lane)) dispatch_semaphore_signal(wake_signals_[lane]);
@@ -1909,36 +1873,7 @@ void Engine::render_parallel_mix_tile(int block_start, int block_count) {
 // This grid block's voices (jobs_), shared out between the audio thread and the helpers.
 void Engine::render_jobs() {
 #ifdef TWILL_VITA_NEON
-  const int tasks = task_count();
-  int count = 0;
-  for (int slot = 0; slot < tasks && slot < kChunkSlots; ++slot) {
-    const int task = task_order_[slot];
-    bool whole = false;
-    if (grouped_ && groups_[task].count > 1) whole = true;
-    chunk_task_[count] = task;
-    chunk_chunk_[count] = whole ? batch_size_ : kChunkGrids;
-    chunk_next_[count].store(0, std::memory_order_relaxed);
-    ++count;
-  }
-  chunk_count_ = count;
-  uint64_t ready0 = 0, ready1 = 0;
-  for (int i = 0; i < count && i < 64; ++i) ready0 |= uint64_t(1) << i;
-  for (int i = 64; i < count; ++i) ready1 |= uint64_t(1) << (i - 64);
-  chunk_ready_[0].store(ready0, std::memory_order_relaxed);
-  chunk_ready_[1].store(ready1, std::memory_order_relaxed);
-  chunk_tasks_done_.store(0, std::memory_order_relaxed);
-  chunk_arrived_.store(0, std::memory_order_relaxed);
-  const uint64_t epoch = ++chunk_epoch_counter_;
-  chunk_epoch_.store(epoch, std::memory_order_release);
-  wake_sleepers();
-  run_voice_chunks();
-  chunk_arrived_.fetch_add(1, std::memory_order_acq_rel);
-  const int lanes = 1 + int(workers_.size());
-  int spins = 0;
-  while (chunk_arrived_.load(std::memory_order_acquire) < lanes) {
-    if (quit_workers_.load(std::memory_order_relaxed)) break;
-    wait_for_workers(spins);
-  }
+  dispatch_batch(BatchPhase::Voices);
 #else
   job_done_.store(0, std::memory_order_relaxed);
   const uint64_t block = (job_state_.load(std::memory_order_relaxed) >> 32) + 1;
@@ -1958,51 +1893,32 @@ void Engine::render_jobs() {
 }
 
 #ifdef TWILL_VITA_NEON
-void Engine::run_voice_chunks() {
+void Engine::dispatch_batch(BatchPhase phase) {
+  batch_phase_ = phase;
+  if (phase == BatchPhase::Voices) next_voice_task_.store(0, std::memory_order_relaxed);
+  helpers_left_.store(int(workers_.size()), std::memory_order_relaxed);
+  batch_epoch_.fetch_add(1, std::memory_order_release);
+  wake_sleepers();
+  run_batch_lane(0);
+  while (helpers_left_.load(std::memory_order_acquire) != 0 && !quit_workers_.load(std::memory_order_acquire))
+    wait_for_batch_event();
+}
+
+void Engine::run_batch_lane(int lane) {
+  if (batch_phase_ == BatchPhase::Mix) {
+    const int lanes = 1 + int(workers_.size());
+    render_mix_tile(lane, lane * batch_size_ / lanes, (lane + 1) * batch_size_ / lanes);
+    return;
+  }
   const int n = job_n_.load(std::memory_order_relaxed);
   const bool gs = job_grid_start_.load(std::memory_order_relaxed);
   const bool ge = job_grid_end_.load(std::memory_order_relaxed);
   const float glide = job_glide_.load(std::memory_order_relaxed);
+  const int tasks = task_count();
   for (;;) {
-    int chosen = -1;
-    for (;;) {
-      uint64_t mask = chunk_ready_[0].load(std::memory_order_acquire);
-      if (mask) {
-        const int bit = __builtin_ctzll(mask);
-        const uint64_t next_mask = mask & (mask - 1);
-        if (chunk_ready_[0].compare_exchange_weak(mask, next_mask, std::memory_order_acquire,
-                                                  std::memory_order_relaxed)) {
-          chosen = bit;
-          break;
-        }
-        continue;
-      }
-      mask = chunk_ready_[1].load(std::memory_order_acquire);
-      if (mask) {
-        const int bit = 64 + __builtin_ctzll(mask);
-        const uint64_t next_mask = mask & (mask - 1);
-        if (chunk_ready_[1].compare_exchange_weak(mask, next_mask, std::memory_order_acquire,
-                                                  std::memory_order_relaxed)) {
-          chosen = bit;
-          break;
-        }
-        continue;
-      }
-      if (chunk_tasks_done_.load(std::memory_order_acquire) >= chunk_count_) return;
-      cpu_relax();
-    }
-    const int start = chunk_next_[chosen].load(std::memory_order_relaxed);
-    const int end = std::min(start + chunk_chunk_[chosen], batch_size_);
-    render_task_range(chunk_task_[chosen], n, gs, ge, glide, start, end);
-    if (end < batch_size_) {
-      chunk_next_[chosen].store(end, std::memory_order_relaxed);
-      if (chosen < 64)
-        chunk_ready_[0].fetch_or(uint64_t(1) << chosen, std::memory_order_release);
-      else
-        chunk_ready_[1].fetch_or(uint64_t(1) << (chosen - 64), std::memory_order_release);
-    } else {
-      chunk_tasks_done_.fetch_add(1, std::memory_order_acq_rel);
-    }
+    const int slot = next_voice_task_.fetch_add(1, std::memory_order_relaxed);
+    if (slot >= tasks) return;
+    render_task(task_order_[slot], n, gs, ge, glide);
   }
 }
 #endif
@@ -2016,7 +1932,12 @@ void Engine::render(float* out, int frames, bool allow_workers) {
   const bool parallel = !workers_.empty() && allow_workers;
   if (parallel) in_callback_.store(true, std::memory_order_release);
   render_block(out, frames, start_us);
-  if (parallel) in_callback_.store(false, std::memory_order_release);
+  if (parallel) {
+    in_callback_.store(false, std::memory_order_release);
+#ifdef TWILL_VITA_NEON
+    signal_batch_event();
+#endif
+  }
   if (frames <= 0) return;
   const double took = double(engine_time_us() - start_us) * 1e-6;
   const float load = float(took * kSampleRate / frames);

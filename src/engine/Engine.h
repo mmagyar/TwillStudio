@@ -258,16 +258,14 @@ class Engine {
   int task_count() const { return n_jobs_; }
 #endif
   void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
-  void render_task_range(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int end);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
-  void render_span_chunk(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int end);
+  static constexpr int kMaxPlanLanes = 8;
 #ifndef TWILL_VITA_NEON
   struct SubdivisionTask {
     int task = 0;
     int block_start = 0;
     int block_count = 0;
   };
-  static constexpr int kMaxPlanLanes = 8;
   bool subdivision_eligible() const;
   void render_subdivision_jobs(int n, bool grid_start, bool grid_end, float glide_step);
   void run_subdivision_helper(int lane, uint64_t generation);
@@ -303,8 +301,9 @@ class Engine {
   void render_jobs();
   void claim_jobs();
 #ifdef TWILL_VITA_NEON
-  void run_voice_chunks();
-  void run_mix_tiles();
+  enum class BatchPhase { Voices, Mix };
+  void dispatch_batch(BatchPhase phase);
+  void run_batch_lane(int lane);
   void render_mix_tile(int tile, int start, int end);
 #endif
   void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
@@ -314,9 +313,9 @@ class Engine {
   alignas(64) std::atomic<uint32_t> sleepers_{0};
   std::atomic<uint32_t> wake_epoch_{0};
 #ifdef __vita__
-  int wake_flags_[8] = {};
+  int wake_flag_ = -1;
 #elif defined(__APPLE__)
-  dispatch_semaphore_t wake_signals_[8] = {};
+  dispatch_semaphore_t wake_signals_[kMaxPlanLanes] = {};
 #endif
   std::vector<std::thread> workers_;
   std::atomic<int> job_n_{0};  // (atomic only because a late thread may read them as they change)
@@ -325,27 +324,14 @@ class Engine {
   alignas(64) std::atomic<uint64_t> job_state_{0};  // block << 32 | count << 16 | next
   alignas(64) std::atomic<int> job_done_{0};
 #ifdef TWILL_VITA_NEON
-  static constexpr int kChunkSlots = 128;
-  static constexpr int kChunkGrids = 16;
-  static constexpr int kMixTile = 8;
-  int chunk_count_ = 0;
-  int chunk_task_[kChunkSlots] = {};
-  int chunk_chunk_[kChunkSlots] = {};
-  std::atomic<int> chunk_next_[kChunkSlots];
-  alignas(64) std::atomic<uint64_t> chunk_ready_[2];
-  alignas(64) std::atomic<int> chunk_tasks_done_{0};
-  alignas(64) std::atomic<int> chunk_arrived_{0};
-  alignas(64) std::atomic<uint64_t> chunk_epoch_{0};
-  uint64_t chunk_epoch_counter_ = 0;
+  BatchPhase batch_phase_ = BatchPhase::Voices;
+  alignas(64) std::atomic<int> next_voice_task_{0};
+  alignas(64) std::atomic<int> helpers_left_{0};
+  alignas(64) std::atomic<uint32_t> batch_epoch_{0};
   std::vector<float> parallel_mix_;
   std::vector<float> parallel_mix_peaks_;
   std::vector<float> parallel_tile_peaks_;
   std::vector<int> parallel_tile_active_;
-  int mix_tile_count_ = 0;
-  alignas(64) std::atomic<int> mix_next_{0};
-  alignas(64) std::atomic<int> mix_arrived_{0};
-  alignas(64) std::atomic<uint64_t> mix_epoch_{0};
-  uint64_t mix_epoch_counter_ = 0;
   bool mix_parallel_ok_ = false;
 #endif
   alignas(64) std::atomic<bool> in_callback_{false};
