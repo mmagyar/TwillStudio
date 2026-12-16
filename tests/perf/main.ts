@@ -31,6 +31,11 @@ type Measurement = {
   output_bytes: number;
 };
 
+type PostMergeCheck = {
+  revision: string;
+  baseline: Record<string, number>;
+  improvement: Record<string, number>;
+};
 type Reference = {
   schema: number;
   rank: string;
@@ -41,6 +46,7 @@ type Reference = {
   limits: Record<string, number>;
   improvement?: Record<string, number>;
   reported?: string[];
+  post_merge?: PostMergeCheck;
   output_digest: string;
   provenance: { revision: string; adapter: string; environment: string };
 };
@@ -544,6 +550,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
   if (caseDef.id === "pluck-master") {
     args.push("--expected", containerPath(overrides.pluck_master_expected ?? registry.fixtures.pluck_master_expected));
   }
+  if (caseDef.id === "pluck-song") {
+    args.push("--project", containerPath(overrides.pluck_song ?? registry.fixtures.pluck_song));
+    args.push("--expected", containerPath(overrides.pluck_song_expected ?? registry.fixtures.pluck_song_expected));
+  }
   return args;
 }
 
@@ -597,6 +607,22 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
       }
     }
   }
+  if (reference.post_merge) {
+    for (const [name, baseline] of Object.entries(reference.post_merge.baseline)) {
+      const percent = reference.post_merge.improvement[name];
+      if (!Number.isSafeInteger(percent) || percent <= 0 || !Number.isSafeInteger(baseline) || baseline <= 0) {
+        fail(`post_merge.${name}`, "positive integer baseline and improvement", {
+          baseline,
+          improvement: percent ?? "missing",
+        });
+        continue;
+      }
+      const allowed = Math.floor((baseline * percent) / 100);
+      const count = measurement.counters[name];
+      if (count * 100 > baseline * percent && !failures.some((entry) => entry.field === `counters.${name}`))
+        fail(`counters.${name}`, allowed, count);
+    }
+  }
   if (digest !== reference.output_digest) fail("output_digest", reference.output_digest, digest);
   if (outputBytes !== measurement.output_bytes) fail("output_bytes", measurement.output_bytes, outputBytes);
   return failures;
@@ -621,6 +647,15 @@ function canonicalResult(
     limits: sortedNumbers(reference.limits),
     ...(reference.improvement ? { improvement: sortedNumbers(reference.improvement) } : {}),
     ...(reference.reported ? { reported: [...reference.reported].sort() } : {}),
+    ...(reference.post_merge
+      ? {
+          post_merge: {
+            revision: reference.post_merge.revision,
+            baseline: sortedNumbers(reference.post_merge.baseline),
+            improvement: sortedNumbers(reference.post_merge.improvement),
+          },
+        }
+      : {}),
     output_digest: digest,
     reference: { revision: reference.provenance.revision, sha256: referenceHash },
     verdict: failures.length ? "fail" : "pass",
@@ -1065,6 +1100,82 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     {
+      name: "pluck-post-merge-over",
+      rank: "02",
+      caseId: "pluck",
+      inject: "post-merge-over-limit",
+      expected: (reference) => {
+        const check = reference.post_merge;
+        if (!check) throw new Infra("pluck-post-merge-over: reference has no post_merge check");
+        const baseline = check.baseline.guest_instructions;
+        const percent = check.improvement.guest_instructions;
+        return [
+          {
+            field: "counters.guest_instructions",
+            expected: Math.floor((baseline * percent) / 100),
+            actual: Math.floor((baseline * percent) / 100) + 1,
+          },
+        ];
+      },
+    },
+    {
+      name: "pluck-strict-scalar-over",
+      rank: "02",
+      caseId: "pluck",
+      inject: "over-strict-scalar-grids",
+      expected: (reference) => {
+        const check = reference.post_merge;
+        if (!check) throw new Infra("pluck-strict-scalar-over: reference has no post_merge check");
+        const baseline = check.baseline.pluck_scalar_grids;
+        const percent = check.improvement.pluck_scalar_grids;
+        return [
+          {
+            field: "counters.pluck_scalar_grids",
+            expected: Math.floor((baseline * percent) / 100),
+            actual: Math.floor((baseline * percent) / 100) + 1,
+          },
+        ];
+      },
+    },
+    {
+      name: "missing-pluck-grid",
+      rank: "02",
+      caseId: "pluck",
+      inject: "missing-grid",
+      expected: (reference) => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual: `twill_perf: pluck: the guest rendered ${reference.limits.pluck_grids} grids, the host rendered ${reference.limits.pluck_grids - 1}`,
+        },
+      ],
+    },
+    {
+      name: "altered-song-sample",
+      rank: "02",
+      caseId: "pluck-song",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "missing-pluck-song",
+      rank: "02",
+      caseId: "pluck-song",
+      overrides: { pluck_song: "tests/perf/fixtures/02/missing-pluck-song.twill" },
+      expected: (reference) => [
+        { field: "inputs.pluck_song", expected: reference.inputs.pluck_song, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-pluck-song-expected",
+      rank: "02",
+      caseId: "pluck-song",
+      overrides: { pluck_song_expected: "tests/perf/fixtures/02/missing-pluck-song-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.pluck_song_expected", expected: reference.inputs.pluck_song_expected, actual: "missing" },
+      ],
+    },
+    {
       name: "missing-subdivision-tape",
       rank: "01",
       caseId: "subdivision",
@@ -1186,6 +1297,13 @@ async function commandSelfcheck(cpus: string | null) {
       rank: "01",
       caseId: "subdivision",
       inject: "at-limit",
+      expected: () => [],
+    },
+    {
+      name: "pluck-post-merge-at-limit",
+      rank: "02",
+      caseId: "pluck",
+      inject: "post-merge-at-limit",
       expected: () => [],
     },
   ];

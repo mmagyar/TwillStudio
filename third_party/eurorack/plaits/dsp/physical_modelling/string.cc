@@ -44,8 +44,13 @@ using namespace std;
 using namespace stmlib;
 
 void String::Init(BufferAllocator* allocator) {
+#ifdef TWILL_VITA_NEON
+  string_.Init(allocator->Allocate<float>(kDelayLineSize + kDelayLinePadding));
+  stretch_.Init(allocator->Allocate<float>(kDelayLineSize / 4 + kDelayLinePadding));
+#else
   string_.Init(allocator->Allocate<float>(kDelayLineSize));
   stretch_.Init(allocator->Allocate<float>(kDelayLineSize / 4));
+#endif
   delay_ = 100.0f;
   Reset();
 }

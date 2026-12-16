@@ -83,6 +83,17 @@
     "pluck_group_attempts",
     "pluck_grouped_grids"
   ],
+  "post_merge": {
+    "revision": "70d255954b1db7a42ff9cf39635d29a07e5e9865",
+    "baseline": {
+      "guest_instructions": 621689951,
+      "pluck_scalar_grids": 640
+    },
+    "improvement": {
+      "guest_instructions": 70,
+      "pluck_scalar_grids": 100
+    }
+  },
   "output_digest": "sha256:25ea2d34173cc321cefd58e5d70ba4a55bc55260bc7eef1794e43f98fe40f27d",
   "provenance": {
     "revision": "f61f8910ad4e6af91adb8c19c39dba94e4c4f741",

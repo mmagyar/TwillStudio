@@ -1,0 +1,9 @@
+twill-perf/pluck-song/1
+frames=921600
+channels=2
+sample_rate=48000
+tracks=6
+nonzero_tracks=6
+note_events=297
+other_engine_events=0
+digest=fnv1a64:da608401c403347a

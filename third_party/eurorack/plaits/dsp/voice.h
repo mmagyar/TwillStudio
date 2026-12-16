@@ -212,7 +212,8 @@ class Voice {
     }
     lpg_envelope_.Init();
     out_post_processor_.LimitStrings(string_engine_.post_processing_settings.out_gain, samples, blocks * kBlockSize);
-    std::copy_n(samples + (blocks - 1) * kBlockSize, kBlockSize, out_buffer_);
+    const float* last = samples + (blocks - 1) * kBlockSize;
+    for (int i = 0; i < kBlockSize; ++i) out_buffer_[i] = last[i];
     return true;
   }
 #endif

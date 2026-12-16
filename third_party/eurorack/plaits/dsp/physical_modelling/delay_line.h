@@ -39,7 +39,7 @@ namespace plaits {
 class StringEngine;
 #endif
 
-template<typename T, size_t max_delay>
+template<typename T, size_t max_delay, size_t padding = 0>
 class DelayLine {
 #ifdef TWILL_VITA_NEON
   friend class StringEngine;
@@ -49,12 +49,12 @@ class DelayLine {
   ~DelayLine() { }
   
   void Init(float* buffer) {
-    line_ = buffer;
+    line_ = buffer + padding;
     Reset();
   }
   
   void Reset() {
-    std::fill(&line_[0], &line_[max_delay], T(0));
+    std::fill(&line_[-static_cast<ptrdiff_t>(padding)], &line_[max_delay], T(0));
     write_ptr_ = 0;
   }
   
@@ -64,6 +64,11 @@ class DelayLine {
 
   inline void Write(const T sample) {
     line_[write_ptr_] = sample;
+    if constexpr (padding != 0) {
+      if (write_ptr_ >= max_delay - padding) {
+        line_[static_cast<ptrdiff_t>(write_ptr_) - static_cast<ptrdiff_t>(max_delay)] = sample;
+      }
+    }
     write_ptr_ = (write_ptr_ - 1 + max_delay) % max_delay;
   }
   

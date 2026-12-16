@@ -202,10 +202,24 @@ class Svf {
     const float first = Process<FILTER_MODE_LOW_PASS>(0.0f);
     if (std::memcmp(&state_1_, &s1, sizeof s1) == 0 &&
         std::memcmp(&state_2_, &s2, sizeof s2) == 0) {
+#ifdef TWILL_VITA_NEON
+      const float32x4_t value = vdupq_n_f32(first);
+      size_t i = 0;
+      for (; i + 4 <= size; i += 4) vst1q_f32(out + i, value);
+      for (; i < size; ++i) out[i] = first;
+#else
       std::fill(out, out + size, first);
+#endif
     } else {
       out[0] = first;
+#ifdef TWILL_VITA_NEON
+      const float32x4_t zero = vdupq_n_f32(0.0f);
+      size_t i = 1;
+      for (; i + 4 <= size; i += 4) vst1q_f32(out + i, zero);
+      for (; i < size; ++i) out[i] = 0.0f;
+#else
       std::fill(out + 1, out + size, 0.0f);
+#endif
       Process<FILTER_MODE_LOW_PASS>(out + 1, out + 1, size - 1);
     }
   }

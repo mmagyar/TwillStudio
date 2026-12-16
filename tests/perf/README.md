@@ -210,15 +210,29 @@ It also checks unsupported modulated patches, a low-harmonics patch, a string-no
 A second guest links the production `Engine`, `Dispatch`, `Snapshot` and project code and runs macro callbacks. It compares the model-19 grouped fast path with an independent scalar voice, splits callbacks and checks the scalar and unsupported counts, confirms split and whole-grid model-8 callbacks leave those counters and warmup unchanged, confirms one filtered model-19 callback records every grid, and calls the resumed `Engine::render_span` fast path and low-harmonics scalar path with `start` 3.
 The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any failed or missing guest self-check, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
 The reference limits were measured at revision `f61f891` with its fixed eight-grid grouping policy, replayed through the same tape and rank 02 guest harness.
-The reference instruction count is 793,345,384 and the candidate must use at most 95% of it; the current candidate uses 621,689,951.
+The original reference instruction count is 793,345,384 and the candidate must use at most 95% of it.
+The stricter post-merge check keeps that original limit and additionally requires `candidate × 100 ≤ 621689951 × 70`,
+measured at `70d2559`, so the integer limit is 435,182,965; the candidate uses 409,185,911 instructions and 640 scalar grids.
 `pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
-`pluck_scalar_grids` must not exceed the reference count, and `guest_instructions` must satisfy the 95% limit.
+The post-merge check also keeps scalar fallback at or below 640 grids on the frozen tape.
 `pluck_grids` and the three frame counters must match the reference exactly.
 `pluck-expected.txt` is the frozen expected digest file written by the host scalar path.
+`references/02/pluck.json` keeps the original reference limits and adds the `post_merge` baseline, percentage and revision.
+The checker accepts 435,182,965 and rejects 435,182,966; a changed sample or missing grid fails independently of the count.
 
 `pluck-master` renders the full eight-bar Demo song at 48 kHz stereo through the production `Engine` without workers.
 It compares the complete master digest with `pluck-master-expected.txt` and writes the master samples to the case output.
 The master render has no instruction limit because the host path does not build the Vita NEON engine.
+
+`pluck-song` loads `pluck-song.twill`, the frozen serialized eight-bar Demo arrangement with the Demo Pluck instrument
+(model 19) on all six tracks, including the former drum kit. The fixture preserves note events, timing, velocities,
+track voice counts, levels, pans, sends and master processing, and enables every track.
+The case renders 921,600 frames in 900 blocks of 1,024 frames at 48 kHz stereo through the production `Engine`.
+It requires six model-19 macro tracks with note events and nonzero audio on every track, zero non-Pluck engine events,
+297 note-on events, and the full master digest `fnv1a64:da608401c403347a` in `pluck-song-expected.txt`.
+The output contains the header and all 921,600 stereo frames, like `pluck-master`; the reference output digest is
+`sha256:d2c1bfa42bd4f00cce02e72fd329b992de5a141c39bf0829a3abbe2271ef7fb0`.
+Elapsed time is excluded from this deterministic case and from its canonical result; hardware timing is reported separately.
 
 ## The rank 03 case
 
@@ -279,6 +293,9 @@ The canonical result includes one FNV-1a digest per workload over both oscillato
 | `pluck_main_frames` | frame | stereo frames rendered from the main tape section |
 | `pluck_continuation_frames` | frame | stereo frames rendered from the continuation tape section |
 | `pluck_edge_frames` | frame | stereo frames rendered from the edge tape section |
+| `tracks` | track | tracks in the serialized all-Pluck song fixture |
+| `nonzero_tracks` | track | tracks whose peak audio was above zero in the full-song render |
+| `other_engine_events` | note | note-on events whose macro engine was not model 19 |
 | `host_frames` | frame | frames the host sampler kernel returned |
 | `guest_instructions` | guest ARM instruction | executed guest instructions in the marked kernel |
 | `deadline_misses` | block | serial trace blocks whose elapsed ticks exceed the budget |
@@ -393,8 +410,8 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs twenty-two mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
-It also runs one `subdivision-at-limit` control and requires the largest passing integer for every metric to be accepted:
+`./tools/perf selfcheck` runs twenty-eight mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
@@ -412,6 +429,12 @@ It also runs one `subdivision-at-limit` control and requires the largest passing
 | Missing pluck tape | Rank 02 Pluck tape path absent | `inputs.pluck_tape` expected hash, actual `missing` |
 | Pluck over instruction budget | Reported guest instruction count exceeds the 95% limit | `counters.guest_instructions` expected `753,678,114`, actual `753,678,115` |
 | Pluck scalar grid regression | Reported scalar grids exceed the reference limit | `counters.pluck_scalar_grids` expected `34,004`, actual `34,005` |
+| Pluck post-merge over limit | Reported guest instruction count is one above the post-merge limit | `counters.guest_instructions` expected `435,182,965`, actual `435,182,966` |
+| Pluck strict scalar grid regression | Reported scalar grids exceed 640 | `counters.pluck_scalar_grids` expected `640`, actual `641` |
+| Missing pluck grid | One host grid is removed without over-budget instructions | Case fails with `twill_perf: pluck: the guest rendered 210468 grids, the host rendered 210467` |
+| Altered song sample | One low bit flipped in the all-Pluck song output | `output_digest` differs from the reference |
+| Missing pluck song fixture | Rank 02 serialized all-Pluck fixture absent | `inputs.pluck_song` expected hash, actual `missing` |
+| Missing pluck song expected | Rank 02 all-Pluck expected digest file absent | `inputs.pluck_song_expected` expected hash, actual `missing` |
 | Missing subdivision tape | Rank 01 subdivision tape path absent | `inputs.subdivision_tape` expected hash, actual `missing` |
 | Missing subdivision expected | Rank 01 subdivision expected path absent | `inputs.subdivision_expected` expected hash, actual `missing` |
 | Duplicate subdivision completion | The first candidate subjob is recorded twice | Case fails with `twill_perf: subdivision: duplicate completion in ledger` |
@@ -421,7 +444,7 @@ It also runs one `subdivision-at-limit` control and requires the largest passing
 | Subdivision idle over limit | Every combination is set one lane-tick above its 50% idle limit | `counters.<combination>_idle` expected floor of 50% of the reference, actual one more for all four combinations |
 | Subdivision sync over limit | Every combination is set one event above its 50% sync limit | `counters.<combination>_sync` expected floor of 50% of the reference, actual one more for all four combinations |
 
-The command then reruns ranks 00, 01, 16 and 02 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16, 02 and 03 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -434,8 +457,9 @@ The reference file of each case also pins its input hashes:
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
 | `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
 | `references/01/subdivision.json` | `5031cf5f26990b4b7785876bbca63e17777b5f7786e84992bd24f911c20093f9` |
-| `references/02/pluck.json` | `1d62b82a81f8c0760d70af19cdcd28b84fb0370fda218c7275c306d7b25191c1` |
+| `references/02/pluck.json` | `2dfda6d2ce14db0efa266d6d6b629e9d99ec3469a030f41125bf16b000a63524` |
 | `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
+| `references/02/pluck-song.json` | `0fa58bd14ee12f2ef029e0113ce71d375f13b5e64742ce9bdeccba12199b8fa9` |
 
 ## Runner profiles
 
