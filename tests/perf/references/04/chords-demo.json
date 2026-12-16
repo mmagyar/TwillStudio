@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "rank": "04",
+  "case": "chords-demo",
+  "seed": 20260100,
+  "units": {
+    "audio_frames": "frame",
+    "following_frames": "frame",
+    "loop_frames": "frame"
+  },
+  "inputs": {
+    "chords_demo_expected": "sha256:9a2da610944f216cba63fb7c7108892a4d45e481338e59cce86ae58e478cc056"
+  },
+  "limits": {
+    "audio_frames": 922624,
+    "following_frames": 1024,
+    "loop_frames": 921600
+  },
+  "output_digest": "sha256:3e232d0661e489b20a61b60807a5df47f80a7a5b0b24b76e177d5a8da7a2317e",
+  "provenance": {
+    "revision": "70d255954b1db7a42ff9cf39635d29a07e5e9865",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

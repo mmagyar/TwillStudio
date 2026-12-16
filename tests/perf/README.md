@@ -22,12 +22,14 @@ The containers run with `--network none`.
 ./tools/perf check 16                    # the render deadline trace
 ./tools/perf check 02                    # Pluck vector grouping and the demo master output
 ./tools/perf check 03                    # Pad oscillator instruction budgets and scalar equivalence
+./tools/perf check 04                    # Chords synthesis instruction budgets, scalar equivalence and Demo master
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
 ./tools/perf verify 16
 ./tools/perf verify 02
 ./tools/perf verify 03
+./tools/perf verify 04
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
 ./tools/perf list                        # registered and pending ranks
@@ -251,6 +253,43 @@ The guest checks every output byte, all four phases at frame 48,000 and after ea
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for each budget.
 The canonical result includes one FNV-1a digest per workload over both oscillator channels in voice order.
 
+## The rank 04 cases
+
+`chords-tape.bin` holds four 64-byte-record streams for Demo Chords (engine 13, three Plaits voices using `WavetableEngine`).
+Each record stores three notes, the five macro parameters, six stereo gains, three event bytes, a span flag and four padding bytes.
+Each stream has 4,000 measured blocks of 12 frames and an 86-block, 1,032-frame continuation.
+
+- `held` and `changing` keep harmonics, timbre, morph, decay and LPG colour at 0.5, pan at -0.2 and level at 0.35.
+- `changing` releases all voices every 100 blocks and re-triggers the next triad from the four fixed Demo Chords voicings.
+- `held_auto` and `changing_auto` sweep the macro parameters with block-index sine waves:
+  harmonics `0.35 + 0.15 sin(2πb/300)`, timbre `0.5 + 0.2 sin(2πb/173)`,
+  morph `0.35 + 0.25 sin(2πb/211)`, decay `0.45 + 0.15 sin(2πb/257)`, LPG colour `0.5 + 0.10 sin(2πb/191)`,
+  pan `-0.2 + 0.25 sin(2πb/401)` and level `0.35 + 0.08 sin(2πb/223)`.
+  Stereo gains use pan law `cos/sin((pan + 1) π/4) × level × 90/127`.
+- The continuation starts with a re-trigger, then covers releases, staggered note-ons, chord changes and a final release and re-trigger across block boundaries.
+
+The ARM guest runs the production `PlaitsVoice::render_group` with a `WaveGroup` over the tape.
+`chords_measured` stops counting after the 48,000 main frames, before the continuation and the per-voice scalar `PlaitsVoice::render` comparison.
+The guest compares every grouped output sample bit for bit with the scalar path, including the continuation, and hashes all four workload outputs.
+`chords-expected.txt` is the frozen expected digest file written by the guest.
+The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a07e5e9865` with the same adapter and environment.
+
+| Workload | Reference instructions | Allowed instructions | Candidate instructions | Guest digest |
+| --- | ---: | ---: | ---: | ---: |
+| `held` | 36,131,736 | 28,905,388 | 24,806,581 | `4fa2236a84b8b815` |
+| `changing` | 36,375,653 | 29,100,522 | 25,088,728 | `f883ab9432fc11e9` |
+| `held_auto` | 65,817,687 | 52,654,149 | 44,305,851 | `c598e55faeeca1e2` |
+| `changing_auto` | 65,847,765 | 52,678,212 | 44,338,545 | `84121cc2b57e4511` |
+| `total` | 204,172,841 | 142,920,988 | 138,539,705 | frozen file `sha256:bf79d10fa4b4686564d7d06c3871f594df1845c30365e771fc3b0872b659efef` |
+
+`held`, `changing`, `held_auto` and `changing_auto` each allow 80% of the reference instruction count.
+`total` allows 70% of their sum, computed with exact integer arithmetic.
+`./tools/perf selfcheck` checks the largest passing integer and the next instruction for every Chords budget.
+
+`chords-demo` renders the full eight-bar Demo loop (921,600 frames) and a following 1,024-frame block through the production host `Engine`.
+It checks the frozen header and master digest `fnv1a64:7d4ec0e6513be4e1` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
+The case output file digest is `sha256:3e232d0661e489b20a61b60807a5df47f80a7a5b0b24b76e177d5a8da7a2317e`.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -270,6 +309,8 @@ The canonical result includes one FNV-1a digest per workload over both oscillato
 | `queue_events_applied` | tape event | events applied from the tape |
 | `note_events` | note | `Engine::Observer::note_on` calls |
 | `audio_frames` | frame | rendered stereo frames |
+| `loop_frames` | frame | eight-bar Demo loop frames rendered by the Chords host case |
+| `following_frames` | frame | frames rendered after the eight-bar Demo loop in the Chords host case |
 | `pluck_grouped_grids` | grid | grids emitted from a grouped `run_strings` buffer |
 | `pluck_scalar_grids` | grid | grids rendered one at a time |
 | `pluck_grids` | grid | total grids across the main, continuation and edge sections, derived as grouped plus scalar grids |
@@ -298,6 +339,8 @@ The canonical result includes one FNV-1a digest per workload over both oscillato
 | `other_engine_events` | note | note-on events whose macro engine was not model 19 |
 | `host_frames` | frame | frames the host sampler kernel returned |
 | `guest_instructions` | guest ARM instruction | executed guest instructions in the marked kernel |
+| `held`, `sweep`, `chord`, `changing`, `held_auto`, `changing_auto` | guest ARM instruction | per-workload guest instructions for Pad (`held`, `sweep`, `chord`) and Chords (`held`, `changing`, `held_auto`, `changing_auto`) |
+| `total` | guest ARM instruction | sum of the workload instruction counters for Pad or Chords |
 | `deadline_misses` | block | serial trace blocks whose elapsed ticks exceed the budget |
 | `excess_ticks` | tick | serial trace ticks above the budget, summed over misses |
 | `block_median_ticks` | tick | nearest-rank 50th percentile of serial block durations |
@@ -410,7 +453,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs twenty-eight mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs thirty-three mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -433,6 +476,11 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Pluck strict scalar grid regression | Reported scalar grids exceed 640 | `counters.pluck_scalar_grids` expected `640`, actual `641` |
 | Missing pluck grid | One host grid is removed without over-budget instructions | Case fails with `twill_perf: pluck: the guest rendered 210468 grids, the host rendered 210467` |
 | Altered song sample | One low bit flipped in the all-Pluck song output | `output_digest` differs from the reference |
+| Altered chords sample | The first digit of the `held` digest is changed | `output_digest` differs from the reference |
+| Missing chords expected | Rank 04 Chords expected digest file absent | `inputs.chords_expected` expected hash, actual `missing` |
+| Missing chords tape | Rank 04 Chords tape absent | `inputs.chords_tape` expected hash, actual `missing` |
+| Altered chords demo sample | One low bit flipped in the Demo master audio output | `output_digest` differs from the reference |
+| Missing chords demo expected | Rank 04 Demo master expected header absent | `inputs.chords_demo_expected` expected hash, actual `missing` |
 | Missing pluck song fixture | Rank 02 serialized all-Pluck fixture absent | `inputs.pluck_song` expected hash, actual `missing` |
 | Missing pluck song expected | Rank 02 all-Pluck expected digest file absent | `inputs.pluck_song_expected` expected hash, actual `missing` |
 | Missing subdivision tape | Rank 01 subdivision tape path absent | `inputs.subdivision_tape` expected hash, actual `missing` |
@@ -444,7 +492,7 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Subdivision idle over limit | Every combination is set one lane-tick above its 50% idle limit | `counters.<combination>_idle` expected floor of 50% of the reference, actual one more for all four combinations |
 | Subdivision sync over limit | Every combination is set one event above its 50% sync limit | `counters.<combination>_sync` expected floor of 50% of the reference, actual one more for all four combinations |
 
-The command then reruns ranks 00, 01, 16, 02 and 03 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16, 02, 03 and 04 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -460,6 +508,8 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck.json` | `2dfda6d2ce14db0efa266d6d6b629e9d99ec3469a030f41125bf16b000a63524` |
 | `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
 | `references/02/pluck-song.json` | `0fa58bd14ee12f2ef029e0113ce71d375f13b5e64742ce9bdeccba12199b8fa9` |
+| `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
+| `references/04/chords-demo.json` | `abbf74142482d83d2965c42dda2877a303fc8bef2926bfeadbac4134192bc1d2` |
 
 ## Runner profiles
 
