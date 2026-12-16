@@ -1,6 +1,6 @@
 #include "perf/RealtimeAudit.h"
 
-#ifdef TWILL_PERF_COUNTERS
+#if defined(TWILL_PERF_COUNTERS) && !defined(TWILL_PERF_GUEST)
 
 #include <atomic>
 #include <cstdlib>

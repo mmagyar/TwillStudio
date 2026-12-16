@@ -34,6 +34,12 @@ enum Counter : int {
   kPluckFallbackNoiseAmount,
   kPluckFallbackMoving,
   kPluckFallbackShort,
+  kVectorSamplerFrames,
+  kVectorPanFrames,
+  kVectorScaleFrames,
+  kVectorPadFrames,
+  kVectorWavetableVoiceBlocks,
+  kScalarTailFrames,
   kCounterCount,
 };
 

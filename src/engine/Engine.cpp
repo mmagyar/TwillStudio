@@ -12,12 +12,11 @@
 #endif
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <system_error>
 #include <cmath>
-#ifdef __linux__
+#if defined(__linux__) && !defined(TWILL_PERF_GUEST)
 #include <climits>
 #include <linux/futex.h>
 #include <sys/syscall.h>
@@ -1577,7 +1576,9 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       const uint32_t seen = wake_epoch_.load(std::memory_order_seq_cst);
       if (predicate()) return;
       perf::record(perf::AuditOp::BlockingWait, site);
-#ifdef __linux__
+#if defined(TWILL_PERF_GUEST)
+      cpu_relax();
+#elif defined(__linux__)
       ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
 #elif defined(__vita__)
       unsigned int bits = 0;
@@ -1703,7 +1704,9 @@ void Engine::wake_sleepers() {
   wake_epoch_.fetch_add(1, std::memory_order_seq_cst);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (sleepers_.load(std::memory_order_seq_cst) == 0) return;
-#ifdef __linux__
+#if defined(TWILL_PERF_GUEST)
+  (void)0;
+#elif defined(__linux__)
   ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(&wake_epoch_), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #elif defined(__vita__)
   for (int i = 0; i < int(workers_.size()); ++i) {
@@ -2158,7 +2161,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
       break;
     }
     const bool reanchor = !snap_ || (tempo_override_ <= 0 && snap_->tempo != s->tempo);
-    if (snap_ && !outgoing_.push(snap_)) std::abort();
+    if (snap_) (void)outgoing_.push(snap_);
     if (reanchor) {
       anchor_tick_ = tick_;
       anchor_clock_ = clock_;

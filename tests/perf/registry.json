@@ -18,6 +18,8 @@
     "pluck_song_expected": "tests/perf/fixtures/02/pluck-song-expected.txt",
     "subdivision_tape": "tests/perf/fixtures/01/subdivision-tape.txt",
     "subdivision_expected": "tests/perf/fixtures/01/subdivision-expected.txt",
+    "audio_equiv_tape": "tests/perf/fixtures/18/equiv-tape.bin",
+    "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt",
     "realtime_tape": "tests/perf/fixtures/17/realtime-tape.txt",
     "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt"
   },
@@ -168,8 +170,16 @@
         {
           "id": "pad",
           "description": "Demo Pad held note, pitch sweep and sustained triad with scalar phase and stereo checks.",
-          "fixtures": ["pad_tape", "pad_adapter"],
-          "improvement": { "held": 80, "sweep": 80, "chord": 80, "total": 70 }
+          "fixtures": [
+            "pad_tape",
+            "pad_adapter"
+          ],
+          "improvement": {
+            "held": 80,
+            "sweep": 80,
+            "chord": 80,
+            "total": 70
+          }
         }
       ]
     },
@@ -197,6 +207,20 @@
           "fixtures": [
             "realtime_tape",
             "realtime_expected"
+          ]
+        }
+      ]
+    },
+    {
+      "rank": "18",
+      "issue": 12,
+      "cases": [
+        {
+          "id": "audio-equivalence",
+          "description": "Six fixed stereo fixtures rendered by pinned scalar and NEON guests for 4,096 plus 1,024 continuation frames, with bit-exact channel comparison, vector coverage and scalar tail checks.",
+          "fixtures": [
+            "audio_equiv_tape",
+            "audio_equiv_expected"
           ]
         }
       ]
@@ -250,10 +274,6 @@
     {
       "rank": "15",
       "issue": null
-    },
-    {
-      "rank": "18",
-      "issue": 12
     },
     {
       "rank": "19",

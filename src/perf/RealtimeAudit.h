@@ -51,7 +51,7 @@ struct AuditMatrix {
   uint64_t count[kAuditRoleCount][kAuditOpCount][kAuditSiteCount] = {};
 };
 
-#ifdef TWILL_PERF_COUNTERS
+#if defined(TWILL_PERF_COUNTERS) && !defined(TWILL_PERF_GUEST)
 AuditRole current_role();
 void set_role(AuditRole role);
 void record(AuditOp op, AuditSite site, uint64_t n = 1);

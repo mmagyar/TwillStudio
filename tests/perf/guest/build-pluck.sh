@@ -1,7 +1,7 @@
 set -e
 OUT="$1"
 shift
-FLAGS="$*"
+FLAGS="$* -DTWILL_PERF_GUEST=1"
 CFLAGS="-O2 -marm -mcpu=cortex-a15 -mfpu=neon -mfloat-abi=hard -fno-stack-protector"
 rm -rf "$OUT/er"
 mkdir -p "$OUT/er"

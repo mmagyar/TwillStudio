@@ -453,6 +453,28 @@ function build(cpus: string | null) {
     ], `build Pad ${name}`, { cpus });
     writeKernelManifest(`pad/${name}`, `pad/${name}`, cpus);
   }
+
+  const equiv = `${guestDir}/audio-equivalence`;
+  mkdirSync(hostPath(equiv), { recursive: true });
+  const equivTape = registry.fixtures.audio_equiv_tape;
+  for (const variant of ["scalar", "vector"]) {
+    const dir = `${equiv}/${variant}`;
+    mkdirSync(hostPath(dir), { recursive: true });
+    mustDocker([
+      "arm-linux-gnueabihf-objcopy", "-I", "binary", "-O", "elf32-littlearm", "-B", "arm",
+      "--rename-section", ".data=.rodata,alloc,load,readonly,data,contents",
+      "--redefine-sym", "_binary_equiv_tape_bin_start=perf_equiv_start",
+      "--redefine-sym", "_binary_equiv_tape_bin_end=perf_equiv_end",
+      basename(equivTape), containerPath(`${dir}/tape.o`),
+    ], "embed audio equivalence tape", { cpus, workdir: containerPath(dirname(equivTape)) });
+    const flags =
+      variant === "vector" ? lock.guest_flags : lock.guest_flags.filter((flag) => flag !== "-DTWILL_VITA_NEON=1");
+    mustDocker(
+      ["sh", "tests/perf/guest/build-audio-equiv.sh", dir, ...flags],
+      `build audio equivalence ${variant} guest`,
+      { cpus, timeoutMs: 600_000 },
+    );
+  }
 }
 
 function writeKernelManifest(kernel: string, manifest: string, cpus: string | null) {
@@ -541,6 +563,11 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
   if (caseDef.id === "subdivision") {
     args.push("--tape", containerPath(overrides.subdivision_tape ?? registry.fixtures.subdivision_tape));
     args.push("--expected", containerPath(overrides.subdivision_expected ?? registry.fixtures.subdivision_expected));
+  }
+  if (caseDef.id === "audio-equivalence") {
+    args.push("--fixture", containerPath(overrides.audio_equiv_tape ?? registry.fixtures.audio_equiv_tape));
+    args.push("--expected", containerPath(overrides.audio_equiv_expected ?? registry.fixtures.audio_equiv_expected));
+    args.push("--guest", containerPath(`${guestDir}/audio-equivalence`));
   }
   if (caseDef.id === "pluck") {
     args.push("--tape", containerPath(overrides.pluck_tape ?? registry.fixtures.pluck_tape));
@@ -1155,6 +1182,79 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     {
+      name: "missing-audio-equiv-tape",
+      rank: "18",
+      caseId: "audio-equivalence",
+      overrides: { audio_equiv_tape: "tests/perf/fixtures/18/missing-equiv-tape.bin" },
+      expected: (reference) => [
+        { field: "inputs.audio_equiv_tape", expected: reference.inputs.audio_equiv_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-audio-equiv-expected",
+      rank: "18",
+      caseId: "audio-equivalence",
+      overrides: { audio_equiv_expected: "tests/perf/fixtures/18/missing-equiv-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.audio_equiv_expected", expected: reference.inputs.audio_equiv_expected, actual: "missing" },
+      ],
+    },
+    {
+      name: "audio-equiv-flip-first",
+      rank: "18",
+      caseId: "audio-equivalence",
+      inject: "flip-first",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual:
+            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=0 channel=0 scalar=0x00000000 vector=0x00000001 differences=1",
+        },
+      ],
+    },
+    {
+      name: "audio-equiv-flip-boundary",
+      rank: "18",
+      caseId: "audio-equivalence",
+      inject: "flip-boundary",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual:
+            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=4096 channel=1 scalar=0xbc480cca vector=0xbc480ccb differences=1",
+        },
+      ],
+    },
+    {
+      name: "audio-equiv-flip-final",
+      rank: "18",
+      caseId: "audio-equivalence",
+      inject: "flip-final",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual:
+            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=5119 channel=0 scalar=0xba18021b vector=0xba18021a differences=1",
+        },
+      ],
+    },
+    {
+      name: "audio-equiv-vector-disabled",
+      rank: "18",
+      caseId: "audio-equivalence",
+      inject: "vector-disabled",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual: "twill_perf: audio-equivalence: missing coverage fixture=pluck path=pluck_grouped actual=0",
+        },
+      ],
+    },
+    {
       name: "altered-song-sample",
       rank: "02",
       caseId: "pluck-song",
@@ -1409,7 +1509,7 @@ async function commandSelfcheck(cpus: string | null) {
     }
     log(`SELFCHECK ${control.name}: accepted`);
   }
-  for (const rank of ["00", "01", "16", "02", "03", "17"]) {
+  for (const rank of ["00", "01", "16", "02", "03", "17", "18"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);
