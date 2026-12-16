@@ -170,7 +170,8 @@ void Controller::invite() {
 }
 
 void Controller::send_status(const unsigned char* request, bool accepted) {
-  auto& e = app_.dev_engine();
+  auto& session = app_.dev_session();
+  auto& e = session.engine();
   auto audio = app_.platform().audio_info();
   unsigned char packet[512]{};
   packet[0] = 'R';
@@ -180,7 +181,8 @@ void Controller::send_status(const unsigned char* request, bool accepted) {
   int n = std::snprintf(reinterpret_cast<char*>(packet + 26), sizeof packet - 26 - tag,
                         "play=%d bench=%d safe=%d tick=%d voices=%d workers=%d MHz=%d frames=%u blocks=%u "
                         "render_us=%u last_us=%u helper_us=%u late=%u empty=%u preferred_safe=%d queued=%d audio_ok=%d build=%u confirmed=%d offset=%u update=%d",
-                        e.playing(), app_.dev_benchmark || app_.benchmarking(), audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
+                        e.playing(), app_.dev_benchmark || app_.benchmarking(),
+                        app_.benchmarking() ? session.safe_audio() : audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
                         scePowerGetArmClockFrequency(), played.load(), blocks.load(), render_us.load(), last_us.load(),
                         helper_us.load(), unsigned(e.late_blocks()), empty.load(), app_.safe_audio(), audio.queued_frames,
                         app_.audio_ok(), build(), confirmed_, update_.offset(), update_.status());

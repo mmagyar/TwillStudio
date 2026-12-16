@@ -86,7 +86,7 @@ void Benchmark::menu() {
   action("Live playback stress", Run::Live);
   action("Run both", Run::Both);
   action("Calibrate stress", Run::Calibrate);
-  owner_.open_inspector("Performance benchmark", std::move(rows), "B stops a run");
+  owner_.open_inspector("Performance benchmark", std::move(rows), button_labels("B stops a run"));
 }
 
 bool Benchmark::save(const std::string& tail) {
@@ -119,6 +119,7 @@ void Benchmark::start(Run run) {
     calibration_ = {};
     preset_ = 1;
   }
+  return_row_ = owner_.inspector_selection();
   owner_.close_inspector();
   platform_.audio_close();
   platform_.keep_awake(true);
@@ -159,6 +160,8 @@ void Benchmark::begin_pass() {
 
 void Benchmark::prepare_editor(int level) {
   editor_ = std::make_unique<App>(platform_);
+  editor_->benchmark_pass_ = true;
+  editor_->audio_pref_ = safe_ ? 1 : 0;
   editor_->scale_ = owner_.scale_;
   editor_->theme_ = owner_.theme_;
   editor_->init_engine();
@@ -171,12 +174,15 @@ void Benchmark::prepare_editor(int level) {
 #endif
   started_us_ = platform_.micros();
   if (live_) {
+    platform_.queued_output.reset(passage / audio_.block_frames);
     const bool ok = platform_.audio_open(rate, audio_.block_frames, [](void* user, float* buffer, int n) {
       static_cast<Benchmark*>(user)->render(buffer, n);
     }, this);
     audio_ = platform_.audio_info();
-    if (!ok || audio_.sample_rate != rate || audio_.block_frames <= 0 || passage % audio_.block_frames ||
-        safe_ != (audio_.queued_frames > 0)) return finish_pass(false);
+    if (!ok) return finish_pass("Audio failed. Retry.");
+    if (audio_.sample_rate != rate || audio_.block_frames <= 0 || passage % audio_.block_frames ||
+        safe_ != (audio_.queued_frames > 0) || (safe_ && audio_.block_frames != 1024))
+      return finish_pass("Buffer unavailable. Switch mode.");
   } else {
     worker_ = std::thread([this] {
       float buffer[2048];
@@ -203,33 +209,37 @@ void Benchmark::render(float* out, int frames) {
 }
 
 void Benchmark::frame(Canvas& canvas, bool cancel) {
-  if (cancel || platform_.micros() - started_us_ > 120000000) return finish_pass(false);
+  if (cancel) return interrupt();
+  if (platform_.micros() - started_us_ > 120000000) return finish_pass("Timed out. Retry.");
   const int frames = rendered_.load();
   auto& app = *editor_;
   if (app.size_.w != canvas.width() || app.size_.h != canvas.height()) app.layout(canvas);
   if (live_) {
-    while (actions_ * action_interval < std::min(frames, passage)) {
+    if (frames > actions_ * action_interval) {
+      const int deadline = (actions_ + 1) * action_interval;
+      if (frames >= deadline) return finish_pass("Missed edit. Retry.");
       presets[preset_].act(app, actions_++);
       app.sync_engine();
+      if (rendered_ >= deadline) return finish_pass("Missed edit. Retry.");
     }
     app.engine().collect_garbage();
     app.arrangement().tick();
     app.invalidate(app.top_bar_);
   }
-  if (frames >= passage && (!audio_.queued_frames || platform_.delivered_blocks() >= unsigned(passage / audio_.block_frames)))
-    return finish_pass(frames == passage);
+  if (frames >= passage && (!audio_.queued_frames || platform_.queued_output.delivered >= unsigned(passage / audio_.block_frames)))
+    return finish_pass();
   std::string status = live_ ? "Live " : "Offline ";
   if (run_ == Run::Calibrate)
     status = "Stress " + std::to_string(calibration_.level) + (calibration_.confirming ? " repeat " : " ");
-  app.message(status + std::to_string(frames * 100 / passage) + "%   B: Stop");
+  app.message(status + std::to_string(frames * 100 / passage) + "%");
   app.draw(canvas);
 }
 
 void Benchmark::interrupt() {
-  if (active()) finish_pass(false);
+  if (active()) finish_pass("Stopped");
 }
 
-void Benchmark::finish_pass(bool complete) {
+void Benchmark::finish_pass(const char* interruption) {
   stop_ = true;
   if (live_) {
     elapsed_us_ = platform_.micros() - started_us_;
@@ -237,8 +247,9 @@ void Benchmark::finish_pass(bool complete) {
   } else if (worker_.joinable()) worker_.join();
   const unsigned late = editor_->engine().late_blocks();
   const unsigned renders = unsigned(editor_->engine().callbacks());
-  const unsigned empty = audio_.queued_frames ? platform_.empty_blocks() : 0;
-  const unsigned callbacks = audio_.queued_frames ? std::min(renders, platform_.delivered_blocks()) + empty : renders;
+  const auto& output = platform_.queued_output;
+  const unsigned empty = audio_.queued_frames ? output.empty : 0;
+  const unsigned callbacks = audio_.queued_frames ? output.delivered.load() + empty : renders;
   const double seconds = double(rendered_) / rate;
   char row[512];
   std::snprintf(row, sizeof row,
@@ -253,12 +264,12 @@ void Benchmark::finish_pass(bool complete) {
   } else {
     std::snprintf(row, sizeof row, "%.3f", elapsed_us_ ? seconds * 1e6 / elapsed_us_ : 0);
     report_ += std::string(" realtime_x=") + row;
-    summary_ = "Offline " + std::string(row) + "x, late " + count(late, renders) + "\n";
+    summary_ = "Offline " + std::string(row) + "x, late " + count(late, renders) + ". ";
   }
-  report_ += complete ? " status=complete\n" : " status=incomplete\n";
+  report_ += interruption ? " status=incomplete\n" : " status=complete\n";
   editor_.reset();
   if (!save("")) return finish("Report write failed");
-  if (!complete) return finish("Incomplete");
+  if (interruption) return finish(std::string("Incomplete: ") + interruption);
   if (run_ == Run::Both && !live_) {
     live_ = true;
     return begin_pass();
@@ -282,7 +293,8 @@ void Benchmark::finish(std::string result) {
   if (!owner_.open_audio()) result += " - audio failed";
   owner_.input_.consume_held();
   menu();
-  owner_.show_notice(std::move(result), summary_ + "\n" + path_);
+  owner_.select_inspector_row(return_row_);
+  owner_.show_notice(std::move(result), summary_ + " " + path_);
 }
 
 }

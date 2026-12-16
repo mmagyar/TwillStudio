@@ -109,6 +109,7 @@ void App::stop_benchmark() {
 }
 
 bool App::open_audio() {
+  p_.queued_output.reset();
   // Low asks for 256 frames, which a handheld's platform raises to its 512 minimum.
   // Where the device runs at another rate (sndstation hands over the device's own), the engine's
   // 48 kHz is converted on the way out, so the music keeps its pitch. The rate is looked at each
@@ -421,8 +422,8 @@ void App::pump_loads() {
 }
 
 #ifdef TWILL_VITA_DEV
-Engine& App::dev_engine() {
-  return benchmarking() ? benchmark_->editor().engine() : engine();
+App& App::dev_session() {
+  return benchmarking() ? benchmark_->editor() : *this;
 }
 
 bool App::dev_idle() const {
@@ -1908,6 +1909,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   if (state.quit_requested) quit_ = true;
   if (benchmarking()) {
     benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
+    if (!benchmarking()) draw(canvas);
     return !quit_;
   }
   if (audio_change_pending_ && !engine_->transport_active() && !quit_) {
@@ -1965,7 +1967,10 @@ bool App::frame(const InputState& state, Canvas& canvas) {
       }
     } else if (!input_.held(kSelect) && !input_.held(kMenu)) {
       if (name_edit_) handle_name_edit();
-      else if (inspector_open()) handle_inspector();
+      else if (inspector_open()) {
+        handle_inspector();
+        if (benchmarking()) return !quit_;
+      }
       else if (view_ == View::Arrangement) arrangement_->handle_input();
       else if (view_ == View::PianoRoll) roll_->handle_input();
       else if (view_ == View::Instrument) instrument_->handle_input();
@@ -1979,6 +1984,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
     for (const Gesture& g : pointer_.gestures()) pointer_quit_menu(g);
   } else if (app_has_buttons) {
     handle_pointer();
+    if (benchmarking()) return !quit_;
   }
 
   if (history_.revision() != last_revision_seen_) {
@@ -2390,7 +2396,9 @@ void App::draw_hint_bar(Canvas& c) {
   const float sp = u(0.4f);
 
   std::vector<Hint> hints;
-  if (render_confirm_) {
+  if (benchmark_pass_) {
+    hints = {{"B", "stop"}, {"Start", "stop"}};
+  } else if (render_confirm_) {
     hints = {{"A", "render"}, {"B", "cancel"}};
   } else if (render_job_) {
     hints = {{"B", "cancel"}};

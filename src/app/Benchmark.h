@@ -47,7 +47,7 @@ class Benchmark {
   void begin_pass();
   void prepare_editor(int level);
   void render(float* out, int frames);
-  void finish_pass(bool complete);
+  void finish_pass(const char* interruption = nullptr);
   void finish(std::string result);
   bool save(const std::string& tail);
   void load_level();
@@ -64,7 +64,7 @@ class Benchmark {
   std::atomic<bool> stop_{false};
   std::thread worker_;
   uint64_t elapsed_us_ = 0, started_us_ = 0;
-  int actions_ = 0, cpu_mhz_ = 0;
+  int actions_ = 0, cpu_mhz_ = 0, return_row_ = 0;
   std::string path_, report_, summary_;
 };
 

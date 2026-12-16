@@ -212,7 +212,7 @@ class App {
   const std::string& message_text() const { return message_; }  // the last, for tests
   bool audio_ok() const { return audio_ok_; }
 #ifdef TWILL_VITA_DEV
-  Engine& dev_engine();
+  App& dev_session();
   bool dev_idle() const;
   bool dev_benchmark = false;
 #endif
@@ -305,6 +305,7 @@ class App {
   friend class Benchmark;
   friend void build_benchmark_project(App&, int);
   std::unique_ptr<Benchmark> benchmark_;
+  bool benchmark_pass_ = false;
   void init_engine();
   void init_views();
   void handle_global();
