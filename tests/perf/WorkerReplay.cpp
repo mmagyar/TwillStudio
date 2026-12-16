@@ -25,7 +25,7 @@ struct TestPlugin final : PluginInstance {
 };
 
 struct WorkerReplay final : Engine::WorkerProbe {
-  enum State { Runnable, Claimed, Parking, Parked, Stopped };
+  enum State { Runnable, Claimed, Unregistered, Parking, Parked, Stopped };
   struct Helper {
     ucontext_t context{};
     std::array<char, 256 * 1024> stack{};
@@ -45,6 +45,7 @@ struct WorkerReplay final : Engine::WorkerProbe {
   int turn = 0;
   bool idle = false;
   bool before_park = false;
+  bool before_registration = false;
   bool busy_stop = false;
   bool measuring = false;
   uint64_t notifications = 0, parks = 0, polls = 0, failed = 0, transitions = 0, completed = 0;
@@ -98,7 +99,9 @@ struct WorkerReplay final : Engine::WorkerProbe {
   }
 
   void empty_queue() override {
-    if (!lane || !measuring) return;
+    if (!lane) return;
+    if (before_registration) suspend(Unregistered);
+    if (!measuring) return;
     if (++helpers[lane].empty_checks > 2) clock_us(true);
   }
 
@@ -160,7 +163,7 @@ struct WorkerReplay final : Engine::WorkerProbe {
     }
   }
 
-  void span() {
+  void span(State first = Parked, State second = Parked) {
     idle = true;
     for (int i = 0; i < idle_ticks; ++i) {
       ++tick;
@@ -168,10 +171,10 @@ struct WorkerReplay final : Engine::WorkerProbe {
         const auto state = helpers[id].state;
         if (state == Runnable) resume(id);
       }
-      if (!measuring && helpers[2].state == Parked && helpers[1].state != Runnable) break;
+      if (!measuring && helpers[1].state == first && helpers[2].state == second) break;
     }
     idle = false;
-    if (helpers[1].state != (before_park ? Parking : Parked) || helpers[2].state != Parked)
+    if (helpers[1].state != first || helpers[2].state != second)
       fail("helpers did not settle");
   }
 
@@ -246,14 +249,17 @@ struct WorkerReplay final : Engine::WorkerProbe {
     trace += "plugin fallback\n";
     before_park = true;
     for (int id : {1, 2}) resume(id);
-    span();
+    span(Parking, Parked);
     before_park = false;
+    before_registration = true;
     render();
-    trace += "publication before park\n";
-    span();
+    trace += "publication before park\npublication after park\n";
+    span(Unregistered, Unregistered);
+    if (engine.sleepers_) fail("helpers already registered");
+    before_registration = false;
     busy_stop = true;
     render();
-    trace += "publication after park\nstop busy\n";
+    trace += "stop busy\n";
     engine.in_callback_.store(false);
     engine.quit_workers_.store(false);
     for (auto& h : helpers) h.state = Runnable;
