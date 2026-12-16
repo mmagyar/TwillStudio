@@ -2,6 +2,7 @@
 #include "engine/PluckBatch.h"
 #include "engine/SamplerRun.h"
 #include "perf/Counters.h"
+#include "perf/RealtimeAudit.h"
 #ifdef TWILL_VITA_NEON
 #include "engine/Neon.h"
 #include "engine/WaveGroup.h"
@@ -15,8 +16,16 @@
 #include <chrono>
 #include <system_error>
 #include <cmath>
+#if defined(__linux__) && !defined(TWILL_PERF_GUEST)
+#include <climits>
+#include <linux/futex.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #endif
 
 namespace twill {
@@ -33,6 +42,20 @@ inline void cpu_relax() {
   asm volatile("yield");
 #elif defined(__x86_64__) || defined(__i386__)
   __builtin_ia32_pause();
+#endif
+}
+
+inline void wait_for_workers(int& spins) {
+#if defined(__vita__)
+  if (spins < 4000) {
+    ++spins;
+    cpu_relax();
+  } else {
+    std::this_thread::sleep_for(std::chrono::microseconds(20));
+  }
+#else
+  (void)spins;
+  cpu_relax();
 #endif
 }
 
@@ -132,25 +155,38 @@ Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique
   // Each voice's noise generator starts the same way every time, so a render is repeatable, and
   // differently from the others', so voices don't share their noise.
   for (size_t i = 0; i < voices_.size(); ++i) voices_[i]->synth.seed_random(0x21u + uint32_t(i) * 0x9E3779B9u);
+#ifdef __vita__
+  for (int& flag : wake_flags_) flag = -1;
+#endif
 }
 
 Engine::~Engine() {
   if (!workers_.empty()) {
-    {
-      std::lock_guard<std::mutex> lock(wake_mutex_);
-      quit_workers_.store(true);
-    }
-    wake_.notify_all();
+    quit_workers_.store(true, std::memory_order_release);
+    wake_sleepers();
     for (std::thread& w : workers_) w.join();
   }
-  Snapshot* s;
-  while (incoming_.pop(s)) delete s;
+#ifdef __vita__
+  for (int& flag : wake_flags_) {
+    if (flag >= 0) sceKernelDeleteEventFlag(flag);
+    flag = -1;
+  }
+#endif
+  if (Snapshot* s = incoming_.exchange(nullptr, std::memory_order_acq_rel)) {
+    perf::add(perf::kEngineSnapshotsDeleted);
+    delete s;
+  }
 #ifdef TWILL_VITA_DEV
-  deferred_.reset();
+  if (deferred_) {
+    perf::add(perf::kEngineSnapshotsDeleted);
+    deferred_.reset();
+  }
 #endif
   collect_garbage();
-  for (Snapshot* p : pending_free_) delete p;
-  delete snap_;
+  if (snap_) {
+    perf::add(perf::kEngineSnapshotsDeleted);
+    delete snap_;
+  }
 }
 
 void Engine::sounding_zones(int track, std::vector<int>& out) const {
@@ -162,21 +198,35 @@ void Engine::sounding_zones(int track, std::vector<int>& out) const {
 }
 
 void Engine::submit(std::unique_ptr<Snapshot> snapshot) {
+  perf::add(perf::kEngineSnapshotsSubmitted);
 #ifdef TWILL_VITA_DEV
   deferred_ = std::move(snapshot);
   collect_garbage();
 #else
   collect_garbage();
   Snapshot* s = snapshot.release();
-  if (!incoming_.push(s)) delete s;
+  Snapshot* stale = incoming_.exchange(s, std::memory_order_acq_rel);
+  if (stale) {
+    perf::add(perf::kEngineSnapshotsDeleted);
+    delete stale;
+  }
 #endif
 }
 
 void Engine::collect_garbage() {
   Snapshot* s;
-  while (outgoing_.pop(s)) delete s;
+  while (outgoing_.pop(s)) {
+    perf::add(perf::kEngineSnapshotsDeleted);
+    delete s;
+  }
 #ifdef TWILL_VITA_DEV
-  if (deferred_ && incoming_.push(deferred_.get())) deferred_.release();
+  if (deferred_) {
+    Snapshot* stale = incoming_.exchange(deferred_.release(), std::memory_order_acq_rel);
+    if (stale) {
+      perf::add(perf::kEngineSnapshotsDeleted);
+      delete stale;
+    }
+  }
 #endif
 }
 
@@ -1110,9 +1160,10 @@ bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& act
     wake_sleepers();
     run_mix_tiles();
     mix_arrived_.fetch_add(1, std::memory_order_acq_rel);
-    for (int spins = 0; mix_arrived_.load(std::memory_order_acquire) < lanes; ++spins) {
-      if (spins < 4000) cpu_relax();
-      else std::this_thread::sleep_for(std::chrono::microseconds(20));
+    int spins = 0;
+    while (mix_arrived_.load(std::memory_order_acquire) < lanes) {
+      if (quit_workers_.load(std::memory_order_relaxed)) break;
+      wait_for_workers(spins);
     }
     for (int tile = 0; tile < mix_tile_count_; ++tile) {
       const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
@@ -1483,6 +1534,19 @@ void Engine::render_span_chunk(int k, int n, bool grid_start, bool grid_end, flo
 void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow,
                            bool batch_voices) {
 #ifndef __EMSCRIPTEN__
+#ifndef TWILL_PERF_GUEST
+  if (count > 0 && set_priority) {
+    unsigned cpus = std::thread::hardware_concurrency();
+#if defined(__linux__) && !defined(__vita__)
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof mask, &mask) == 0) cpus = unsigned(CPU_COUNT(&mask));
+#endif
+    if (cpus > 0) {
+      const unsigned limit = cpus > 1 ? cpus - 1 : 0;
+      if (unsigned(count) > limit) count = int(limit);
+    }
+  }
+#endif
 #ifdef __vita__
   try {
 #endif
@@ -1512,12 +1576,11 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
     (void)batch_voices;
 #endif
     for (int i = 0; i < count && workers_.size() < 7; ++i) {
-#ifdef TWILL_VITA_NEON
-      workers_.emplace_back([this, set_priority, follow] { worker_main(set_priority, follow); });
-#else
       const int lane = int(workers_.size()) + 1;
-      workers_.emplace_back([this, set_priority, follow, lane] { worker_main(set_priority, follow, lane); });
+#ifdef __vita__
+      wake_flags_[lane] = sceKernelCreateEventFlag("twill-wake", 0, 0, nullptr);
 #endif
+      workers_.emplace_back([this, set_priority, follow, lane] { worker_main(set_priority, follow, lane); });
     }
 #ifdef __vita__
   } catch (const std::bad_alloc&) {
@@ -1531,11 +1594,8 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
 #endif
 }
 
-#ifdef TWILL_VITA_NEON
-void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow) {
-#else
 void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane) {
-#endif
+  perf::AuditRoleScope role_scope(perf::AuditRole::Helper);
   bool real_time = false;
 #ifdef TWILL_VITA_NEON
   uint64_t chunk_seen = 0;
@@ -1543,6 +1603,29 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
 #else
   uint64_t plan_seen = 0;
 #endif
+  auto wait_for = [&](auto&& predicate, perf::AuditSite site) {
+    for (;;) {
+      const uint32_t seen = wake_epoch_.load(std::memory_order_seq_cst);
+      if (predicate()) return;
+      perf::record(perf::AuditOp::BlockingWait, site);
+#if defined(TWILL_PERF_GUEST)
+      (void)seen;
+      cpu_relax();
+#elif defined(__linux__)
+      ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
+#elif defined(__vita__)
+      (void)seen;
+      unsigned int bits = 0;
+      if (wake_flags_[lane] >= 0)
+        sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
+      else
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+#else
+      while (wake_epoch_.load(std::memory_order_acquire) == seen)
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+#endif
+    }
+  };
   while (!quit_workers_.load(std::memory_order_relaxed)) {
     const bool want = set_priority && (!follow || follow->load(std::memory_order_relaxed));
     if (want != real_time && set_priority) {
@@ -1558,10 +1641,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       if (in_callback_.load(std::memory_order_acquire)) continue;
 #endif
       sleepers_.fetch_add(1, std::memory_order_seq_cst);
-      {
-        std::unique_lock<std::mutex> lock(wake_mutex_);
-        wake_.wait(lock, [this] { return quit_workers_.load() || in_callback_.load(); });
-      }
+      wait_for([this] { return quit_workers_.load() || in_callback_.load(); }, perf::AuditSite::HelperIdleWait);
       sleepers_.fetch_sub(1, std::memory_order_seq_cst);
       continue;
     }
@@ -1621,25 +1701,21 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
     }
     if (pending || !in_callback_.load(std::memory_order_acquire)) continue;
     sleepers_.fetch_add(1, std::memory_order_seq_cst);
-    {
-      std::unique_lock<std::mutex> lock(wake_mutex_);
-      wake_.wait(lock, [this
+    wait_for([this
 #ifdef TWILL_VITA_NEON
-                         , chunk_seen, mix_seen
+              , chunk_seen, mix_seen
 #else
-                         , lane, plan_seen
+              , lane, plan_seen
 #endif
-      ] {
-        return quit_workers_.load() || !in_callback_.load(std::memory_order_acquire) ||
+    ] {
+      return quit_workers_.load() || !in_callback_.load(std::memory_order_acquire) ||
 #ifdef TWILL_VITA_NEON
-               chunk_epoch_.load(std::memory_order_acquire) != chunk_seen ||
-               mix_epoch_.load(std::memory_order_acquire) != mix_seen ||
+             chunk_epoch_.load(std::memory_order_acquire) != chunk_seen ||
+             mix_epoch_.load(std::memory_order_acquire) != mix_seen;
 #else
-               work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen ||
+             work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen;
 #endif
-               false;
-      });
-    }
+    }, perf::AuditSite::HelperIdleWait);
     sleepers_.fetch_sub(1, std::memory_order_seq_cst);
 #endif
   }
@@ -1659,10 +1735,21 @@ bool Engine::work_waiting() const {
 // before it checks for work under the lock, and this reads sleepers_ after the work is posted, so
 // one of the two always sees the other.)
 void Engine::wake_sleepers() {
+  wake_epoch_.fetch_add(1, std::memory_order_seq_cst);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (sleepers_.load(std::memory_order_seq_cst) == 0) return;
-  { std::lock_guard<std::mutex> lock(wake_mutex_); }
-  wake_.notify_all();
+#if defined(TWILL_PERF_GUEST)
+  (void)0;
+#elif defined(__linux__)
+  ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(&wake_epoch_), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+#elif defined(__vita__)
+  for (int i = 0; i < int(workers_.size()); ++i) {
+    const int lane = i + 1;
+    if (wake_flags_[lane] >= 0) sceKernelSetEventFlag(wake_flags_[lane], 1u);
+  }
+#else
+  (void)0;
+#endif
 }
 
 // Takes the current grid block's voices until none are left, rendering each.
@@ -1768,19 +1855,19 @@ void Engine::render_subdivision_jobs(int n, bool grid_start, bool grid_end, floa
   for (const SubdivisionTask& task : plan_voice_lanes_[0])
     render_task(task.task, n, grid_start, grid_end, glide_step);
   plan_phase0_done_.fetch_add(1, std::memory_order_acq_rel);
-  for (int spins = 0; plan_phase0_done_.load(std::memory_order_acquire) < lanes; ++spins) {
+  int spins = 0;
+  while (plan_phase0_done_.load(std::memory_order_acquire) < lanes) {
     if (quit_workers_.load(std::memory_order_relaxed)) break;
-    if (spins < 4000) cpu_relax();
-    else std::this_thread::sleep_for(std::chrono::microseconds(20));
+    wait_for_workers(spins);
   }
   plan_phase1_ready_.store(generation, std::memory_order_release);
   for (const SubdivisionTask& task : plan_mix_lanes_[0])
     render_parallel_mix_tile(task.block_start, task.block_count);
   plan_phase1_done_.fetch_add(1, std::memory_order_acq_rel);
-  for (int spins = 0; plan_phase1_done_.load(std::memory_order_acquire) < lanes; ++spins) {
+  spins = 0;
+  while (plan_phase1_done_.load(std::memory_order_acquire) < lanes) {
     if (quit_workers_.load(std::memory_order_relaxed)) break;
-    if (spins < 4000) cpu_relax();
-    else std::this_thread::sleep_for(std::chrono::microseconds(20));
+    wait_for_workers(spins);
   }
 }
 
@@ -1794,10 +1881,10 @@ void Engine::run_subdivision_helper(int lane, uint64_t generation) {
     render_task(task.task, n, gs, ge, glide);
   }
   plan_phase0_done_.fetch_add(1, std::memory_order_acq_rel);
-  for (int spins = 0; plan_phase1_ready_.load(std::memory_order_acquire) != generation; ++spins) {
+  int spins = 0;
+  while (plan_phase1_ready_.load(std::memory_order_acquire) != generation) {
     if (quit_workers_.load(std::memory_order_relaxed)) return;
-    if (spins < 4000) cpu_relax();
-    else std::this_thread::sleep_for(std::chrono::microseconds(20));
+    wait_for_workers(spins);
   }
   for (const SubdivisionTask& task : plan_mix_lanes_[lane])
     render_parallel_mix_tile(task.block_start, task.block_count);
@@ -1854,9 +1941,10 @@ void Engine::render_jobs() {
   run_voice_chunks();
   chunk_arrived_.fetch_add(1, std::memory_order_acq_rel);
   const int lanes = 1 + int(workers_.size());
-  for (int spins = 0; chunk_arrived_.load(std::memory_order_acquire) < lanes; ++spins) {
-    if (spins < 4000) cpu_relax();
-    else std::this_thread::sleep_for(std::chrono::microseconds(20));
+  int spins = 0;
+  while (chunk_arrived_.load(std::memory_order_acquire) < lanes) {
+    if (quit_workers_.load(std::memory_order_relaxed)) break;
+    wait_for_workers(spins);
   }
 #else
   job_done_.store(0, std::memory_order_relaxed);
@@ -1865,9 +1953,10 @@ void Engine::render_jobs() {
   job_state_.store(block << 32 | uint64_t(tasks) << 16, std::memory_order_release);
   wake_sleepers();
   claim_jobs();
-  for (int spins = 0; job_done_.load(std::memory_order_acquire) < tasks; ++spins) {
-    if (spins < 4000) cpu_relax();
-    else std::this_thread::sleep_for(std::chrono::microseconds(20));
+  int spins = 0;
+  while (job_done_.load(std::memory_order_acquire) < tasks) {
+    if (quit_workers_.load(std::memory_order_relaxed)) break;
+    wait_for_workers(spins);
   }
 #endif
 }
@@ -2106,25 +2195,18 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
   };
 #endif
   Command cmd;
-  Snapshot* s;
-  while (incoming_.pop(s)) {
-    const bool reanchor = !snap_ || (tempo_override_ <= 0 && snap_->tempo != s->tempo);
-    if (snap_) {
-      // Hand the old snapshot back for the UI thread to free; hold it if the queue is full.
-      bool held = outgoing_.push(snap_);
-      for (Snapshot*& slot : pending_free_)
-        if (!held && !slot) {
-          slot = snap_;
-          held = true;
-        }
-      if (!held) {
-        // Only if the UI thread stopped collecting garbage: skip this snapshot rather than free
-        // the playing one here (freeing memory on the audio thread can stall it).
-        delete s;
-        continue;
-      }
+  for (;;) {
+    if (snap_ && !outgoing_.has_space()) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SnapshotOutgoingPoll);
+      break;
     }
-    // A tempo change takes effect from here: re-anchor the tick position.
+    Snapshot* s = incoming_.exchange(nullptr, std::memory_order_acq_rel);
+    if (!s) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SnapshotIncomingPoll);
+      break;
+    }
+    const bool reanchor = !snap_ || (tempo_override_ <= 0 && snap_->tempo != s->tempo);
+    if (snap_) (void)outgoing_.push(snap_);
     if (reanchor) {
       anchor_tick_ = tick_;
       anchor_clock_ = clock_;
@@ -2138,7 +2220,6 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
         for (const auto& mod : track.mods)
           if (mod.type != ModType::Off) batchable_ = false;
     }
-    // Sampler voices on a sample the new snapshot doesn't use stop here, so it can be freed.
     for (auto& v : voices_) {
       if (v->track < 0 || v->instrument != InstrumentType::Sampler || !v->sample) continue;
       bool used = false;
@@ -2155,15 +2236,18 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
 #endif
     revision_.store(snap_->revision);
   }
-  for (Snapshot*& slot : pending_free_)
-    if (slot && outgoing_.push(slot)) slot = nullptr;
-  // Commands after the snapshot, so an audition plays the newest settings.
-  while (commands_.pop(cmd)) apply_command(cmd);
+  for (;;) {
+    if (!commands_.pop(cmd)) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::CommandPoll);
+      break;
+    }
+    apply_command(cmd);
+  }
   callbacks_.fetch_add(1);
 
   std::fill(out, out + 2 * frames, 0.0f);
-  // Where this callback sits in time, for whoever sends the MIDI out.
-  midi_out_.push(MidiEvent{MidiEvent::Anchor, clock_, wall_us, MidiMessage{}});
+  if (!midi_out_.push(MidiEvent{MidiEvent::Anchor, clock_, wall_us, MidiMessage{}}))
+    perf::record(perf::AuditOp::PollFail, perf::AuditSite::MidiOutPoll);
   if (!snap_) {
 #ifdef TWILL_PERF_COUNTERS
     record_trace();
@@ -2541,9 +2625,10 @@ void Engine::finish_plugin_task() {
     run_plugin_task();
   } else {
     // A helper is playing it: as render_jobs waits for a voice.
-    for (int spins = 0; plugin_task_state_.load(std::memory_order_acquire) != 3; ++spins) {
-      if (spins < 4000) cpu_relax();
-      else std::this_thread::sleep_for(std::chrono::microseconds(20));
+    int spins = 0;
+    while (plugin_task_state_.load(std::memory_order_acquire) != 3) {
+      if (quit_workers_.load(std::memory_order_relaxed)) break;
+      wait_for_workers(spins);
     }
   }
   plugin_task_state_.store(0, std::memory_order_release);

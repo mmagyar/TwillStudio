@@ -17,6 +17,9 @@
 #include <vector>
 
 #include <dirent.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -39,6 +42,7 @@
 #include "engine/Dispatch.h"
 #include "engine/Effects.h"
 #include "engine/Engine.h"
+#include "audio/SafeSlotQueue.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/VoiceDsp.h"
 #include "model/Multisample.h"
@@ -1821,6 +1825,60 @@ void test_subdivision_dispatch() {
   CHECK(mix_entries == 6);
 }
 
+void test_safe_slot_queue() {
+  twill::SafeSlotQueue<3> q;
+  size_t slot = 0;
+  CHECK(q.free_slots() == 3 && q.ready() == 0);
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK(q.try_acquire_write(slot));
+    CHECK(slot == i);
+    q.commit_write();
+  }
+  CHECK(!q.try_acquire_write(slot));
+  CHECK(q.ready() == 3 && q.free_slots() == 0);
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK(q.try_acquire_read(slot));
+    CHECK(slot == i);
+    q.release_read();
+  }
+  CHECK(!q.try_acquire_read(slot));
+  CHECK(q.ready() == 0 && q.free_slots() == 3);
+  CHECK(q.try_acquire_write(slot));
+  CHECK(slot == 0);
+  q.commit_write();
+  CHECK(q.try_acquire_read(slot));
+  CHECK(slot == 0);
+  q.release_read();
+  q.reset();
+  CHECK(q.free_slots() == 3 && q.ready() == 0);
+}
+
+void test_worker_wake_after_idle() {
+  twill::Project p = make_project();
+  p.tracks[0].macro.engine = 8;
+  p.tracks[0].voices = 3;
+  p.clips[0].notes = {note_at(0, 48, 2 * Q), note_at(Q, 55, 2 * Q), note_at(2 * Q, 60, Q)};
+  twill::Engine reference(16), helped(16);
+  helped.start_workers(2, nullptr, nullptr, true);
+  reference.submit(twill::build_snapshot(p, 8, 1));
+  helped.submit(twill::build_snapshot(p, 8, 1));
+  reference.play();
+  helped.play();
+  constexpr int blocks = 24;
+  constexpr int block = 512;
+  std::vector<float> expected(blocks * block * 2), actual(blocks * block * 2);
+  for (int i = 0; i < blocks; ++i) {
+    reference.render(expected.data() + i * block * 2, block);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    helped.render(actual.data() + i * block * 2, block);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(expected == actual);
+  double energy = 0;
+  for (float x : expected) energy += double(x) * x;
+  CHECK(energy > 0.01);
+}
+
 void test_subdivision_worker_plan() {
   twill::Project p;
   p.tempo = 120;
@@ -1846,6 +1904,46 @@ void test_subdivision_worker_plan() {
   double energy = 0;
   for (float x : expected) energy += double(x) * x;
   CHECK(energy > 0.01);
+}
+
+void test_worker_cpu_cap() {
+#if defined(__linux__)
+  cpu_set_t original;
+  if (sched_getaffinity(0, sizeof original, &original) != 0) return;
+  int first = -1;
+  int second = -1;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (!CPU_ISSET(cpu, &original)) continue;
+    if (first < 0) first = cpu;
+    else {
+      second = cpu;
+      break;
+    }
+  }
+  if (first < 0) return;
+  cpu_set_t one;
+  CPU_ZERO(&one);
+  CPU_SET(first, &one);
+  CHECK(sched_setaffinity(0, sizeof one, &one) == 0);
+  {
+    twill::Engine single(8);
+    single.start_workers(3, [](bool) {}, nullptr, false);
+    CHECK(single.workers() == 0);
+  }
+  if (second >= 0) {
+    cpu_set_t two;
+    CPU_ZERO(&two);
+    CPU_SET(first, &two);
+    CPU_SET(second, &two);
+    CHECK(sched_setaffinity(0, sizeof two, &two) == 0);
+    {
+      twill::Engine pair(8);
+      pair.start_workers(3, [](bool) {}, nullptr, false);
+      CHECK(pair.workers() == 1);
+    }
+  }
+  CHECK(sched_setaffinity(0, sizeof original, &original) == 0);
+#endif
 }
 
 void test_worker_threads_same_output() {
@@ -6954,8 +7052,11 @@ int main(int argc, char** argv) {
       {"delay_width", test_delay_width},
       {"batch_note_boundaries", test_batch_note_boundaries},
       {"worker_threads_same_output", test_worker_threads_same_output},
+      {"worker_cpu_cap", test_worker_cpu_cap},
       {"subdivision_dispatch", test_subdivision_dispatch},
       {"subdivision_worker_plan", test_subdivision_worker_plan},
+      {"safe_slot_queue", test_safe_slot_queue},
+      {"worker_wake_after_idle", test_worker_wake_after_idle},
       {"delay_divisions", test_delay_divisions},
       {"effect_automation", test_effect_automation},
       {"midi_parser", test_midi_parser},

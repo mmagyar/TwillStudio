@@ -1,4 +1,5 @@
 #include "platform/sndstation/SndstationPlatform.h"
+#include "perf/RealtimeAudit.h"
 
 #include <sndstation/midi.h>
 #include <sndstation/power.h>
@@ -203,6 +204,7 @@ void SndstationPlatform::audio_close() {
 
 // The audio thread.
 void SndstationPlatform::render(void* self, float* out, int frames) {
+  perf::AuditRoleScope role(perf::AuditRole::Callback);
   auto* p = static_cast<SndstationPlatform*>(self);
   p->cb_(p->cb_user_, out, frames);
   p->mix_monitor(out, frames);  // a sample being recorded, heard as it comes in

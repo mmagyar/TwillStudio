@@ -1,4 +1,6 @@
 #include "platform/sdl2/Sdl2Platform.h"
+#include "audio/SafeSlotQueue.h"
+#include "perf/RealtimeAudit.h"
 
 #include "platform/sdl2/AlsaCapture.h"
 #include "platform/sdl2/PowerSupply.h"
@@ -701,6 +703,7 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
 #ifdef __vita__
   if (block >= 1024 && have.freq == rate) {
     render_pcm_.reset(new (std::nothrow) float[size_t(have.samples) * 2 * kRenderSlots]);
+    render_queue_.reset();
     render_read_ = render_empty_ = render_calls_ = 0;
     render_stop_.store(false);
     render_space_ = SDL_CreateSemaphore(kRenderSlots);
@@ -753,14 +756,22 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
 #ifdef __vita__
 int Sdl2Platform::render_ahead(void* platform) {
   auto& self = *static_cast<Sdl2Platform*>(platform);
+  perf::AuditRoleScope role(perf::AuditRole::SafeProducer);
   const int frames = self.audio_info_.block_frames;
   SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
-  unsigned slot = 0;
-  while (SDL_SemWait(self.render_space_) == 0 && !self.render_stop_.load()) {
+  while (!self.render_stop_.load()) {
+    perf::record(perf::AuditOp::BlockingWait, perf::AuditSite::SafeProducerSpaceWait);
+    if (SDL_SemWait(self.render_space_) != 0) break;
+    if (self.render_stop_.load()) break;
+    size_t slot = 0;
+    if (!self.render_queue_.try_acquire_write(slot)) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeProducerSpaceWait);
+      continue;
+    }
     float* samples = self.render_pcm_.get() + slot * frames * 2;
     self.audio_cb_(self.audio_user_, samples, frames);
+    self.render_queue_.commit_write();
     SDL_SemPost(self.render_ready_);
-    slot = (slot + 1) % kRenderSlots;
   }
   return 0;
 }
@@ -1197,6 +1208,7 @@ Platform::HelperPriority Sdl2Platform::audio_helper_priority() const {
 }
 
 void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
+  perf::AuditRoleScope role(perf::AuditRole::Callback);
   Sdl2Platform* self = static_cast<Sdl2Platform*>(user);
 #ifdef __linux__
   // Handhelds: real-time scheduling for the audio thread, so the launcher and the Wi-Fi driver
@@ -1213,7 +1225,8 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #ifdef __vita__
   if (self->render_thread_.joinable()) {
     ++self->render_calls_;
-    if (frames != self->audio_info_.block_frames || SDL_SemTryWait(self->render_ready_) != 0) {
+    if (frames != self->audio_info_.block_frames) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceSizeMismatch);
       std::memset(stream, 0, len);
       ++self->render_empty_;
 #ifdef TWILL_VITA_DEV
@@ -1221,9 +1234,29 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #endif
       return;
     }
-    const float* samples = self->render_pcm_.get() + self->render_read_ * frames * 2;
+    if (SDL_SemTryWait(self->render_ready_) != 0) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceEmptyPoll);
+      std::memset(stream, 0, len);
+      ++self->render_empty_;
+#ifdef TWILL_VITA_DEV
+      ++dev::empty;
+#endif
+      return;
+    }
+    size_t slot = 0;
+    if (!self->render_queue_.try_acquire_read(slot)) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceEmptyPoll);
+      SDL_SemPost(self->render_space_);
+      std::memset(stream, 0, len);
+      ++self->render_empty_;
+#ifdef TWILL_VITA_DEV
+      ++dev::empty;
+#endif
+      return;
+    }
+    const float* samples = self->render_pcm_.get() + slot * frames * 2;
     std::memcpy(stream, samples, len);
-    self->render_read_ = (self->render_read_ + 1) % kRenderSlots;
+    self->render_queue_.release_read();
     SDL_SemPost(self->render_space_);
     return;
   }

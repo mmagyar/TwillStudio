@@ -24,7 +24,9 @@
     "chords_tape_header": "tests/perf/ChordsTape.h",
     "chords_demo_expected": "tests/perf/fixtures/04/chords-demo-expected.txt",
     "audio_equiv_tape": "tests/perf/fixtures/18/equiv-tape.bin",
-    "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt"
+    "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt",
+    "realtime_tape": "tests/perf/fixtures/17/realtime-tape.txt",
+    "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt"
   },
   "ranks": [
     {
@@ -173,8 +175,16 @@
         {
           "id": "pad",
           "description": "Demo Pad held note, pitch sweep and sustained triad with scalar phase and stereo checks.",
-          "fixtures": ["pad_tape", "pad_adapter"],
-          "improvement": { "held": 80, "sweep": 80, "chord": 80, "total": 70 }
+          "fixtures": [
+            "pad_tape",
+            "pad_adapter"
+          ],
+          "improvement": {
+            "held": 80,
+            "sweep": 80,
+            "chord": 80,
+            "total": 70
+          }
         }
       ]
     },
@@ -218,6 +228,20 @@
           "description": "Complete eight-bar Demo loop and following block master output at 48 kHz stereo.",
           "fixtures": [
             "chords_demo_expected"
+          ]
+        }
+      ]
+    },
+    {
+      "rank": "17",
+      "issue": 11,
+      "cases": [
+        {
+          "id": "realtime-audio",
+          "description": "Fixed 1,024-callback direct and Safe playback audited by thread role for callback allocations, frees, blocking locks, waits, I/O and nonblocking poll failures.",
+          "fixtures": [
+            "realtime_tape",
+            "realtime_expected"
           ]
         }
       ]
@@ -280,10 +304,6 @@
     },
     {
       "rank": "15",
-      "issue": null
-    },
-    {
-      "rank": "17",
       "issue": null
     },
     {

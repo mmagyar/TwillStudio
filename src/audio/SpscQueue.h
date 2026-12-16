@@ -27,6 +27,11 @@ class SpscQueue {
     return true;
   }
 
+  bool has_space() const {
+    const size_t w = write_.load(std::memory_order_relaxed);
+    return w - read_.load(std::memory_order_acquire) < N;
+  }
+
  private:
   T items_[N];
   std::atomic<size_t> write_{0};

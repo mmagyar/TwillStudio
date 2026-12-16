@@ -104,7 +104,9 @@ add_library(twill_core STATIC
   src/gfx/Canvas.cpp
   src/gfx/Font.cpp
   src/gfx/gen/fonts.cpp
+  src/perf/AuditWrappers.cpp
   src/perf/Counters.cpp
+  src/perf/RealtimeAudit.cpp
   src/perf/RenderTrace.cpp
   ${CMAKE_BINARY_DIR}/gen/factory_data.cpp
 )
@@ -138,6 +140,30 @@ endif()
 target_compile_options(twill_core PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
 if(TWILL_PERF)
   target_compile_definitions(twill_core PUBLIC TWILL_PERF_COUNTERS=1)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(twill_core PUBLIC TWILL_PERF_AUDIT_WRAPS=1)
+    target_link_options(twill_core INTERFACE
+      -Wl,--wrap=pthread_mutex_lock
+      -Wl,--wrap=pthread_cond_wait
+      -Wl,--wrap=pthread_cond_timedwait
+      -Wl,--wrap=_ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE
+      -Wl,--wrap=nanosleep
+      -Wl,--wrap=sleep
+      -Wl,--wrap=usleep
+      -Wl,--wrap=sem_wait
+      -Wl,--wrap=malloc
+      -Wl,--wrap=calloc
+      -Wl,--wrap=realloc
+      -Wl,--wrap=free
+      -Wl,--wrap=read
+      -Wl,--wrap=write
+      -Wl,--wrap=open
+      -Wl,--wrap=close
+      -Wl,--wrap=fopen
+      -Wl,--wrap=fread
+      -Wl,--wrap=fwrite
+      -Wl,--wrap=fclose)
+  endif()
 endif()
 
 # SDL2 platform. On macOS, prefer a package manager's SDL2 (Homebrew) over any SDL2.framework

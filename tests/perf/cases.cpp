@@ -1,18 +1,25 @@
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cinttypes>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <fcntl.h>
+#include <semaphore.h>
 #include <spawn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -23,6 +30,7 @@
 
 #include "app/App.h"
 #include "app/DemoSong.h"
+#include "audio/SafeSlotQueue.h"
 #include "engine/Dispatch.h"
 #include "engine/Engine.h"
 #include "engine/PluckBatch.h"
@@ -33,6 +41,7 @@
 #include "model/ProjectFile.h"
 #include "perf/Counters.h"
 #include "perf/DispatchCapture.h"
+#include "perf/RealtimeAudit.h"
 #include "perf/RenderTrace.h"
 #include "platform/null/NullPlatform.h"
 
@@ -2635,10 +2644,716 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
   print_measurement("audio-equivalence", units, counts, {}, output.bytes);
 }
 
+constexpr int kRealtimeCallbacks = 1024;
+constexpr int kRealtimeFrames = 1024;
+constexpr int kRealtimeHelpers = 2;
+constexpr int kRealtimeSwapBlock = 512;
+constexpr int kRealtimeBurstBlock = 256;
+constexpr int kRealtimeBurstCount = 12;
+constexpr int kRealtimeReleaseBlock = 400;
+constexpr int kRealtimeTracks = 8;
+constexpr int kRealtimeMaxVoices = 16;
+constexpr int kRealtimeBurstTrack = 2;
+constexpr size_t kRealtimeSlots = 3;
+
+struct RealtimeTape {
+  int callbacks = 0;
+  int frames = 0;
+  int helpers = 0;
+  int swap_block = -1;
+  int burst_block = -1;
+  int burst_count = 0;
+  int release_block = -1;
+};
+
+RealtimeTape read_realtime_tape(const std::string& path) {
+  bool ok = false;
+  const std::string text = read_text(path, ok);
+  if (!ok) fail("realtime-audio: the tape %s is missing or unreadable", path.c_str());
+  RealtimeTape tape;
+  bool seen_callbacks = false, seen_frames = false, seen_helpers = false, seen_swap = false,
+       seen_burst = false, seen_release = false;
+  for (const std::string& line : split_lines(text)) {
+    if (line[0] == '#') continue;
+    const std::vector<std::string> parts = words(line);
+    if (parts.empty()) continue;
+    auto one = [&](int& value, bool& seen) {
+      int parsed = 0;
+      if (parts.size() != 2 || !parse_int(parts[1], parsed) || seen)
+        fail("realtime-audio: bad tape line: %s", line.c_str());
+      value = parsed;
+      seen = true;
+    };
+    if (parts[0] == "callbacks") one(tape.callbacks, seen_callbacks);
+    else if (parts[0] == "block_frames") one(tape.frames, seen_frames);
+    else if (parts[0] == "helpers") one(tape.helpers, seen_helpers);
+    else if (parts[0] == "snapshot_swap") one(tape.swap_block, seen_swap);
+    else if (parts[0] == "voice_burst") {
+      if (parts.size() != 3 || seen_burst || !parse_int(parts[1], tape.burst_block) ||
+          !parse_int(parts[2], tape.burst_count))
+        fail("realtime-audio: bad voice_burst line: %s", line.c_str());
+      seen_burst = true;
+    } else if (parts[0] == "voice_release") one(tape.release_block, seen_release);
+    else fail("realtime-audio: unknown tape line: %s", line.c_str());
+  }
+  if (!seen_callbacks || !seen_frames || !seen_helpers || !seen_swap || !seen_burst || !seen_release)
+    fail("realtime-audio: the tape %s is incomplete", path.c_str());
+  if (tape.callbacks != kRealtimeCallbacks || tape.frames != kRealtimeFrames ||
+      tape.helpers != kRealtimeHelpers || tape.swap_block != kRealtimeSwapBlock ||
+      tape.burst_block != kRealtimeBurstBlock || tape.burst_count != kRealtimeBurstCount ||
+      tape.release_block != kRealtimeReleaseBlock)
+    fail("realtime-audio: the tape %s does not match the fixed workload", path.c_str());
+  return tape;
+}
+
+twill::Project make_realtime_project(int variant) {
+  twill::Project p;
+  p.name = variant == 0 ? "Realtime audit A" : "Realtime audit B";
+  p.tempo = 120;
+  p.loop = false;
+  p.mix.master = variant == 0 ? 0.8f : 0.72f;
+  p.mix.eq_low = variant == 0 ? 0.0f : 0.04f;
+  p.mix.eq_mid = variant == 0 ? 0.0f : -0.03f;
+  p.mix.eq_high = variant == 0 ? 0.0f : 0.05f;
+  p.mix.comp_threshold = 0.25f;
+  p.mix.reverb_size = 0.5f;
+  p.mix.delay_feedback = 0.35f;
+
+  const twill::Tick length = 48 * twill::kTicksPerQuarter;
+  {
+    twill::Track t;
+    t.name = "Steady";
+    t.macro.engine = 8;
+    t.voices = 2;
+    t.level = variant == 0 ? 0.12f : 0.11f;
+    t.pan = -0.2f;
+    t.send_chorus = 0.08f;
+    t.send_delay = 0.06f;
+    t.send_reverb = 0.04f;
+    p.tracks.push_back(t);
+    twill::Clip& clip = p.add_clip(0, length);
+    clip.name = "Steady clip";
+    for (int i = 0; i < 48; ++i) {
+      twill::Note note;
+      note.id = clip.next_note_id++;
+      note.start = twill::Tick(i) * twill::kTicksPerQuarter;
+      note.length = twill::kTicksPerQuarter / 2;
+      note.pitch = uint8_t(48 + (i % 4) * 4);
+      note.velocity = 90;
+      clip.notes.push_back(note);
+    }
+    clip.sort();
+    p.tracks[0].arrangement.push_back({0, clip.id, 0, clip.length});
+  }
+  {
+    twill::Track t;
+    t.name = "Automation";
+    t.macro.engine = 6;
+    t.voices = 2;
+    t.level = variant == 0 ? 0.08f : 0.09f;
+    t.pan = 0.2f;
+    t.send_chorus = 0.05f;
+    t.send_delay = 0.08f;
+    t.send_reverb = 0.06f;
+    p.tracks.push_back(t);
+    twill::Clip& clip = p.add_clip(1, length);
+    clip.name = "Automation clip";
+    for (int i = 0; i < 12; ++i) {
+      for (int pitch : {55, 62}) {
+        twill::Note note;
+        note.id = clip.next_note_id++;
+        note.start = twill::Tick(i * 4) * twill::kTicksPerQuarter;
+        note.length = 2 * twill::kTicksPerQuarter;
+        note.pitch = uint8_t(pitch);
+        note.velocity = 96;
+        clip.notes.push_back(note);
+      }
+    }
+    clip.sort();
+    twill::Lane cutoff;
+    cutoff.param = twill::kParamCutoff;
+    cutoff.points = {{0, 0.25f}, {24 * twill::kTicksPerQuarter, 0.75f}, {length, 0.35f}};
+    clip.lanes.push_back(std::move(cutoff));
+    twill::Lane level;
+    level.param = twill::kParamLevel;
+    level.points = {{0, variant == 0 ? 0.07f : 0.09f}, {length, 0.12f}};
+    clip.lanes.push_back(std::move(level));
+    twill::Lane pan;
+    pan.param = twill::kParamPan;
+    pan.points = {{0, -0.4f}, {length, 0.4f}};
+    clip.lanes.push_back(std::move(pan));
+    twill::Lane feedback;
+    feedback.param = twill::kParamDelayFeedback;
+    feedback.points = {{0, 0.2f}, {24 * twill::kTicksPerQuarter, 0.5f}, {length, 0.3f}};
+    clip.lanes.push_back(std::move(feedback));
+    p.tracks[1].arrangement.push_back({0, clip.id, 0, clip.length});
+  }
+  {
+    twill::Track t;
+    t.name = "Burst";
+    t.macro.engine = 8;
+    t.voices = 8;
+    t.level = variant == 0 ? 0.06f : 0.07f;
+    t.pan = 0.1f;
+    t.send_chorus = 0.04f;
+    t.send_delay = 0.05f;
+    t.send_reverb = 0.03f;
+    p.tracks.push_back(t);
+  }
+  return p;
+}
+
+uint64_t audit_value(const twill::perf::AuditMatrix& matrix, twill::perf::AuditRole role,
+                     twill::perf::AuditOp op, twill::perf::AuditSite site) {
+  return matrix.count[size_t(role)][size_t(op)][size_t(site)];
+}
+
+uint64_t audit_role_op(const twill::perf::AuditMatrix& matrix, twill::perf::AuditRole role,
+                       twill::perf::AuditOp op) {
+  uint64_t sum = 0;
+  for (size_t site = 0; site < twill::perf::kAuditSiteCount; ++site)
+    sum += matrix.count[size_t(role)][size_t(op)][site];
+  return sum;
+}
+
+void print_realtime_diagnostics(const char* label, const twill::perf::AuditMatrix& matrix) {
+  for (size_t role = 0; role < twill::perf::kAuditRoleCount; ++role)
+    for (size_t op = 0; op < twill::perf::kAuditOpCount; ++op)
+      for (size_t site = 0; site < twill::perf::kAuditSiteCount; ++site) {
+        const uint64_t value = matrix.count[role][op][site];
+        if (!value) continue;
+        std::fprintf(stderr, "AUDIT %s role=%s op=%s site=%s count=%" PRIu64 "\n", label,
+                     twill::perf::audit_role_name(twill::perf::AuditRole(role)),
+                     twill::perf::audit_op_name(twill::perf::AuditOp(op)),
+                     twill::perf::audit_site_name(twill::perf::AuditSite(site)), value);
+      }
+}
+
+bool realtime_site_allowed(twill::perf::AuditRole role, twill::perf::AuditOp op, twill::perf::AuditSite site) {
+  if (role == twill::perf::AuditRole::Helper && op == twill::perf::AuditOp::BlockingWait &&
+      site == twill::perf::AuditSite::HelperIdleWait)
+    return true;
+  if (role == twill::perf::AuditRole::SafeProducer && op == twill::perf::AuditOp::BlockingWait &&
+      site == twill::perf::AuditSite::SafeProducerSpaceWait)
+    return true;
+  if (role == twill::perf::AuditRole::SafeProducer && op == twill::perf::AuditOp::PollFail &&
+      (site == twill::perf::AuditSite::SnapshotIncomingPoll || site == twill::perf::AuditSite::CommandPoll))
+    return true;
+  return false;
+}
+
+bool validate_realtime_roles(const char* label, const twill::perf::AuditMatrix& matrix,
+                             std::initializer_list<twill::perf::AuditRole> roles) {
+  for (const twill::perf::AuditRole role : roles) {
+    for (size_t op = 0; op < twill::perf::kAuditOpCount; ++op)
+      for (size_t site = 0; site < twill::perf::kAuditSiteCount; ++site) {
+        const uint64_t value = matrix.count[size_t(role)][op][site];
+        if (!value) continue;
+        if (realtime_site_allowed(role, twill::perf::AuditOp(op), twill::perf::AuditSite(site))) continue;
+        fail("realtime-audio: %s unexpected role=%s op=%s site=%s count=%" PRIu64, label,
+             twill::perf::audit_role_name(role), twill::perf::audit_op_name(twill::perf::AuditOp(op)),
+             twill::perf::audit_site_name(twill::perf::AuditSite(site)), value);
+      }
+  }
+  return true;
+}
+
+struct RealtimeControls {
+  std::string inject;
+  void* allocated = nullptr;
+  void* c_allocated = nullptr;
+  std::mutex lock;
+  std::condition_variable cond;
+  std::mutex cond_mutex;
+  sem_t cond_go;
+  std::thread cond_notifier;
+  int fd = -1;
+
+  RealtimeControls(const std::string& name, const std::string& expected_path) : inject(name) {
+    if (inject.empty() || inject == "control-alloc" || inject == "control-free" ||
+        inject == "control-lock" || inject == "control-wait" || inject == "control-io" ||
+        inject == "control-malloc" || inject == "control-cfree" || inject == "control-calloc" ||
+        inject == "control-realloc" || inject == "control-cond-wait" ||
+        inject == "control-size-mismatch") {
+    } else {
+      fail("realtime-audio: unknown injection %s", inject.c_str());
+    }
+    if (inject == "control-free") allocated = ::operator new(64);
+    if (inject == "control-cfree") c_allocated = std::malloc(64);
+    if (inject == "control-realloc") c_allocated = std::malloc(32);
+    if (inject == "control-cond-wait") {
+      if (sem_init(&cond_go, 0, 0) != 0) fail("realtime-audio: cannot create the condition control semaphore");
+      cond_notifier = std::thread([this] {
+        sem_wait(&cond_go);
+        while (!cond_mutex.try_lock()) std::this_thread::yield();
+        cond_mutex.unlock();
+        cond.notify_one();
+      });
+    }
+    if (inject == "control-io") {
+      fd = ::open(expected_path.c_str(), O_RDONLY);
+      if (fd < 0) fail("realtime-audio: cannot open %s for the I/O control", expected_path.c_str());
+    }
+  }
+
+  ~RealtimeControls() {
+    if (cond_notifier.joinable()) {
+      cond_notifier.join();
+      sem_destroy(&cond_go);
+    }
+    if (allocated) ::operator delete(allocated);
+    if (c_allocated) std::free(c_allocated);
+    if (fd >= 0) ::close(fd);
+  }
+
+  void apply(int block) {
+    if (inject.empty() || block != kRealtimeSwapBlock) return;
+    if (inject == "control-alloc") {
+      allocated = ::operator new(64);
+    } else if (inject == "control-free") {
+      ::operator delete(allocated);
+      allocated = nullptr;
+    } else if (inject == "control-malloc") {
+      c_allocated = std::malloc(64);
+    } else if (inject == "control-cfree") {
+      std::free(c_allocated);
+      c_allocated = nullptr;
+    } else if (inject == "control-calloc") {
+      c_allocated = std::calloc(1, 64);
+    } else if (inject == "control-realloc") {
+      c_allocated = std::realloc(c_allocated, 64);
+    } else if (inject == "control-lock") {
+      lock.lock();
+      lock.unlock();
+    } else if (inject == "control-wait") {
+      std::this_thread::sleep_for(std::chrono::microseconds(1));
+    } else if (inject == "control-cond-wait") {
+      std::unique_lock<std::mutex> guard(cond_mutex);
+      sem_post(&cond_go);
+      cond.wait(guard);
+    } else if (inject == "control-io") {
+      char byte = 0;
+      const ssize_t got = ::read(fd, &byte, 1);
+      if (got < 0) fail("realtime-audio: the I/O control read failed");
+    }
+  }
+
+  void after_callback(int block) {
+    if (block != kRealtimeSwapBlock) return;
+    if (inject == "control-alloc" && allocated) {
+      ::operator delete(allocated);
+      allocated = nullptr;
+    }
+    if ((inject == "control-malloc" || inject == "control-calloc" || inject == "control-realloc") && c_allocated) {
+      std::free(c_allocated);
+      c_allocated = nullptr;
+    }
+  }
+};
+
+struct RealtimeResult {
+  twill::perf::AuditMatrix audit;
+  uint64_t callbacks = 0;
+  uint64_t frames = 0;
+  uint64_t blocks = 0;
+  uint64_t notes_started = 0;
+  uint64_t voice_requests = 0;
+  uint64_t snapshot_submits = 0;
+  uint64_t snapshot_deletes = 0;
+  uint64_t audio_hash = 0;
+  uint64_t deliveries = 0;
+  bool clean_shutdown = false;
+  bool audio_identical = true;
+};
+
+RealtimeResult run_realtime_direct(const RealtimeTape& tape, std::vector<float>& direct_audio,
+                                   const std::string& expected_path, const std::string& inject) {
+  direct_audio.assign(size_t(tape.callbacks) * size_t(tape.frames) * 2, 0.0f);
+  const twill::Project project_a = make_realtime_project(0);
+  const twill::Project project_b = make_realtime_project(1);
+  std::unique_ptr<twill::Snapshot> snap_a = twill::build_snapshot(project_a, kRealtimeTracks, 1);
+  std::unique_ptr<twill::Snapshot> snap_b = twill::build_snapshot(project_b, kRealtimeTracks, 2);
+  std::unique_ptr<twill::Engine> engine = std::make_unique<twill::Engine>(kRealtimeMaxVoices);
+  engine->start_workers(tape.helpers, nullptr, nullptr, false);
+  engine->submit(std::move(snap_a));
+  engine->play();
+  RealtimeControls controls(inject, expected_path);
+  twill::perf::reset();
+  twill::perf::reset_audit();
+  for (int block = 0; block < tape.callbacks; ++block) {
+    if (block == tape.swap_block) {
+      twill::perf::AuditRoleScope role(twill::perf::AuditRole::Producer);
+      engine->submit(std::move(snap_b));
+    }
+    if (block == tape.burst_block) {
+      twill::perf::AuditRoleScope role(twill::perf::AuditRole::Producer);
+      for (int i = 0; i < tape.burst_count; ++i) engine->live_note(kRealtimeBurstTrack, uint8_t(48 + i), 100);
+    }
+    if (block == tape.release_block) {
+      twill::perf::AuditRoleScope role(twill::perf::AuditRole::Producer);
+      for (int i = 0; i < tape.burst_count; ++i) engine->live_note(kRealtimeBurstTrack, uint8_t(48 + i), 0);
+    }
+    {
+      twill::perf::AuditRoleScope role(twill::perf::AuditRole::Callback);
+      engine->render(&direct_audio[size_t(block) * size_t(tape.frames) * 2], tape.frames);
+      controls.apply(block);
+    }
+    controls.after_callback(block);
+  }
+  twill::perf::AuditMatrix audit;
+  twill::perf::snapshot_audit(audit);
+  print_realtime_diagnostics("direct", audit);
+  RealtimeResult result;
+  result.audit = audit;
+  result.callbacks = uint64_t(tape.callbacks);
+  result.frames = uint64_t(tape.callbacks) * uint64_t(tape.frames);
+  result.blocks = twill::perf::read(twill::perf::kEngineBlocks);
+  result.notes_started = twill::perf::read(twill::perf::kEngineNotesStarted);
+  result.voice_requests = twill::perf::read(twill::perf::kEngineVoiceRequests);
+  result.snapshot_submits = twill::perf::read(twill::perf::kEngineSnapshotsSubmitted);
+  result.audio_hash = fnv1a(1469598103934665603ull, direct_audio.data(), direct_audio.size() * sizeof(float));
+  const uint64_t expected_deletes = 1 + result.snapshot_submits;
+  {
+    twill::perf::AuditRoleScope role(twill::perf::AuditRole::Teardown);
+    engine->collect_garbage();
+    engine.reset();
+  }
+  result.snapshot_deletes = twill::perf::read(twill::perf::kEngineSnapshotsDeleted);
+  result.clean_shutdown = result.snapshot_deletes == expected_deletes && result.blocks == result.callbacks;
+  return result;
+}
+
+struct SafeProducerArgs {
+  twill::Engine* engine = nullptr;
+  twill::SafeSlotQueue<kRealtimeSlots>* queue = nullptr;
+  float* pcm = nullptr;
+  int frames = 0;
+  int callbacks = 0;
+  int swap_block = 0;
+  int burst_block = 0;
+  int burst_count = 0;
+  int release_block = 0;
+  std::unique_ptr<twill::Snapshot> snapshot_b;
+  sem_t* space = nullptr;
+  sem_t* ready = nullptr;
+  sem_t* progress = nullptr;
+  sem_t* start = nullptr;
+  sem_t* thread_ready = nullptr;
+};
+
+void realtime_safe_producer(SafeProducerArgs* args) {
+  sem_post(args->thread_ready);
+  sem_wait(args->start);
+  twill::perf::AuditRoleScope role(twill::perf::AuditRole::SafeProducer);
+  for (int block = 0; block < args->callbacks; ++block) {
+    if (sem_wait(args->space) != 0) fail("realtime-audio: safe producer space wait failed");
+    if (block == args->swap_block) {
+      twill::perf::AuditRoleScope producer(twill::perf::AuditRole::Producer);
+      args->engine->submit(std::move(args->snapshot_b));
+    }
+    if (block == args->burst_block) {
+      twill::perf::AuditRoleScope producer(twill::perf::AuditRole::Producer);
+      for (int i = 0; i < args->burst_count; ++i)
+        args->engine->live_note(kRealtimeBurstTrack, uint8_t(48 + i), 100);
+    }
+    if (block == args->release_block) {
+      twill::perf::AuditRoleScope producer(twill::perf::AuditRole::Producer);
+      for (int i = 0; i < args->burst_count; ++i)
+        args->engine->live_note(kRealtimeBurstTrack, uint8_t(48 + i), 0);
+    }
+    size_t slot = 0;
+    if (!args->queue->try_acquire_write(slot)) {
+      twill::perf::record(twill::perf::AuditOp::PollFail, twill::perf::AuditSite::SafeProducerSpaceWait);
+      sem_post(args->space);
+      continue;
+    }
+    float* out = args->pcm + slot * size_t(args->frames) * 2;
+    args->engine->render(out, args->frames);
+    args->queue->commit_write();
+    sem_post(args->ready);
+    sem_post(args->progress);
+  }
+}
+
+RealtimeResult run_realtime_safe(const RealtimeTape& tape, const std::vector<float>& direct_audio,
+                                 const std::string& inject) {
+  const twill::Project project_a = make_realtime_project(0);
+  const twill::Project project_b = make_realtime_project(1);
+  std::unique_ptr<twill::Snapshot> snap_a = twill::build_snapshot(project_a, kRealtimeTracks, 1);
+  std::unique_ptr<twill::Snapshot> snap_b = twill::build_snapshot(project_b, kRealtimeTracks, 2);
+  std::unique_ptr<twill::Engine> engine = std::make_unique<twill::Engine>(kRealtimeMaxVoices);
+  engine->start_workers(tape.helpers, nullptr, nullptr, false);
+  engine->submit(std::move(snap_a));
+  engine->play();
+  std::vector<float> pcm(size_t(kRealtimeSlots) * size_t(tape.frames) * 2, 0.0f);
+  std::vector<float> block(size_t(tape.frames) * 2, 0.0f);
+  twill::SafeSlotQueue<kRealtimeSlots> queue;
+  sem_t space, ready, progress, start, thread_ready;
+  if (sem_init(&space, 0, kRealtimeSlots) != 0 || sem_init(&ready, 0, 0) != 0 ||
+      sem_init(&progress, 0, 0) != 0 || sem_init(&start, 0, 0) != 0 ||
+      sem_init(&thread_ready, 0, 0) != 0)
+    fail("realtime-audio: cannot create the safe delivery semaphores");
+  SafeProducerArgs args;
+  args.engine = engine.get();
+  args.queue = &queue;
+  args.pcm = pcm.data();
+  args.frames = tape.frames;
+  args.callbacks = tape.callbacks;
+  args.swap_block = tape.swap_block;
+  args.burst_block = tape.burst_block;
+  args.burst_count = tape.burst_count;
+  args.release_block = tape.release_block;
+  args.snapshot_b = std::move(snap_b);
+  args.space = &space;
+  args.ready = &ready;
+  args.progress = &progress;
+  args.start = &start;
+  args.thread_ready = &thread_ready;
+  std::thread producer(realtime_safe_producer, &args);
+  if (sem_wait(&thread_ready) != 0) fail("realtime-audio: safe producer did not start");
+  twill::perf::reset();
+  twill::perf::reset_audit();
+  sem_post(&start);
+  uint64_t progress_tokens = 0;
+  uint64_t deliveries = 0;
+  uint64_t safe_hash = 1469598103934665603ull;
+  bool identical = true;
+  for (int index = 0; index < tape.callbacks; ++index) {
+    while (progress_tokens < uint64_t(index + 1)) {
+      if (sem_wait(&progress) != 0) fail("realtime-audio: safe producer progress failed");
+      ++progress_tokens;
+    }
+    {
+      twill::perf::AuditRoleScope role(twill::perf::AuditRole::Callback);
+      if (inject == "control-size-mismatch" && index == kRealtimeSwapBlock)
+        twill::perf::record(twill::perf::AuditOp::PollFail, twill::perf::AuditSite::SafeDeviceSizeMismatch);
+      size_t slot = 0;
+      if (sem_trywait(&ready) != 0) {
+        twill::perf::record(twill::perf::AuditOp::PollFail, twill::perf::AuditSite::SafeDeviceEmptyPoll);
+        std::fill(block.begin(), block.end(), 0.0f);
+      } else if (!queue.try_acquire_read(slot)) {
+        twill::perf::record(twill::perf::AuditOp::PollFail, twill::perf::AuditSite::SafeDeviceEmptyPoll);
+        sem_post(&space);
+        std::fill(block.begin(), block.end(), 0.0f);
+      } else {
+        std::memcpy(block.data(), pcm.data() + slot * size_t(tape.frames) * 2, block.size() * sizeof(float));
+        queue.release_read();
+        sem_post(&space);
+        ++deliveries;
+      }
+    }
+    if (std::memcmp(block.data(), direct_audio.data() + size_t(index) * size_t(tape.frames) * 2,
+                    block.size() * sizeof(float)) != 0)
+      identical = false;
+    safe_hash = fnv1a(safe_hash, block.data(), block.size() * sizeof(float));
+  }
+  twill::perf::AuditMatrix audit;
+  twill::perf::snapshot_audit(audit);
+  print_realtime_diagnostics("safe", audit);
+  RealtimeResult result;
+  result.audit = audit;
+  result.callbacks = uint64_t(tape.callbacks);
+  result.frames = uint64_t(tape.callbacks) * uint64_t(tape.frames);
+  result.blocks = twill::perf::read(twill::perf::kEngineBlocks);
+  result.notes_started = twill::perf::read(twill::perf::kEngineNotesStarted);
+  result.voice_requests = twill::perf::read(twill::perf::kEngineVoiceRequests);
+  result.snapshot_submits = twill::perf::read(twill::perf::kEngineSnapshotsSubmitted);
+  result.audio_hash = safe_hash;
+  result.deliveries = deliveries;
+  result.audio_identical = identical;
+  const uint64_t expected_deletes = 1 + result.snapshot_submits;
+  {
+    twill::perf::AuditRoleScope role(twill::perf::AuditRole::Teardown);
+    producer.join();
+    engine->collect_garbage();
+    engine.reset();
+  }
+  result.snapshot_deletes = twill::perf::read(twill::perf::kEngineSnapshotsDeleted);
+  result.clean_shutdown = result.snapshot_deletes == expected_deletes && result.blocks == result.callbacks &&
+                          !producer.joinable();
+  sem_destroy(&space);
+  sem_destroy(&ready);
+  sem_destroy(&progress);
+  sem_destroy(&start);
+  sem_destroy(&thread_ready);
+  return result;
+}
+
+void run_realtime_audio(const std::string& output_path, const std::string& tape_path,
+                        const std::string& expected_path, const std::string& inject) {
+  const RealtimeTape tape = read_realtime_tape(tape_path);
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("realtime-audio: the expected output %s is missing or unreadable", expected_path.c_str());
+  std::vector<float> direct_audio;
+  const RealtimeResult direct = run_realtime_direct(tape, direct_audio, expected_path, inject);
+  const RealtimeResult safe = run_realtime_safe(tape, direct_audio, inject);
+  const bool direct_producer_allowed =
+      validate_realtime_roles("direct producer", direct.audit, {twill::perf::AuditRole::Producer});
+  const bool direct_helper_allowed =
+      validate_realtime_roles("direct helper", direct.audit, {twill::perf::AuditRole::Helper});
+  const bool safe_producer_allowed = validate_realtime_roles(
+      "safe producer", safe.audit, {twill::perf::AuditRole::SafeProducer, twill::perf::AuditRole::Producer});
+  const bool safe_helper_allowed =
+      validate_realtime_roles("safe helper", safe.audit, {twill::perf::AuditRole::Helper});
+  const bool audio_identical = direct.audio_identical && safe.audio_identical && direct.audio_hash == safe.audio_hash;
+  if (!audio_identical && inject.empty()) fail("realtime-audio: safe and direct audio differ");
+
+  const uint64_t direct_callback_polls_incoming =
+      audit_value(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::SnapshotIncomingPoll);
+  const uint64_t direct_callback_polls_command =
+      audit_value(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::CommandPoll);
+  const uint64_t safe_callback_polls_empty =
+      audit_value(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::SafeDeviceEmptyPoll);
+  const uint64_t safe_callback_polls_size =
+      audit_value(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::SafeDeviceSizeMismatch);
+  const uint64_t safe_producer_waits =
+      audit_value(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::BlockingWait,
+                  twill::perf::AuditSite::SafeProducerSpaceWait);
+  const uint64_t safe_producer_polls_space =
+      audit_value(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::SafeProducerSpaceWait);
+  const uint64_t safe_producer_polls_incoming =
+      audit_value(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::SnapshotIncomingPoll);
+  const uint64_t safe_producer_polls_command =
+      audit_value(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::PollFail,
+                  twill::perf::AuditSite::CommandPoll);
+
+  std::string text = "twill-perf/realtime-audio/1\n";
+  text += "callbacks=" + std::to_string(tape.callbacks) + "\n";
+  text += "block_frames=" + std::to_string(tape.frames) + "\n";
+  text += "direct_audio=fnv1a64:" + hex64(direct.audio_hash) + "\n";
+  text += "safe_audio=fnv1a64:" + hex64(safe.audio_hash) + "\n";
+  text += "audio_identical=" + std::to_string(audio_identical ? 1 : 0) + "\n";
+  text += "direct_blocks=" + std::to_string(direct.blocks) + "\n";
+  text += "direct_notes_started=" + std::to_string(direct.notes_started) + "\n";
+  text += "direct_voice_requests=" + std::to_string(direct.voice_requests) + "\n";
+  text += "direct_snapshot_submits=" + std::to_string(direct.snapshot_submits) + "\n";
+  text += "direct_snapshot_deletes=" + std::to_string(direct.snapshot_deletes) + "\n";
+  text += "direct_clean_shutdown=" + std::to_string(direct.clean_shutdown ? 1 : 0) + "\n";
+  text += "safe_blocks=" + std::to_string(safe.blocks) + "\n";
+  text += "safe_notes_started=" + std::to_string(safe.notes_started) + "\n";
+  text += "safe_voice_requests=" + std::to_string(safe.voice_requests) + "\n";
+  text += "safe_snapshot_submits=" + std::to_string(safe.snapshot_submits) + "\n";
+  text += "safe_snapshot_deletes=" + std::to_string(safe.snapshot_deletes) + "\n";
+  text += "safe_clean_shutdown=" + std::to_string(safe.clean_shutdown ? 1 : 0) + "\n";
+  text += "safe_deliveries=" + std::to_string(safe.deliveries) + "\n";
+  text += "direct_callback_incoming_poll_failures=" + std::to_string(direct_callback_polls_incoming) + "\n";
+  text += "direct_callback_command_poll_failures=" + std::to_string(direct_callback_polls_command) + "\n";
+  text += "safe_callback_empty_poll_failures=" + std::to_string(safe_callback_polls_empty) + "\n";
+  text += "safe_callback_size_mismatch_polls=" + std::to_string(safe_callback_polls_size) + "\n";
+  text += "safe_producer_space_waits=" + std::to_string(safe_producer_waits) + "\n";
+  text += "safe_producer_space_poll_failures=" + std::to_string(safe_producer_polls_space) + "\n";
+  text += "safe_producer_incoming_poll_failures=" + std::to_string(safe_producer_polls_incoming) + "\n";
+  text += "safe_producer_command_poll_failures=" + std::to_string(safe_producer_polls_command) + "\n";
+  if (inject.empty() && text != expected) fail("realtime-audio: the output does not match the expected output");
+
+  Output output(output_path);
+  output.text(text);
+  output.close();
+
+  const uint64_t direct_callback_allocations =
+      audit_role_op(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::Allocation);
+  const uint64_t direct_callback_frees =
+      audit_role_op(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::Free);
+  const uint64_t direct_callback_locks =
+      audit_role_op(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::BlockingLock);
+  const uint64_t direct_callback_waits =
+      audit_role_op(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::BlockingWait);
+  const uint64_t direct_callback_io =
+      audit_role_op(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::Io);
+  const uint64_t direct_callback_polls =
+      audit_role_op(direct.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::PollFail);
+  const uint64_t safe_callback_allocations =
+      audit_role_op(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::Allocation);
+  const uint64_t safe_callback_frees =
+      audit_role_op(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::Free);
+  const uint64_t safe_callback_locks =
+      audit_role_op(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::BlockingLock);
+  const uint64_t safe_callback_waits =
+      audit_role_op(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::BlockingWait);
+  const uint64_t safe_callback_io =
+      audit_role_op(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::Io);
+  const uint64_t safe_callback_polls =
+      audit_role_op(safe.audit, twill::perf::AuditRole::Callback, twill::perf::AuditOp::PollFail);
+  const uint64_t safe_producer_allocations =
+      audit_role_op(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::Allocation);
+  const uint64_t safe_producer_frees =
+      audit_role_op(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::Free);
+  const uint64_t safe_producer_locks =
+      audit_role_op(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::BlockingLock);
+  const uint64_t safe_producer_waits_total =
+      audit_role_op(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::BlockingWait);
+  const uint64_t safe_producer_io =
+      audit_role_op(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::Io);
+  const uint64_t safe_producer_polls =
+      audit_role_op(safe.audit, twill::perf::AuditRole::SafeProducer, twill::perf::AuditOp::PollFail);
+
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  auto add = [&](const char* name, uint64_t value, const char* unit) {
+    counts.push_back(Count{name, value});
+    units.push_back(Unit{name, unit});
+  };
+  add("callbacks", uint64_t(tape.callbacks), "audio_callback_request");
+  add("block_frames", uint64_t(tape.frames), "frame");
+  add("audio_frames", direct.frames + safe.frames, "frame");
+  add("audio_identical", audio_identical ? 1u : 0u, "boolean");
+  add("direct_blocks", direct.blocks, "audio_callback");
+  add("direct_notes_started", direct.notes_started, "note");
+  add("direct_voice_requests", direct.voice_requests, "voice_request");
+  add("direct_snapshot_submits", direct.snapshot_submits, "snapshot");
+  add("direct_snapshot_deletes", direct.snapshot_deletes, "snapshot");
+  add("direct_clean_shutdown", direct.clean_shutdown ? 1u : 0u, "boolean");
+  add("direct_callback_allocations", direct_callback_allocations, "allocation");
+  add("direct_callback_frees", direct_callback_frees, "free");
+  add("direct_callback_blocking_locks", direct_callback_locks, "blocking_lock");
+  add("direct_callback_blocking_waits", direct_callback_waits, "blocking_wait");
+  add("direct_callback_io", direct_callback_io, "io_operation");
+  add("direct_producer_audit_allowed", direct_producer_allowed ? 1u : 0u, "boolean");
+  add("direct_helper_audit_allowed", direct_helper_allowed ? 1u : 0u, "boolean");
+  add("direct_callback_poll_failures", direct_callback_polls, "nonblocking_poll_failure");
+  add("direct_callback_incoming_poll_failures", direct_callback_polls_incoming, "nonblocking_poll_failure");
+  add("direct_callback_command_poll_failures", direct_callback_polls_command, "nonblocking_poll_failure");
+  add("safe_blocks", safe.blocks, "audio_callback");
+  add("safe_notes_started", safe.notes_started, "note");
+  add("safe_voice_requests", safe.voice_requests, "voice_request");
+  add("safe_snapshot_submits", safe.snapshot_submits, "snapshot");
+  add("safe_snapshot_deletes", safe.snapshot_deletes, "snapshot");
+  add("safe_clean_shutdown", safe.clean_shutdown ? 1u : 0u, "boolean");
+  add("safe_deliveries", safe.deliveries, "delivery");
+  add("safe_callback_allocations", safe_callback_allocations, "allocation");
+  add("safe_callback_frees", safe_callback_frees, "free");
+  add("safe_callback_blocking_locks", safe_callback_locks, "blocking_lock");
+  add("safe_callback_blocking_waits", safe_callback_waits, "blocking_wait");
+  add("safe_callback_io", safe_callback_io, "io_operation");
+  add("safe_producer_audit_allowed", safe_producer_allowed ? 1u : 0u, "boolean");
+  add("safe_helper_audit_allowed", safe_helper_allowed ? 1u : 0u, "boolean");
+  add("safe_callback_poll_failures", safe_callback_polls, "nonblocking_poll_failure");
+  add("safe_callback_empty_poll_failures", safe_callback_polls_empty, "nonblocking_poll_failure");
+  add("safe_callback_size_mismatch_polls", safe_callback_polls_size, "nonblocking_poll_failure");
+  add("safe_producer_allocations", safe_producer_allocations, "allocation");
+  add("safe_producer_frees", safe_producer_frees, "free");
+  add("safe_producer_blocking_locks", safe_producer_locks, "blocking_lock");
+  add("safe_producer_blocking_waits", safe_producer_waits_total, "blocking_wait");
+  add("safe_producer_io", safe_producer_io, "io_operation");
+  add("safe_producer_poll_failures", safe_producer_polls, "nonblocking_poll_failure");
+  add("safe_producer_space_waits", safe_producer_waits, "blocking_wait");
+  add("safe_producer_space_poll_failures", safe_producer_polls_space, "nonblocking_poll_failure");
+  add("safe_producer_incoming_poll_failures", safe_producer_polls_incoming, "nonblocking_poll_failure");
+  add("safe_producer_command_poll_failures", safe_producer_polls_command, "nonblocking_poll_failure");
+  print_measurement("realtime-audio", units, counts, {}, output.bytes);
+}
+
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|pad|chords|chords-demo|audio-equivalence> --output PATH "
+               "subdivision|pad|chords|chords-demo|realtime-audio|audio-equivalence> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
@@ -2681,6 +3396,7 @@ int main(int argc, char** argv) {
   else if (name == "chords-demo") run_chords_demo(output, expected, inject);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);
   else if (name == "pluck-song") run_pluck_song(output, project_path, expected, inject);
+  else if (name == "realtime-audio") run_realtime_audio(output, tape, expected, inject);
   else if (name == "audio-equivalence")
     run_audio_equivalence(output, fixture, expected, guest, inject);
   else return usage();
