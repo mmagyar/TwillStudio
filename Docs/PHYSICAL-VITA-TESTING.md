@@ -236,8 +236,15 @@ The recorded run produced these ten pairs; every line had hash `da608401c403347a
 | 2 | 3 | base | 9,755,897 | 6,732,039 | 0.69005 |
 | 2 | 4 | candidate | 9,755,940 | 6,728,256 | 0.68966 |
 
-The ten-pair median is `9,752,387.5 us` for baseline and `6,728,846.5 us` for candidate, a ratio of `0.68997` and a `31.0%` reduction.
-Both medians meet the `<= 0.70` requirement, and all ten pair hashes match the frozen full-song digest `da608401c403347a`.
+The per-session paired ratios clear the acceptance criterion independently:
+
+| Session | Median paired ratio | Baseline median (us) | Candidate median (us) | Ratio of medians |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.68994 | 9,748,878 | 6,727,971 | 0.69013 |
+| 2 | 0.69005 | 9,755,897 | 6,730,216 | 0.68986 |
+
+Across all ten pairs the median paired ratio is `0.68999`; the ten-pair median is `9,752,387.5 us` for baseline and `6,728,846.5 us` for candidate, a ratio of medians of `0.68997` and a `31.0%` reduction.
+Both sessions meet the `<= 0.70` requirement, and all ten pair hashes match the frozen full-song digest `da608401c403347a`.
 Local evidence is the saved runner output and `summary.json` under `.tmp/vita36/hardware-pluck36`.
 
 ## Avoid common mistakes

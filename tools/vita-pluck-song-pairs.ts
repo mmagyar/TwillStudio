@@ -223,9 +223,27 @@ const median = (values: number[]) => {
 };
 const baseSamples = pairs.map(x => x.base.total_us);
 const candidateSamples = pairs.map(x => x.candidate.total_us);
+const pairRatios = pairs.map(x => x.candidate.total_us / x.base.total_us);
 const baseMedian = median(baseSamples);
 const candidateMedian = median(candidateSamples);
 const ratio = candidateMedian / baseMedian;
+const medianPairedRatio = median(pairRatios);
+const sessionSummaries = [1, 2].map(session => {
+  const sessionPairs = pairs.filter(x => x.session === session);
+  const sessionRatios = sessionPairs.map(x => x.candidate.total_us / x.base.total_us);
+  const sessionBaseMedian = median(sessionPairs.map(x => x.base.total_us));
+  const sessionCandidateMedian = median(sessionPairs.map(x => x.candidate.total_us));
+  return {
+    session,
+    pairCount: sessionPairs.length,
+    baseMedian: sessionBaseMedian,
+    candidateMedian: sessionCandidateMedian,
+    medianPairedRatio: median(sessionRatios),
+    ratioOfMedians: sessionCandidateMedian / sessionBaseMedian,
+    requirement: median(sessionRatios) <= 0.70,
+  };
+});
+const requirement = sessionSummaries.every(x => x.requirement) && medianPairedRatio <= 0.70;
 const summary = {
   label, baseRevision, candidateRevision, baseVpk, candidateVpk, baseVpkHash, candidateVpkHash,
   songHash: SONG_HASH, originalEbootSha256: originalHash,
@@ -237,11 +255,12 @@ const summary = {
     ratio: x.candidate.total_us / x.base.total_us,
   })),
   tenPairs: pairs.length,
-  baseMedian, candidateMedian, ratio,
-  requirement: ratio <= 0.70,
+  baseMedian, candidateMedian, ratio, medianPairedRatio,
+  sessionSummaries,
+  requirement,
   deviceSettings: pairs.map(x => ({ session: x.session, pair: x.pair, base: x.base.device, candidate: x.candidate.device })),
   logs: launches.map(x => x.log),
 };
 writeFileSync(join(outDir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
-console.log(JSON.stringify({ label, baseRevision, candidateRevision, baseVpkHash, candidateVpkHash, baseMedian, candidateMedian, ratio, requirement: ratio <= 0.70, summary: join(outDir, "summary.json") }, null, 2));
-if (!(ratio <= 0.70)) throw new Error(`candidate/base median ratio ${ratio.toFixed(4)} exceeds 0.70`);
+console.log(JSON.stringify({ label, baseRevision, candidateRevision, baseVpkHash, candidateVpkHash, baseMedian, candidateMedian, ratio, medianPairedRatio, sessionSummaries, requirement, summary: join(outDir, "summary.json") }, null, 2));
+if (!requirement) throw new Error(`candidate/base median paired ratio exceeds 0.70: ${JSON.stringify(sessionSummaries)}`);
