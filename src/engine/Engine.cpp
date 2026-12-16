@@ -1633,29 +1633,29 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
     if (!pending()) {
       const uint32_t seen = wake_epoch_.load(std::memory_order_seq_cst);
       sleepers_.fetch_or(bit, std::memory_order_seq_cst);
-      if (!quit_workers_.load(std::memory_order_acquire) && !pending()) {
-        perf::record(perf::AuditOp::BlockingWait, perf::AuditSite::HelperIdleWait);
+      const bool cancel = quit_workers_.load(std::memory_order_acquire) || pending();
+      if (cancel && (sleepers_.fetch_and(~bit, std::memory_order_seq_cst) & bit)) continue;
+      perf::record(perf::AuditOp::BlockingWait, perf::AuditSite::HelperIdleWait);
 #if defined(TWILL_PERF_GUEST)
-        (void)seen;
-        cpu_relax();
+      (void)seen;
+      cpu_relax();
 #elif defined(__linux__)
 #ifdef TWILL_PERF_COUNTERS
-        if (worker_probe_) worker_probe_->park(seen);
-        else
+      if (worker_probe_) worker_probe_->park(seen);
+      else
 #endif
-          ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
+        ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
 #elif defined(__vita__)
-        (void)seen;
-        unsigned int bits = 0;
-        sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
+      (void)seen;
+      unsigned int bits = 0;
+      sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
 #elif defined(__APPLE__)
-        (void)seen;
-        dispatch_semaphore_wait(wake_signals_[lane], DISPATCH_TIME_FOREVER);
+      (void)seen;
+      dispatch_semaphore_wait(wake_signals_[lane], DISPATCH_TIME_FOREVER);
 #else
-        while (wake_epoch_.load(std::memory_order_acquire) == seen)
-          std::this_thread::sleep_for(std::chrono::microseconds(50));
+      while (wake_epoch_.load(std::memory_order_acquire) == seen)
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
 #endif
-      }
       sleepers_.fetch_and(~bit, std::memory_order_seq_cst);
       continue;
     }
@@ -1701,6 +1701,9 @@ bool Engine::work_waiting() const {
   if ((uint32_t(s >> 16) & 0xffff) > (uint32_t(s) & 0xffff)) return true;
 #if TWILL_PLUGINS
   if (plugin_task_state_.load(std::memory_order_seq_cst) == 1) return true;
+#endif
+#ifdef TWILL_PERF_COUNTERS
+  if (worker_probe_) worker_probe_->empty_queue();
 #endif
   return false;
 }

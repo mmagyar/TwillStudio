@@ -275,6 +275,8 @@ Each runnable helper gets one poll per tick in lane order.
 Parked helpers take no turns.
 
 Count each broadcast call, wake mutex acquisition, park, idle poll and failed claim once.
+The initial work check and the recheck after registering a sleeper form one parking decision.
+Additional empty checks before the helper parks count as idle polls.
 An empty queue check inside a claim counts as a failed claim.
 The submitting thread's empty claim also counts.
 Track each sleeping helper's transition separately from the operation sum.

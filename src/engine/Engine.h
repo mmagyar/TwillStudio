@@ -42,6 +42,7 @@ class Engine {
   struct WorkerProbe {
     virtual void park(uint32_t seen) = 0;
     virtual void notify() = 0;
+    virtual void empty_queue() = 0;
     virtual void published() = 0;
     virtual void claim(int first, int count) = 0;
     virtual int64_t clock_us(bool poll) = 0;

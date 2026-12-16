@@ -30,6 +30,7 @@ struct WorkerReplay final : Engine::WorkerProbe {
     ucontext_t context{};
     std::array<char, 256 * 1024> stack{};
     State state = Runnable;
+    int empty_checks = 0;
   };
   Engine engine{8};
   Engine serial{8};
@@ -73,6 +74,7 @@ struct WorkerReplay final : Engine::WorkerProbe {
   }
 
   void park(uint32_t seen) override {
+    helpers[lane].empty_checks = 0;
     if (before_park && lane == 1) suspend(Parking);
     if (engine.wake_epoch_.load() != seen) return;
     if (measuring) ++parks;
@@ -80,7 +82,10 @@ struct WorkerReplay final : Engine::WorkerProbe {
   }
 
   void notify() override {
-    if (measuring) ++notifications;
+    if (measuring) {
+      if ((engine.job_state_.load() & 0xffffffffu) != (4u << 16)) fail("notification before publication");
+      ++notifications;
+    }
     for (int id : {1, 2}) {
       auto& h = helpers[id];
       if (h.state != Parked) continue;
@@ -90,6 +95,11 @@ struct WorkerReplay final : Engine::WorkerProbe {
         if (++wakes[id] != uint64_t(burst + 1)) fail("duplicate wake for helper %d", id);
       }
     }
+  }
+
+  void empty_queue() override {
+    if (!lane || !measuring) return;
+    if (++helpers[lane].empty_checks > 2) clock_us(true);
   }
 
   int64_t clock_us(bool poll) override {
@@ -113,6 +123,7 @@ struct WorkerReplay final : Engine::WorkerProbe {
       if (first == 0) first_turn = std::max(first_turn, uint64_t(turn));
       trace += " " + std::to_string(lane) + ":" + std::to_string(first);
     }
+    helpers[lane].empty_checks = 0;
     suspend(Claimed);
   }
 
@@ -157,6 +168,7 @@ struct WorkerReplay final : Engine::WorkerProbe {
         const auto state = helpers[id].state;
         if (state == Runnable) resume(id);
       }
+      if (!measuring && helpers[2].state == Parked && helpers[1].state != Runnable) break;
     }
     idle = false;
     if (helpers[1].state != (before_park ? Parking : Parked) || helpers[2].state != Parked)

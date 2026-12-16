@@ -19,7 +19,7 @@
     "wake_locks": "operations"
   },
   "inputs": {
-    "worker_adapter": "sha256:b912c484ec93d19dd4b79bbfd61fe85d5d6f9a0df6ccd75379c5d387c9beaf39",
+    "worker_adapter": "sha256:ce1bf75b94dd7cdf6ed703ce790d3b5677cee643a6ca25bb7ef120927330f536",
     "worker_expected": "sha256:46eec8b4839fe449c4320b7475433642f5cfd5394f33a3ffe99b00e7b7085c27",
     "worker_tape": "sha256:4785c2352cdef048e0e69f53e470e5863b9cbb4da13494bedc70541a713538ba"
   },
