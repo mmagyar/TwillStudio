@@ -122,6 +122,9 @@ void Benchmark::start(Run run) {
   return_row_ = owner_.inspector_selection();
   owner_.close_inspector();
   platform_.audio_close();
+#ifdef TWILL_VITA_DEV
+  dev::save_counters();
+#endif
   platform_.keep_awake(true);
   begin_pass();
 }
@@ -131,6 +134,8 @@ void Benchmark::begin_pass() {
   const int level = run_ == Run::Calibrate ? calibration_.level : preset_ == 1 ? level_ : 0;
   rendered_ = actions_ = 0;
   stop_ = false;
+  cancel_ = false;
+  missed_edit_ = false;
   elapsed_us_ = 0;
   audio_ = {rate, safe_ ? 1024 : 512, 0};
 #ifdef __vita__
@@ -166,6 +171,7 @@ void Benchmark::prepare_editor(int level) {
   editor_->theme_ = owner_.theme_;
   editor_->init_engine();
   presets[preset_].build(*editor_, level);
+  window_revision_ = editor_->snapshot_counter_;
   editor_->init_views();
   editor_->engine().locate(0);
   editor_->engine().play();
@@ -205,13 +211,19 @@ void Benchmark::render(float* out, int frames) {
 #ifdef TWILL_VITA_DEV
   dev::record(begin, frames, editor_->engine().playing());
 #endif
+  if (live_ && (rendered_ + frames) % action_interval == 0) {
+    const auto revision = editor_->engine().playing_revision();
+    if (revision <= window_revision_) missed_edit_ = true;
+    window_revision_ = revision;
+  }
   rendered_ += frames;
 }
 
 void Benchmark::frame(Canvas& canvas, bool cancel) {
-  if (cancel) return interrupt();
+  if (cancel || cancel_) return interrupt();
   if (platform_.micros() - started_us_ > 120000000) return finish_pass("Timed out. Retry.");
   const int frames = rendered_.load();
+  if (missed_edit_) return finish_pass("Missed edit. Retry.");
   auto& app = *editor_;
   if (app.size_.w != canvas.width() || app.size_.h != canvas.height()) app.layout(canvas);
   if (live_) {
@@ -289,10 +301,14 @@ void Benchmark::finish_pass(const char* interruption) {
 }
 
 void Benchmark::finish(std::string result) {
+#ifdef TWILL_VITA_DEV
+  dev::restore_counters();
+#endif
   platform_.keep_awake(owner_.awake_);
   if (!owner_.open_audio()) result += " - audio failed";
   owner_.input_.consume_held();
   menu();
+  owner_.menu_panel_ = true;
   owner_.select_inspector_row(return_row_);
   owner_.show_notice(std::move(result), summary_ + " " + path_);
 }

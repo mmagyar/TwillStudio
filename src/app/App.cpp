@@ -105,7 +105,7 @@ bool App::benchmarking() const {
 }
 
 void App::stop_benchmark() {
-  if (benchmarking()) benchmark_->interrupt();
+  if (benchmarking()) benchmark_->request_stop();
 }
 
 bool App::open_audio() {
@@ -205,7 +205,7 @@ std::string App::audio_buffer_text() const {
 }
 
 void App::stop() {
-  stop_benchmark();
+  if (benchmarking()) benchmark_->interrupt();
   // For anyone reporting dropouts: the log says how close the audio came to its limit.
   p_.log("audio load: highest %.0f%%, %u blocks late", engine_->load_highest() * 100, unsigned(engine_->late_blocks()));
   autosave(true);
@@ -1908,6 +1908,8 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
   if (benchmarking()) {
+    if (p_.select_start_quits() && input_.held(kSelect) && input_.held(kStart) && input_.pressed(kSelect | kStart))
+      quit_ = true;
     benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
     if (!benchmarking()) draw(canvas);
     return !quit_;

@@ -4103,12 +4103,17 @@ void test_performance_benchmark() {
   CHECK(app.history().revision() == revision);
   CHECK(twill::save_project(app.project()) == edited);
   CHECK(device.files.at(twill::App::kAutosaveName) == edited);
+  CHECK(app.notice_open());
   CHECK(app.notice_text().find('\n') == std::string::npos);
   int complete = 0, interrupted = 0;
   for (auto& file : device.files) {
     if (file.first.find("benchmarks/run-") != 0) continue;
+    CHECK(std::count(file.second.begin(), file.second.end(), '\n') == 1);
     auto fields = benchmark_fields(std::string(file.second.begin(), file.second.end()));
+    CHECK(fields["test"] == "live");
     if (fields["status"] == "complete") {
+      CHECK(app.notice_text().find(file.first) != std::string::npos);
+      CHECK(app.notice_text().find(fields["late"] + "/" + fields["renders"]) != std::string::npos);
       ++complete;
       CHECK(std::atoi(fields["renders"].c_str()) == calls);
       CHECK(std::atoi(fields["callbacks"].c_str()) == calls);
@@ -4120,6 +4125,28 @@ void test_performance_benchmark() {
     }
   }
   CHECK(complete == 1 && interrupted == 1);
+}
+
+void test_benchmark_controls() {
+  UiDriver ui;
+  ui.platform.quits_on_select_start = true;
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  ui.app.stop_benchmark();
+  ui.step(twill::kB);
+  CHECK(ui.app.notice_open());
+  CHECK(!ui.app.benchmarking());
+  ui.tap(twill::kB);
+  ui.tap(twill::kX, twill::kSelect);
+  CHECK(!ui.app.inspector_open());
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  twill::InputState quit{};
+  quit.held = twill::kSelect | twill::kStart;
+  CHECK(!ui.app.frame(quit, ui.canvas));
+  CHECK(!ui.app.benchmarking());
 }
 
 void test_benchmark_stall() {
@@ -4226,9 +4253,12 @@ void test_benchmark_both() {
   const auto before = app.engine().callbacks();
   device.audio_cb(device.audio_user, audio, device.opened_block);
   CHECK(app.engine().callbacks() == before + 1);
-  int rows = 0;
+  CHECK(app.notice_open());
+  int rows = 0, reports = 0;
   for (const auto& file : device.files) {
     if (file.first.find("benchmarks/run-") != 0) continue;
+    ++reports;
+    CHECK(app.notice_text().find(file.first) != std::string::npos);
     std::istringstream report(std::string(file.second.begin(), file.second.end()));
     std::string line;
     while (std::getline(report, line)) {
@@ -4241,18 +4271,24 @@ void test_benchmark_both() {
       CHECK(fields["tracks"] == fields["level"]);
       CHECK(fields["status"] == "complete");
       CHECK(std::atoi(fields["renders"].c_str()) == int(expected));
+      CHECK(app.notice_text().find(fields["late"] + "/" + fields["renders"]) != std::string::npos);
       if (++rows == 1) {
+        CHECK(fields["test"] == "offline");
+        CHECK(app.notice_text().find(fields["realtime_x"]) != std::string::npos);
         const double seconds = std::atof(fields["audio_s"].c_str());
         const double elapsed = std::atof(fields["elapsed_us"].c_str()) / 1e6;
         CHECK(std::abs(seconds * device.audio_rate - expected * block) < 0.5);
         CHECK(std::abs(std::atof(fields["realtime_x"].c_str()) - seconds / elapsed) < 0.00051);
         CHECK(std::atof(fields["elapsed_us"].c_str()) > 0);
       } else {
+        CHECK(fields["test"] == "live");
+        CHECK(app.notice_text().find(fields["empty"] + "/" + fields["callbacks"]) != std::string::npos);
         CHECK(std::atoi(fields["callbacks"].c_str()) == int(expected + empty));
         CHECK(std::atoi(fields["empty"].c_str()) == int(empty));
       }
     }
   }
+  CHECK(reports == 1);
   CHECK(rows == 2);
   app.stop();
 }
@@ -7222,6 +7258,7 @@ int main(int argc, char** argv) {
       {"performance_benchmark", test_performance_benchmark},
       {"benchmark_calibration", test_benchmark_calibration},
       {"benchmark_stall", test_benchmark_stall},
+      {"benchmark_controls", test_benchmark_controls},
 #ifndef __EMSCRIPTEN__
       {"benchmark_both", test_benchmark_both},
 #endif

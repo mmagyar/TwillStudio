@@ -39,6 +39,7 @@ class Benchmark {
   App& editor() { return *editor_; }
 #endif
   void frame(Canvas& canvas, bool cancel);
+  void request_stop() { cancel_ = true; }
   void interrupt();
 
  private:
@@ -60,6 +61,9 @@ class Benchmark {
   int preset_ = 0, level_ = 1;
   bool safe_, live_ = false;
   AudioInfo audio_;
+  bool cancel_ = false;
+  uint64_t window_revision_ = 0;
+  std::atomic<bool> missed_edit_{false};
   std::atomic<int> rendered_{0};
   std::atomic<bool> stop_{false};
   std::thread worker_;

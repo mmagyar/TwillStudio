@@ -40,6 +40,26 @@ bool private_address(const unsigned char* ip) {
 }
 }
 
+static unsigned saved_frames, saved_us, saved_blocks, saved_last, saved_helper, saved_empty;
+
+void save_counters() {
+  saved_frames = played;
+  saved_us = render_us;
+  saved_blocks = blocks;
+  saved_last = last_us;
+  saved_helper = helper_us;
+  saved_empty = empty;
+}
+
+void restore_counters() {
+  played = saved_frames;
+  render_us = saved_us;
+  blocks = saved_blocks;
+  last_us = saved_last;
+  helper_us = saved_helper;
+  empty = saved_empty;
+}
+
 void reset_counters() {
   played = render_us = blocks = last_us = helper_us = empty = 0;
 }
