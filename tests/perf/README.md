@@ -22,12 +22,14 @@ The containers run with `--network none`.
 ./tools/perf check 16                    # the render deadline trace
 ./tools/perf check 02                    # Pluck vector grouping and the demo master output
 ./tools/perf check 03                    # Pad oscillator instruction budgets and scalar equivalence
+./tools/perf check 17                    # real-time callback audit in direct and Safe playback
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
 ./tools/perf verify 16
 ./tools/perf verify 02
 ./tools/perf verify 03
+./tools/perf verify 17
 ./tools/perf verify all
 ./tools/perf selfcheck                   # negative controls, then a clean rerun
 ./tools/perf list                        # registered and pending ranks
@@ -251,6 +253,40 @@ The guest checks every output byte, all four phases at frame 48,000 and after ea
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for each budget.
 The canonical result includes one FNV-1a digest per workload over both oscillator channels in voice order.
 
+## The rank 17 case
+
+`realtime-audio` replays `tests/perf/fixtures/17/realtime-tape.txt` in direct and Safe modes:
+1,024 callbacks of 1,024 stereo frames, two helpers, a snapshot swap at block 512, a 12-voice burst at block 256
+and its release at block 400. Both modes use the production `Engine` and the same fixed project snapshots.
+Direct mode renders on the callback role. Safe mode uses `src/audio/SafeSlotQueue.h`, shared with the Vita
+Sdl2 delivery path: a producer thread renders into a three-slot queue, signals ready and progress semaphores,
+and the device callback consumes with nonblocking semaphore and queue polls. Safe and direct sample buffers
+must match byte for byte and both must equal the baseline audio digest in `realtime-expected.txt`.
+The expected output was captured from the baseline engine before the real-time fixes.
+
+Initialization and worker startup happen before counters reset. Playback counters cover only the 1,024 callbacks,
+with submission and live-note calls tagged as `producer`. Teardown runs under the `teardown` role and is excluded
+from the audit matrix; snapshot deletes are read after teardown to check that each submitted snapshot and the
+initial snapshot were deleted, and worker and producer joins complete cleanly.
+
+Diagnostic builds enable `TWILL_PERF_COUNTERS` and the global allocation/free hooks in `src/perf/RealtimeAudit.cpp`.
+Events record the thread role, operation and call site. Forbidden callback operations must be zero in both direct
+and Safe modes. Every nonzero producer or helper event is listed by call site:
+
+| Scenario | Role | Operation | Call site | Classification |
+| --- | --- | --- | --- | --- |
+| direct | callback | `poll_fail` | `snapshot_incoming_poll` | Separate failed nonblocking queue poll, 1,024 events |
+| direct | callback | `poll_fail` | `command_poll` | Separate failed nonblocking queue poll, 1,024 events |
+| direct and Safe | helper | `blocking_wait` | `helper_idle_wait` | Allowed idle wait between callbacks or with no work available |
+| Safe | safe_producer | `blocking_wait` | `safe_producer_space_wait` | Allowed producer backpressure wait for a free delivery slot |
+| Safe | safe_producer | `poll_fail` | `snapshot_incoming_poll` | Separate failed nonblocking queue poll, 1,024 events |
+| Safe | safe_producer | `poll_fail` | `command_poll` | Separate failed nonblocking queue poll, 1,024 events |
+
+Helper idle-wait counts depend on thread scheduling, are reported on stderr with `AUDIT` lines for diagnosis
+only, and are excluded from canonical counters. The `direct_producer_audit_allowed`, `direct_helper_audit_allowed`,
+`safe_producer_audit_allowed` and `safe_helper_audit_allowed` counters require every nonzero producer or helper
+event to be one of the classified call sites; any other event fails naming the role, operation, site and count.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -358,6 +394,53 @@ The canonical result includes one FNV-1a digest per workload over both oscillato
 | `uneven_tile_batches` | batch | batches whose mix tile block counts differ |
 | `reference_ledger_entries` | ledger_entry | frozen merged ledger rows |
 | `candidate_ledger_entries` | ledger_entry | candidate subjob ledger rows (reported) |
+| `callbacks` | audio_callback_request | fixed callback requests per mode |
+| `block_frames` | frame | stereo frames per callback |
+| `audio_frames` | frame | rendered stereo frames across direct and Safe modes |
+| `audio_identical` | boolean | Safe and direct sample buffers match |
+| `direct_blocks` | audio_callback | direct Engine render blocks |
+| `direct_notes_started` | note | notes started in direct playback |
+| `direct_voice_requests` | voice_request | voice requests in direct playback |
+| `direct_snapshot_submits` | snapshot | snapshots submitted during direct playback |
+| `direct_snapshot_deletes` | snapshot | snapshots deleted after direct playback and teardown |
+| `direct_clean_shutdown` | boolean | direct snapshot inventory and block count closed cleanly |
+| `direct_callback_allocations` | allocation | callback-role heap allocations in direct playback |
+| `direct_callback_frees` | free | callback-role heap frees in direct playback |
+| `direct_callback_blocking_locks` | blocking_lock | callback-role blocking lock acquisitions in direct playback |
+| `direct_callback_blocking_waits` | blocking_wait | callback-role blocking waits in direct playback |
+| `direct_callback_io` | io_operation | callback-role I/O operations in direct playback |
+| `direct_producer_audit_allowed` | boolean | direct producer events are only classified call sites |
+| `direct_helper_audit_allowed` | boolean | direct helper events are only classified call sites |
+| `direct_callback_poll_failures` | nonblocking_poll_failure | all failed nonblocking polls on the direct callback role |
+| `direct_callback_incoming_poll_failures` | nonblocking_poll_failure | empty snapshot incoming polls on the direct callback role |
+| `direct_callback_command_poll_failures` | nonblocking_poll_failure | empty command polls on the direct callback role |
+| `safe_blocks` | audio_callback | Engine render blocks completed through the Safe producer |
+| `safe_notes_started` | note | notes started in Safe playback |
+| `safe_voice_requests` | voice_request | voice requests in Safe playback |
+| `safe_snapshot_submits` | snapshot | snapshots submitted during Safe playback |
+| `safe_snapshot_deletes` | snapshot | snapshots deleted after Safe playback and teardown |
+| `safe_clean_shutdown` | boolean | Safe snapshot inventory, block count and producer join closed cleanly |
+| `safe_deliveries` | delivery | nonempty Safe blocks delivered to the device callback |
+| `safe_callback_allocations` | allocation | device callback-role heap allocations in Safe playback |
+| `safe_callback_frees` | free | device callback-role heap frees in Safe playback |
+| `safe_callback_blocking_locks` | blocking_lock | device callback-role blocking lock acquisitions in Safe playback |
+| `safe_callback_blocking_waits` | blocking_wait | device callback-role blocking waits in Safe playback |
+| `safe_callback_io` | io_operation | device callback-role I/O operations in Safe playback |
+| `safe_producer_audit_allowed` | boolean | Safe producer events are only classified call sites |
+| `safe_helper_audit_allowed` | boolean | Safe helper events are only classified call sites |
+| `safe_callback_poll_failures` | nonblocking_poll_failure | failed nonblocking polls on the Safe device callback role |
+| `safe_callback_empty_poll_failures` | nonblocking_poll_failure | empty ready queue polls on the Safe device callback role |
+| `safe_callback_size_mismatch_polls` | nonblocking_poll_failure | device block-size mismatch polls on the Safe device callback role |
+| `safe_producer_allocations` | allocation | Safe producer-role heap allocations |
+| `safe_producer_frees` | free | Safe producer-role heap frees |
+| `safe_producer_blocking_locks` | blocking_lock | Safe producer-role blocking lock acquisitions |
+| `safe_producer_blocking_waits` | blocking_wait | all Safe producer-role blocking waits, classified as queue-space waits |
+| `safe_producer_io` | io_operation | Safe producer-role I/O operations |
+| `safe_producer_poll_failures` | nonblocking_poll_failure | all failed nonblocking polls on the Safe producer role |
+| `safe_producer_space_waits` | blocking_wait | Safe producer waits for a free delivery slot |
+| `safe_producer_space_poll_failures` | nonblocking_poll_failure | failed nonblocking Safe producer slot acquisitions |
+| `safe_producer_incoming_poll_failures` | nonblocking_poll_failure | empty snapshot incoming polls on the Safe producer role |
+| `safe_producer_command_poll_failures` | nonblocking_poll_failure | empty command polls on the Safe producer role |
 
 ## Result files
 
@@ -410,7 +493,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs twenty-eight mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs thirty-five mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -443,8 +526,15 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Subdivision ticks over limit | Every combination is set one tick above its 70% tick limit | `counters.<combination>_ticks` expected floor of 70% of the reference, actual one more for `dense3`, `dense6`, `dry3`, `dry6` |
 | Subdivision idle over limit | Every combination is set one lane-tick above its 50% idle limit | `counters.<combination>_idle` expected floor of 50% of the reference, actual one more for all four combinations |
 | Subdivision sync over limit | Every combination is set one event above its 50% sync limit | `counters.<combination>_sync` expected floor of 50% of the reference, actual one more for all four combinations |
+| Callback allocation | Direct callback role allocates one 64-byte block | `counters.direct_callback_allocations` 0 → 1 |
+| Callback free | Direct callback role frees one pre-allocated block | `counters.direct_callback_frees` 0 → 1 |
+| Callback blocking lock | Direct callback role acquires and releases one mutex | `counters.direct_callback_blocking_locks` 0 → 1 |
+| Callback blocking wait | Direct callback role sleeps once | `counters.direct_callback_blocking_waits` 0 → 1 |
+| Callback I/O | Direct callback role reads one byte from the expected-output file | `counters.direct_callback_io` 0 → 1 |
+| Missing realtime tape | Rank 17 tape path absent | `inputs.realtime_tape` expected hash, actual `missing` |
+| Missing realtime expected | Rank 17 expected-output path absent | `inputs.realtime_expected` expected hash, actual `missing` |
 
-The command then reruns ranks 00, 01, 16, 02 and 03 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16, 02, 03 and 17 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:

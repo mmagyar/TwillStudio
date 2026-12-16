@@ -12,6 +12,7 @@
 #include <thread>
 #endif
 
+#include "audio/SafeSlotQueue.h"
 #include "platform/FilePath.h"
 #include "platform/Platform.h"
 #include "platform/sdl2/OutputCompressor.h"
@@ -162,6 +163,7 @@ class Sdl2Platform : public Platform {
   SDL_sem* render_ready_ = nullptr;
   std::atomic<bool> render_stop_{false};
   std::unique_ptr<float[]> render_pcm_;
+  SafeSlotQueue<kRenderSlots> render_queue_;
   unsigned render_read_ = 0, render_empty_ = 0, render_calls_ = 0;
 #endif
   SDL_AudioDeviceID audio_dev_ = 0;

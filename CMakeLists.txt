@@ -104,6 +104,7 @@ add_library(twill_core STATIC
   src/gfx/Font.cpp
   src/gfx/gen/fonts.cpp
   src/perf/Counters.cpp
+  src/perf/RealtimeAudit.cpp
   src/perf/RenderTrace.cpp
   ${CMAKE_BINARY_DIR}/gen/factory_data.cpp
 )

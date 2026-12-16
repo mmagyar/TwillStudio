@@ -14,6 +14,8 @@ enum Counter : int {
   kEngineBlocks,
   kEngineNotesStarted,
   kEngineVoiceRequests,
+  kEngineSnapshotsSubmitted,
+  kEngineSnapshotsDeleted,
   kPluckGroupedGrids,
   kPluckScalarGrids,
   kPluckGroupAttempts,

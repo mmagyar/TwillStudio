@@ -1,0 +1,7 @@
+# Fixed real-time audio workload: 1,024 callback requests in direct and Safe modes.
+callbacks 1024
+block_frames 1024
+helpers 2
+snapshot_swap 512
+voice_burst 256 12
+voice_release 400

@@ -39,6 +39,7 @@
 #include "engine/Dispatch.h"
 #include "engine/Effects.h"
 #include "engine/Engine.h"
+#include "audio/SafeSlotQueue.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/VoiceDsp.h"
 #include "model/Multisample.h"
@@ -1819,6 +1820,60 @@ void test_subdivision_dispatch() {
       CHECK(e.block_count == 3 || e.block_count == 2);
     }
   CHECK(mix_entries == 6);
+}
+
+void test_safe_slot_queue() {
+  twill::SafeSlotQueue<3> q;
+  size_t slot = 0;
+  CHECK(q.free_slots() == 3 && q.ready() == 0);
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK(q.try_acquire_write(slot));
+    CHECK(slot == i);
+    q.commit_write();
+  }
+  CHECK(!q.try_acquire_write(slot));
+  CHECK(q.ready() == 3 && q.free_slots() == 0);
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK(q.try_acquire_read(slot));
+    CHECK(slot == i);
+    q.release_read();
+  }
+  CHECK(!q.try_acquire_read(slot));
+  CHECK(q.ready() == 0 && q.free_slots() == 3);
+  CHECK(q.try_acquire_write(slot));
+  CHECK(slot == 0);
+  q.commit_write();
+  CHECK(q.try_acquire_read(slot));
+  CHECK(slot == 0);
+  q.release_read();
+  q.reset();
+  CHECK(q.free_slots() == 3 && q.ready() == 0);
+}
+
+void test_worker_wake_after_idle() {
+  twill::Project p = make_project();
+  p.tracks[0].macro.engine = 8;
+  p.tracks[0].voices = 3;
+  p.clips[0].notes = {note_at(0, 48, 2 * Q), note_at(Q, 55, 2 * Q), note_at(2 * Q, 60, Q)};
+  twill::Engine reference(16), helped(16);
+  helped.start_workers(2, nullptr, nullptr, true);
+  reference.submit(twill::build_snapshot(p, 8, 1));
+  helped.submit(twill::build_snapshot(p, 8, 1));
+  reference.play();
+  helped.play();
+  constexpr int blocks = 24;
+  constexpr int block = 512;
+  std::vector<float> expected(blocks * block * 2), actual(blocks * block * 2);
+  for (int i = 0; i < blocks; ++i) {
+    reference.render(expected.data() + i * block * 2, block);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    helped.render(actual.data() + i * block * 2, block);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(expected == actual);
+  double energy = 0;
+  for (float x : expected) energy += double(x) * x;
+  CHECK(energy > 0.01);
 }
 
 void test_subdivision_worker_plan() {
@@ -6956,6 +7011,8 @@ int main(int argc, char** argv) {
       {"worker_threads_same_output", test_worker_threads_same_output},
       {"subdivision_dispatch", test_subdivision_dispatch},
       {"subdivision_worker_plan", test_subdivision_worker_plan},
+      {"safe_slot_queue", test_safe_slot_queue},
+      {"worker_wake_after_idle", test_worker_wake_after_idle},
       {"delay_divisions", test_delay_divisions},
       {"effect_automation", test_effect_automation},
       {"midi_parser", test_midi_parser},

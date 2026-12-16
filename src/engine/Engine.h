@@ -7,10 +7,8 @@
 #pragma once
 #include <atomic>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -294,15 +292,17 @@ class Engine {
   void run_voice_chunks();
   void run_mix_tiles();
   void render_mix_tile(int tile, int start, int end);
-  void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow);
-#else
-  void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
 #endif
+  void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
   // A helper with nothing to take spins this long for more, then sleeps until there is some.
   static constexpr int kHelperSpinUs = 200;
   bool work_waiting() const;
   void wake_sleepers();
   alignas(64) std::atomic<int> sleepers_{0};  // helpers asleep waiting for work during a callback
+  std::atomic<uint32_t> wake_epoch_{0};
+#ifdef __vita__
+  int wake_flags_[8] = {};
+#endif
   std::vector<std::thread> workers_;
   std::atomic<int> job_n_{0};  // (atomic only because a late thread may read them as they change)
   std::atomic<bool> job_grid_start_{false}, job_grid_end_{false};
@@ -335,8 +335,6 @@ class Engine {
 #endif
   alignas(64) std::atomic<bool> in_callback_{false};
   std::atomic<bool> quit_workers_{false};
-  std::mutex wake_mutex_;
-  std::condition_variable wake_;
   // LFOs that don't restart with each note: one phase per track, a grid block at a time.
   void update_track_lfos(bool playing);
   float lfo_hz_now(const Modulator& m) const;  // at the current tempo, when synced
@@ -374,8 +372,8 @@ class Engine {
 #ifdef TWILL_VITA_DEV
   std::unique_ptr<Snapshot> deferred_;
 #endif
-  SpscQueue<Snapshot*, 16> incoming_;
-  SpscQueue<Snapshot*, 16> outgoing_;
+  std::atomic<Snapshot*> incoming_{nullptr};
+  SpscQueue<Snapshot*, 64> outgoing_;
   SpscQueue<Command, 64> commands_;
   SpscQueue<MidiEvent, 1024> midi_out_;
 #ifdef TWILL_VITA_DEV
@@ -413,7 +411,6 @@ class Engine {
   Snapshot* snap_ = nullptr;
   float track_lfo_phase_[kMaxTracks][kModulators] = {};
   float track_lfo_random_[kMaxTracks][kModulators] = {};
-  Snapshot* pending_free_[8] = {};  // snapshots waiting for room in outgoing_
   std::vector<std::unique_ptr<Voice>> voices_;
   double tick_ = 0;            // transport position, in ticks
   double anchor_tick_ = 0;     // tick_ = anchor_tick_ + (clock_ - anchor_clock_) * ticks per sample

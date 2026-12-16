@@ -554,6 +554,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--project", containerPath(overrides.pluck_song ?? registry.fixtures.pluck_song));
     args.push("--expected", containerPath(overrides.pluck_song_expected ?? registry.fixtures.pluck_song_expected));
   }
+  if (caseDef.id === "realtime-audio") {
+    args.push("--tape", containerPath(overrides.realtime_tape ?? registry.fixtures.realtime_tape));
+    args.push("--expected", containerPath(overrides.realtime_expected ?? registry.fixtures.realtime_expected));
+  }
   return args;
 }
 
@@ -1262,6 +1266,89 @@ async function commandSelfcheck(cpus: string | null) {
           actual: Math.floor((reference.limits[`${key}_sync`] * 50) / 100) + 1,
         })),
     },
+    {
+      name: "realtime-callback-allocation",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-alloc",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_allocations",
+          expected: reference.limits.direct_callback_allocations,
+          actual: reference.limits.direct_callback_allocations + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-free",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-free",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_frees",
+          expected: reference.limits.direct_callback_frees,
+          actual: reference.limits.direct_callback_frees + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-blocking-lock",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-lock",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_blocking_locks",
+          expected: reference.limits.direct_callback_blocking_locks,
+          actual: reference.limits.direct_callback_blocking_locks + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-blocking-wait",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-wait",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_blocking_waits",
+          expected: reference.limits.direct_callback_blocking_waits,
+          actual: reference.limits.direct_callback_blocking_waits + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-io",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-io",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_io",
+          expected: reference.limits.direct_callback_io,
+          actual: reference.limits.direct_callback_io + 1,
+        },
+      ],
+    },
+    {
+      name: "missing-realtime-tape",
+      rank: "17",
+      caseId: "realtime-audio",
+      overrides: { realtime_tape: "tests/perf/fixtures/17/missing-realtime-tape.txt" },
+      expected: (reference) => [
+        { field: "inputs.realtime_tape", expected: reference.inputs.realtime_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-realtime-expected",
+      rank: "17",
+      caseId: "realtime-audio",
+      overrides: { realtime_expected: "tests/perf/fixtures/17/missing-realtime-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.realtime_expected", expected: reference.inputs.realtime_expected, actual: "missing" },
+      ],
+    },
   ];
   let rejected = 0;
   for (const control of controls) {
@@ -1322,7 +1409,7 @@ async function commandSelfcheck(cpus: string | null) {
     }
     log(`SELFCHECK ${control.name}: accepted`);
   }
-  for (const rank of ["00", "01", "16", "02", "03"]) {
+  for (const rank of ["00", "01", "16", "02", "03", "17"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);

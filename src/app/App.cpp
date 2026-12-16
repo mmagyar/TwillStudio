@@ -23,6 +23,7 @@
 #include "engine/PlaitsVoice.h"
 #include "model/ProjectFile.h"
 #include "perf/Counters.h"
+#include "perf/RealtimeAudit.h"
 
 namespace twill {
 
@@ -97,6 +98,8 @@ bool App::open_audio() {
     const int rate = app->p_.audio_info().sample_rate;
     auto render = [](void* u, float* buffer, int n) {
       auto& app = *static_cast<App*>(u);
+      perf::AuditRoleScope role(app.p_.audio_info().queued_frames > 0 ? perf::AuditRole::SafeProducer
+                                                                      : perf::AuditRole::Callback);
 #ifdef __vita__
 #ifdef TWILL_VITA_DEV
       auto begin = dev::now();
