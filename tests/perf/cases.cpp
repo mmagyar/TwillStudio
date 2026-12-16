@@ -1743,7 +1743,9 @@ uint64_t pluck_counter(const std::string& text, const char* key, bool& ok) {
 void run_pluck(const std::string& output_path, const std::string& tape_path, const std::string& expected_path,
                const std::string& guest_path, const std::string& inject) {
   if (!inject.empty() && inject != "altered-sample" && inject != "over-budget-instructions" &&
-      inject != "over-limit-scalar-grids")
+      inject != "over-limit-scalar-grids" && inject != "missing-grid" &&
+      inject != "post-merge-at-limit" && inject != "post-merge-over-limit" &&
+      inject != "over-strict-scalar-grids")
     fail("pluck: unknown injection %s", inject.c_str());
   if (guest_path.empty()) infra("pluck: no guest manifest was given");
   std::vector<uint8_t> tape;
@@ -1923,6 +1925,7 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
     fail("pluck: grouped %llu plus scalar %llu does not account for every grid %llu",
          static_cast<unsigned long long>(guest_grouped), static_cast<unsigned long long>(guest_scalar),
          static_cast<unsigned long long>(guest_grids));
+  if (inject == "missing-grid") --grids;
   if (guest_grids != grids) fail("pluck: the guest rendered %llu grids, the host rendered %llu",
                                  static_cast<unsigned long long>(guest_grids),
                                  static_cast<unsigned long long>(grids));
@@ -1947,8 +1950,11 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
 
   uint64_t reported_instructions = instructions;
   if (inject == "over-budget-instructions") reported_instructions = 753678115;
+  if (inject == "post-merge-at-limit") reported_instructions = 435182965;
+  if (inject == "post-merge-over-limit") reported_instructions = 435182966;
   uint64_t reported_scalar = guest_scalar;
   if (inject == "over-limit-scalar-grids") reported_scalar = 34005;
+  if (inject == "over-strict-scalar-grids") reported_scalar = 641;
   std::vector<Count> counts;
   std::vector<Unit> units;
   auto add = [&](const char* name, uint64_t value, const char* unit) {
@@ -2042,9 +2048,97 @@ void run_pluck_master(const std::string& output_path, const std::string& expecte
   print_measurement("pluck-master", units, counts, {}, output.bytes);
 }
 
+void run_pluck_song(const std::string& output_path, const std::string& project_path,
+                    const std::string& expected_path, const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample") fail("pluck-song: unknown injection %s", inject.c_str());
+  std::vector<uint8_t> fixture;
+  if (!read_file(project_path, fixture)) fail("pluck-song: the fixture %s is missing or unreadable", project_path.c_str());
+  twill::Project project;
+  std::string error;
+  if (!twill::load_project(fixture.data(), fixture.size(), project, error))
+    fail("pluck-song: the fixture %s did not load: %s", project_path.c_str(), error.c_str());
+  if (project.tracks.size() != 6) fail("pluck-song: expected six tracks, found %zu", project.tracks.size());
+  for (size_t i = 0; i < project.tracks.size(); ++i) {
+    const twill::Track& track = project.tracks[i];
+    if (track.instrument != twill::InstrumentType::Macro || track.macro.engine != 19)
+      fail("pluck-song: track %zu does not use the Pluck model", i);
+    if (track.mute || track.solo) fail("pluck-song: track %zu is disabled", i);
+    if (track.arrangement.empty()) fail("pluck-song: track %zu has no arrangement", i);
+  }
+  struct Observer : twill::Engine::Observer {
+    uint64_t events = 0;
+    uint64_t other = 0;
+    uint64_t tracks[twill::kMaxTracks] = {};
+    void note_on(int track, uint8_t, uint64_t, const twill::MacroParams& params) override {
+      ++events;
+      if (track >= 0 && track < twill::kMaxTracks) ++tracks[track];
+      if (params.engine != 19) ++other;
+    }
+  } observer;
+  constexpr int kFrames = 921600;
+  constexpr int kBlock = 1024;
+  twill::Engine engine(64);
+  engine.set_observer(&observer);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(twill::build_snapshot(project, twill::kMaxTracks, 1));
+  engine.locate(0);
+  engine.play();
+  std::vector<float> audio(size_t(kFrames) * 2);
+  for (int pos = 0; pos < kFrames; pos += kBlock)
+    engine.render(&audio[size_t(pos) * 2], kBlock);
+  engine.set_observer(nullptr);
+  int nonzero = 0;
+  for (size_t i = 0; i < project.tracks.size(); ++i) {
+    if (observer.tracks[i] == 0) fail("pluck-song: track %zu started no notes", i);
+    if (engine.take_track_peak(int(i)) <= 0.0f) fail("pluck-song: track %zu produced no audio", i);
+    ++nonzero;
+  }
+  if (observer.other != 0) fail("pluck-song: %llu non-Pluck notes rendered",
+                                static_cast<unsigned long long>(observer.other));
+  const uint64_t digest = fnv1a(1469598103934665603ull, audio.data(), audio.size() * sizeof(float));
+  std::string header = "twill-perf/pluck-song/1\n";
+  header += "frames=" + std::to_string(kFrames) + "\n";
+  header += "channels=2\n";
+  header += "sample_rate=" + std::to_string(twill::Engine::kSampleRate) + "\n";
+  header += "tracks=" + std::to_string(project.tracks.size()) + "\n";
+  header += "nonzero_tracks=" + std::to_string(nonzero) + "\n";
+  header += "note_events=" + std::to_string(observer.events) + "\n";
+  header += "other_engine_events=" + std::to_string(observer.other) + "\n";
+  header += "digest=fnv1a64:" + hex64(digest) + "\n";
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("pluck-song: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && header != expected) fail("pluck-song: the master output does not match the expected output");
+  if (inject == "altered-sample") {
+    uint32_t bits;
+    std::memcpy(&bits, &audio[101], sizeof bits);
+    bits ^= 1u;
+    std::memcpy(&audio[101], &bits, sizeof bits);
+  }
+  Output output(output_path);
+  output.text(header);
+  output.write(audio.data(), audio.size() * sizeof(float));
+  output.close();
+  const std::vector<Count> counts = {
+      {"audio_frames", uint64_t(kFrames)},
+      {"tracks", uint64_t(project.tracks.size())},
+      {"nonzero_tracks", uint64_t(nonzero)},
+      {"note_events", observer.events},
+      {"other_engine_events", observer.other},
+  };
+  const std::vector<Unit> units = {
+      {"audio_frames", "frame"},
+      {"tracks", "track"},
+      {"nonzero_tracks", "track"},
+      {"note_events", "note"},
+      {"other_engine_events", "note"},
+  };
+  print_measurement("pluck-song", units, counts, {}, output.bytes);
+}
+
 int usage() {
   std::fprintf(stderr,
-               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|subdivision> --output PATH "
+               "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|subdivision> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--guest PATH] [--expected PATH] [--inject NAME]\n");
   return 2;
 }
@@ -2082,6 +2176,7 @@ int main(int argc, char** argv) {
   else if (name == "pluck") run_pluck(output, tape, expected, guest, inject);
   else if (name == "pad") run_pad(output, guest);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);
+  else if (name == "pluck-song") run_pluck_song(output, project_path, expected, inject);
   else return usage();
   return 0;
 }

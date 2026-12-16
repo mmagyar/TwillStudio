@@ -14,6 +14,8 @@
     "pluck_tape": "tests/perf/fixtures/02/pluck-tape.bin",
     "pluck_expected": "tests/perf/fixtures/02/pluck-expected.txt",
     "pluck_master_expected": "tests/perf/fixtures/02/pluck-master-expected.txt",
+    "pluck_song": "tests/perf/fixtures/02/pluck-song.twill",
+    "pluck_song_expected": "tests/perf/fixtures/02/pluck-song-expected.txt",
     "subdivision_tape": "tests/perf/fixtures/01/subdivision-tape.txt",
     "subdivision_expected": "tests/perf/fixtures/01/subdivision-expected.txt"
   },
@@ -145,6 +147,14 @@
           "description": "Full eight-bar Demo song master output at 48 kHz stereo.",
           "fixtures": [
             "pluck_master_expected"
+          ]
+        },
+        {
+          "id": "pluck-song",
+          "description": "Frozen eight-bar Demo arrangement with Pluck model 19 on all six tracks, serialized fixture, per-track activity and master digest.",
+          "fixtures": [
+            "pluck_song",
+            "pluck_song_expected"
           ]
         }
       ]

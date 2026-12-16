@@ -41,6 +41,9 @@
 namespace plaits {
 
 const size_t kDelayLineSize = 1024;
+#ifdef TWILL_VITA_NEON
+const size_t kDelayLinePadding = 12;
+#endif
 
 enum StringNonLinearity {
   STRING_NON_LINEARITY_CURVED_BRIDGE,
@@ -77,8 +80,13 @@ class String {
       float* out,
       size_t size, bool unexcited, uint32_t* random);
   
+#ifdef TWILL_VITA_NEON
+  DelayLine<float, kDelayLineSize, kDelayLinePadding> string_;
+  DelayLine<float, kDelayLineSize / 4, kDelayLinePadding> stretch_;
+#else
   DelayLine<float, kDelayLineSize> string_;
   DelayLine<float, kDelayLineSize / 4> stretch_;
+#endif
   
   stmlib::Svf iir_damping_filter_;
   stmlib::DCBlocker dc_blocker_;
