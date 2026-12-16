@@ -1458,6 +1458,55 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     {
+      name: "realtime-callback-calloc",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-calloc",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_allocations",
+          expected: reference.limits.direct_callback_allocations,
+          actual: reference.limits.direct_callback_allocations + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-realloc",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-realloc",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_allocations",
+          expected: reference.limits.direct_callback_allocations,
+          actual: reference.limits.direct_callback_allocations + 1,
+        },
+        {
+          field: "counters.direct_callback_frees",
+          expected: reference.limits.direct_callback_frees,
+          actual: reference.limits.direct_callback_frees + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-cond-wait",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-cond-wait",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_blocking_locks",
+          expected: reference.limits.direct_callback_blocking_locks,
+          actual: reference.limits.direct_callback_blocking_locks + 1,
+        },
+        {
+          field: "counters.direct_callback_blocking_waits",
+          expected: reference.limits.direct_callback_blocking_waits,
+          actual: reference.limits.direct_callback_blocking_waits + 1,
+        },
+      ],
+    },
+    {
       name: "realtime-safe-size-mismatch",
       rank: "17",
       caseId: "realtime-audio",

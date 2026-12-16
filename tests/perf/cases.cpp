@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cinttypes>
 #include <cmath>
 #include <cstdarg>
@@ -2772,18 +2773,33 @@ struct RealtimeControls {
   void* allocated = nullptr;
   void* c_allocated = nullptr;
   std::mutex lock;
+  std::condition_variable cond;
+  std::mutex cond_mutex;
+  sem_t cond_go;
+  std::thread cond_notifier;
   int fd = -1;
 
   RealtimeControls(const std::string& name, const std::string& expected_path) : inject(name) {
     if (inject.empty() || inject == "control-alloc" || inject == "control-free" ||
         inject == "control-lock" || inject == "control-wait" || inject == "control-io" ||
-        inject == "control-malloc" || inject == "control-cfree" ||
+        inject == "control-malloc" || inject == "control-cfree" || inject == "control-calloc" ||
+        inject == "control-realloc" || inject == "control-cond-wait" ||
         inject == "control-size-mismatch") {
     } else {
       fail("realtime-audio: unknown injection %s", inject.c_str());
     }
     if (inject == "control-free") allocated = ::operator new(64);
     if (inject == "control-cfree") c_allocated = std::malloc(64);
+    if (inject == "control-realloc") c_allocated = std::malloc(32);
+    if (inject == "control-cond-wait") {
+      if (sem_init(&cond_go, 0, 0) != 0) fail("realtime-audio: cannot create the condition control semaphore");
+      cond_notifier = std::thread([this] {
+        sem_wait(&cond_go);
+        while (!cond_mutex.try_lock()) std::this_thread::yield();
+        cond_mutex.unlock();
+        cond.notify_one();
+      });
+    }
     if (inject == "control-io") {
       fd = ::open(expected_path.c_str(), O_RDONLY);
       if (fd < 0) fail("realtime-audio: cannot open %s for the I/O control", expected_path.c_str());
@@ -2791,6 +2807,10 @@ struct RealtimeControls {
   }
 
   ~RealtimeControls() {
+    if (cond_notifier.joinable()) {
+      cond_notifier.join();
+      sem_destroy(&cond_go);
+    }
     if (allocated) ::operator delete(allocated);
     if (c_allocated) std::free(c_allocated);
     if (fd >= 0) ::close(fd);
@@ -2808,11 +2828,19 @@ struct RealtimeControls {
     } else if (inject == "control-cfree") {
       std::free(c_allocated);
       c_allocated = nullptr;
+    } else if (inject == "control-calloc") {
+      c_allocated = std::calloc(1, 64);
+    } else if (inject == "control-realloc") {
+      c_allocated = std::realloc(c_allocated, 64);
     } else if (inject == "control-lock") {
       lock.lock();
       lock.unlock();
     } else if (inject == "control-wait") {
       std::this_thread::sleep_for(std::chrono::microseconds(1));
+    } else if (inject == "control-cond-wait") {
+      std::unique_lock<std::mutex> guard(cond_mutex);
+      sem_post(&cond_go);
+      cond.wait(guard);
     } else if (inject == "control-io") {
       char byte = 0;
       const ssize_t got = ::read(fd, &byte, 1);
@@ -2820,12 +2848,13 @@ struct RealtimeControls {
     }
   }
 
-  void after_callback() {
+  void after_callback(int block) {
+    if (block != kRealtimeSwapBlock) return;
     if (inject == "control-alloc" && allocated) {
       ::operator delete(allocated);
       allocated = nullptr;
     }
-    if (inject == "control-malloc" && c_allocated) {
+    if ((inject == "control-malloc" || inject == "control-calloc" || inject == "control-realloc") && c_allocated) {
       std::free(c_allocated);
       c_allocated = nullptr;
     }
@@ -2879,7 +2908,7 @@ RealtimeResult run_realtime_direct(const RealtimeTape& tape, std::vector<float>&
       engine->render(&direct_audio[size_t(block) * size_t(tape.frames) * 2], tape.frames);
       controls.apply(block);
     }
-    controls.after_callback();
+    controls.after_callback(block);
   }
   twill::perf::AuditMatrix audit;
   twill::perf::snapshot_audit(audit);

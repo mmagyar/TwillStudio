@@ -163,6 +163,10 @@ On handhelds the voices render on helper threads beside the audio thread, one fo
 audio thread's, up to three (`Engine::start_workers`; `TWILL_THREADS` sets how many, 0 none). Not on
 desktops or in the browser.
 
+- **Real-time helper cap.** When `Engine::start_workers` receives a priority callback, helpers are
+  capped at the available CPU count minus one (zero on one CPU) so the audio thread and helpers cannot
+  starve each other; the cap is skipped when the CPU count is unknown. Calls without a priority
+  callback keep the requested helper count.
 - **Same sound, sample for sample.** Each 12-sample grid block stays as it was: the audio thread
   starts notes, updates lanes and, in voice order, the modulators (the random LFOs share one
   generator). Then the block's voices are shared out; each renders into its own buffer

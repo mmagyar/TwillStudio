@@ -17,6 +17,9 @@
 #include <vector>
 
 #include <dirent.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1901,6 +1904,46 @@ void test_subdivision_worker_plan() {
   double energy = 0;
   for (float x : expected) energy += double(x) * x;
   CHECK(energy > 0.01);
+}
+
+void test_worker_cpu_cap() {
+#if defined(__linux__)
+  cpu_set_t original;
+  if (sched_getaffinity(0, sizeof original, &original) != 0) return;
+  int first = -1;
+  int second = -1;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (!CPU_ISSET(cpu, &original)) continue;
+    if (first < 0) first = cpu;
+    else {
+      second = cpu;
+      break;
+    }
+  }
+  if (first < 0) return;
+  cpu_set_t one;
+  CPU_ZERO(&one);
+  CPU_SET(first, &one);
+  CHECK(sched_setaffinity(0, sizeof one, &one) == 0);
+  {
+    twill::Engine single(8);
+    single.start_workers(3, [](bool) {}, nullptr, false);
+    CHECK(single.workers() == 0);
+  }
+  if (second >= 0) {
+    cpu_set_t two;
+    CPU_ZERO(&two);
+    CPU_SET(first, &two);
+    CPU_SET(second, &two);
+    CHECK(sched_setaffinity(0, sizeof two, &two) == 0);
+    {
+      twill::Engine pair(8);
+      pair.start_workers(3, [](bool) {}, nullptr, false);
+      CHECK(pair.workers() == 1);
+    }
+  }
+  CHECK(sched_setaffinity(0, sizeof original, &original) == 0);
+#endif
 }
 
 void test_worker_threads_same_output() {
@@ -7009,6 +7052,7 @@ int main(int argc, char** argv) {
       {"delay_width", test_delay_width},
       {"batch_note_boundaries", test_batch_note_boundaries},
       {"worker_threads_same_output", test_worker_threads_same_output},
+      {"worker_cpu_cap", test_worker_cpu_cap},
       {"subdivision_dispatch", test_subdivision_dispatch},
       {"subdivision_worker_plan", test_subdivision_worker_plan},
       {"safe_slot_queue", test_safe_slot_queue},

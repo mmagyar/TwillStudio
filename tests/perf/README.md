@@ -269,7 +269,9 @@ The expected output was captured from the baseline engine before the real-time f
 Initialization and worker startup happen before counters reset. Playback counters cover only the 1,024 callbacks,
 with submission and live-note calls tagged as `producer`. Teardown runs under the `teardown` role and is excluded
 from the audit matrix; snapshot deletes are read after teardown to check that each submitted snapshot and the
-initial snapshot were deleted, and worker and producer joins complete cleanly.
+initial snapshot were deleted, and worker and producer joins complete cleanly. Real-time priority helpers are
+capped at the available CPU count minus one so the callback and helpers cannot starve each other; the unit tests
+exercise one- and two-CPU affinity.
 
 Diagnostic builds enable `TWILL_PERF_COUNTERS` and the global allocation/free hooks in `src/perf/RealtimeAudit.cpp`.
 On Linux, `twill_perf` also links wrappers around `pthread_mutex_lock`, condition waits, sleep calls, `sem_wait`,
@@ -541,7 +543,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs forty-four mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs forty-seven mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -581,7 +583,10 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Callback I/O | Direct callback role reads one byte from the expected-output file | `counters.direct_callback_io` 0 → 1 |
 | Callback C allocation | Direct callback role calls `malloc` | `counters.direct_callback_allocations` 0 → 1 |
 | Callback C free | Direct callback role calls `free` | `counters.direct_callback_frees` 0 → 1 |
-| Safe device size mismatch | Safe callback records one mismatched device block poll | `counters.safe_callback_size_mismatch_polls` 0 → 1 and `counters.safe_callback_poll_failures` 0 → 1 |
+| Callback C zeroed allocation | Direct callback role calls `calloc` | `counters.direct_callback_allocations` 0 → 1 |
+| Callback C reallocation | Direct callback role calls `realloc` on a live block | `counters.direct_callback_allocations` 0 → 1 and `counters.direct_callback_frees` 0 → 1 |
+| Callback condition wait | Direct callback role waits on a `std::condition_variable` | `counters.direct_callback_blocking_locks` 0 → 1 and `counters.direct_callback_blocking_waits` 0 → 1 |
+| Safe device size mismatch | Safe callback records one mismatched device block poll | `counters.safe_callback_size_mismatch_polls` 0 → 1, `counters.safe_callback_poll_failures` 0 → 1, and the output digest |
 | Missing realtime tape | Rank 17 tape path absent | `inputs.realtime_tape` expected hash, actual `missing` |
 | Missing realtime expected | Rank 17 expected-output path absent | `inputs.realtime_expected` expected hash, actual `missing` |
 | Missing audio equivalence tape | Rank 18 fixture tape path absent | `inputs.audio_equiv_tape` expected hash, actual `missing` |
