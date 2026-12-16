@@ -272,11 +272,13 @@ from the audit matrix; snapshot deletes are read after teardown to check that ea
 initial snapshot were deleted, and worker and producer joins complete cleanly.
 
 Diagnostic builds enable `TWILL_PERF_COUNTERS` and the global allocation/free hooks in `src/perf/RealtimeAudit.cpp`.
-On Linux, `twill_perf` also links wrappers around `pthread_mutex_lock`, condition waits, sleep calls, `sem_wait`
-and POSIX/stdio I/O in `src/perf/AuditWrappers.cpp`, so real callback operations are attributed to the active
-thread role. The negative controls invoke those actual operations. Events record the thread role, operation and
-call site. Forbidden callback operations must be zero in both direct and Safe modes. Every nonzero producer or
-helper event is listed by call site:
+On Linux, `twill_perf` also links wrappers around `pthread_mutex_lock`, condition waits, sleep calls, `sem_wait`,
+`malloc`/`calloc`/`realloc`/`free` and POSIX/stdio I/O in `src/perf/AuditWrappers.cpp`, so real callback operations
+are attributed to the active thread role. The negative controls invoke those actual operations. Events record the
+thread role, operation and call site. The fixed workload uses matching Safe device block sizes, so
+`safe_callback_size_mismatch_polls` is zero in the frozen result and its negative control injects one mismatch poll.
+Forbidden callback operations must be zero in both direct and Safe modes. Every nonzero producer or helper event is
+listed by call site:
 
 | Scenario | Role | Operation | Call site | Classification |
 | --- | --- | --- | --- | --- |
@@ -539,7 +541,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs forty-one mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs forty-four mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -577,6 +579,9 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Callback blocking lock | Direct callback role acquires and releases one mutex | `counters.direct_callback_blocking_locks` 0 → 1 |
 | Callback blocking wait | Direct callback role sleeps once | `counters.direct_callback_blocking_waits` 0 → 1 |
 | Callback I/O | Direct callback role reads one byte from the expected-output file | `counters.direct_callback_io` 0 → 1 |
+| Callback C allocation | Direct callback role calls `malloc` | `counters.direct_callback_allocations` 0 → 1 |
+| Callback C free | Direct callback role calls `free` | `counters.direct_callback_frees` 0 → 1 |
+| Safe device size mismatch | Safe callback records one mismatched device block poll | `counters.safe_callback_size_mismatch_polls` 0 → 1 and `counters.safe_callback_poll_failures` 0 → 1 |
 | Missing realtime tape | Rank 17 tape path absent | `inputs.realtime_tape` expected hash, actual `missing` |
 | Missing realtime expected | Rank 17 expected-output path absent | `inputs.realtime_expected` expected hash, actual `missing` |
 | Missing audio equivalence tape | Rank 18 fixture tape path absent | `inputs.audio_equiv_tape` expected hash, actual `missing` |

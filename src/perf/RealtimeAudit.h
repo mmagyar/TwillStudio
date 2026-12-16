@@ -57,6 +57,10 @@ void record(AuditOp op, AuditSite site, uint64_t n = 1);
 void record(AuditRole role, AuditOp op, AuditSite site, uint64_t n = 1);
 void snapshot_audit(AuditMatrix& out);
 void reset_audit();
+#if defined(TWILL_PERF_AUDIT_WRAPS)
+void* raw_heap_allocate(size_t size, size_t alignment);
+void raw_heap_free(void* pointer) noexcept;
+#endif
 const char* audit_role_name(AuditRole role);
 const char* audit_op_name(AuditOp op);
 const char* audit_site_name(AuditSite site);

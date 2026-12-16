@@ -16,6 +16,12 @@ thread_local AuditRole g_role = AuditRole::Untracked;
 
 void* tracked_allocate(size_t size, size_t alignment) {
   if (size == 0) size = 1;
+#if defined(TWILL_PERF_AUDIT_WRAPS)
+  void* pointer = raw_heap_allocate(size, alignment);
+  if (!pointer) std::abort();
+  record(AuditOp::Allocation, AuditSite::Heap);
+  return pointer;
+#else
   void* pointer = nullptr;
   if (alignment <= alignof(std::max_align_t)) {
     pointer = std::malloc(size);
@@ -25,12 +31,17 @@ void* tracked_allocate(size_t size, size_t alignment) {
   if (!pointer) std::abort();
   record(AuditOp::Allocation, AuditSite::Heap);
   return pointer;
+#endif
 }
 
 void tracked_free(void* pointer) noexcept {
   if (!pointer) return;
   record(AuditOp::Free, AuditSite::Heap);
+#if defined(TWILL_PERF_AUDIT_WRAPS)
+  raw_heap_free(pointer);
+#else
   std::free(pointer);
+#endif
 }
 
 AuditRole current_role() { return g_role; }
@@ -113,12 +124,20 @@ const char* audit_site_name(AuditSite site) {
 void* operator new(std::size_t size) { return twill::perf::tracked_allocate(size, alignof(std::max_align_t)); }
 void* operator new[](std::size_t size) { return twill::perf::tracked_allocate(size, alignof(std::max_align_t)); }
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+#if defined(TWILL_PERF_AUDIT_WRAPS)
+  void* pointer = twill::perf::raw_heap_allocate(size ? size : 1, alignof(std::max_align_t));
+#else
   void* pointer = std::malloc(size ? size : 1);
+#endif
   if (pointer) twill::perf::record(twill::perf::AuditOp::Allocation, twill::perf::AuditSite::Heap);
   return pointer;
 }
 void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+#if defined(TWILL_PERF_AUDIT_WRAPS)
+  void* pointer = twill::perf::raw_heap_allocate(size ? size : 1, alignof(std::max_align_t));
+#else
   void* pointer = std::malloc(size ? size : 1);
+#endif
   if (pointer) twill::perf::record(twill::perf::AuditOp::Allocation, twill::perf::AuditSite::Heap);
   return pointer;
 }

@@ -1432,6 +1432,50 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     {
+      name: "realtime-callback-malloc",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-malloc",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_allocations",
+          expected: reference.limits.direct_callback_allocations,
+          actual: reference.limits.direct_callback_allocations + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-callback-cfree",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-cfree",
+      expected: (reference) => [
+        {
+          field: "counters.direct_callback_frees",
+          expected: reference.limits.direct_callback_frees,
+          actual: reference.limits.direct_callback_frees + 1,
+        },
+      ],
+    },
+    {
+      name: "realtime-safe-size-mismatch",
+      rank: "17",
+      caseId: "realtime-audio",
+      inject: "control-size-mismatch",
+      expected: (reference) => [
+        {
+          field: "counters.safe_callback_poll_failures",
+          expected: reference.limits.safe_callback_poll_failures,
+          actual: reference.limits.safe_callback_poll_failures + 1,
+        },
+        {
+          field: "counters.safe_callback_size_mismatch_polls",
+          expected: reference.limits.safe_callback_size_mismatch_polls,
+          actual: reference.limits.safe_callback_size_mismatch_polls + 1,
+        },
+      ],
+    },
+    {
       name: "missing-realtime-tape",
       rank: "17",
       caseId: "realtime-audio",

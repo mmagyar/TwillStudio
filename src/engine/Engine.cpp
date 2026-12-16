@@ -1526,7 +1526,10 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
     cpu_set_t mask;
     if (sched_getaffinity(0, sizeof mask, &mask) == 0) cpus = unsigned(CPU_COUNT(&mask));
 #endif
-    if (cpus < 2) count = 0;
+    if (cpus > 0) {
+      const unsigned limit = cpus > 1 ? cpus - 1 : 0;
+      if (unsigned(count) > limit) count = int(limit);
+    }
   }
 #endif
 #ifdef __vita__

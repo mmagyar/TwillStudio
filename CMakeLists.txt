@@ -140,6 +140,30 @@ endif()
 target_compile_options(twill_core PRIVATE -Wall -Wextra ${TWILL_EXCEPTION_FLAG} -fno-rtti)
 if(TWILL_PERF)
   target_compile_definitions(twill_core PUBLIC TWILL_PERF_COUNTERS=1)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(twill_core PUBLIC TWILL_PERF_AUDIT_WRAPS=1)
+    target_link_options(twill_core INTERFACE
+      -Wl,--wrap=pthread_mutex_lock
+      -Wl,--wrap=pthread_cond_wait
+      -Wl,--wrap=pthread_cond_timedwait
+      -Wl,--wrap=_ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE
+      -Wl,--wrap=nanosleep
+      -Wl,--wrap=sleep
+      -Wl,--wrap=usleep
+      -Wl,--wrap=sem_wait
+      -Wl,--wrap=malloc
+      -Wl,--wrap=calloc
+      -Wl,--wrap=realloc
+      -Wl,--wrap=free
+      -Wl,--wrap=read
+      -Wl,--wrap=write
+      -Wl,--wrap=open
+      -Wl,--wrap=close
+      -Wl,--wrap=fopen
+      -Wl,--wrap=fread
+      -Wl,--wrap=fwrite
+      -Wl,--wrap=fclose)
+  endif()
 endif()
 
 # SDL2 platform. On macOS, prefer a package manager's SDL2 (Homebrew) over any SDL2.framework
@@ -239,24 +263,6 @@ if(NOT EMSCRIPTEN AND NOT VITA)
   if(TWILL_PERF)
     add_executable(twill_perf tests/perf/cases.cpp)
     target_link_libraries(twill_perf PRIVATE twill_core)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-      target_link_options(twill_perf PRIVATE
-        -Wl,--wrap=pthread_mutex_lock
-        -Wl,--wrap=pthread_cond_wait
-        -Wl,--wrap=pthread_cond_timedwait
-        -Wl,--wrap=nanosleep
-        -Wl,--wrap=sleep
-        -Wl,--wrap=usleep
-        -Wl,--wrap=sem_wait
-        -Wl,--wrap=read
-        -Wl,--wrap=write
-        -Wl,--wrap=open
-        -Wl,--wrap=close
-        -Wl,--wrap=fopen
-        -Wl,--wrap=fread
-        -Wl,--wrap=fwrite
-        -Wl,--wrap=fclose)
-    endif()
   endif()
 
   # Macro-oscillator lab: renders every engine to WAV and benchmarks them (milestone M1).

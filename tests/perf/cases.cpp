@@ -2770,16 +2770,20 @@ bool validate_realtime_roles(const char* label, const twill::perf::AuditMatrix& 
 struct RealtimeControls {
   std::string inject;
   void* allocated = nullptr;
+  void* c_allocated = nullptr;
   std::mutex lock;
   int fd = -1;
 
   RealtimeControls(const std::string& name, const std::string& expected_path) : inject(name) {
     if (inject.empty() || inject == "control-alloc" || inject == "control-free" ||
-        inject == "control-lock" || inject == "control-wait" || inject == "control-io") {
+        inject == "control-lock" || inject == "control-wait" || inject == "control-io" ||
+        inject == "control-malloc" || inject == "control-cfree" ||
+        inject == "control-size-mismatch") {
     } else {
       fail("realtime-audio: unknown injection %s", inject.c_str());
     }
     if (inject == "control-free") allocated = ::operator new(64);
+    if (inject == "control-cfree") c_allocated = std::malloc(64);
     if (inject == "control-io") {
       fd = ::open(expected_path.c_str(), O_RDONLY);
       if (fd < 0) fail("realtime-audio: cannot open %s for the I/O control", expected_path.c_str());
@@ -2788,6 +2792,7 @@ struct RealtimeControls {
 
   ~RealtimeControls() {
     if (allocated) ::operator delete(allocated);
+    if (c_allocated) std::free(c_allocated);
     if (fd >= 0) ::close(fd);
   }
 
@@ -2798,6 +2803,11 @@ struct RealtimeControls {
     } else if (inject == "control-free") {
       ::operator delete(allocated);
       allocated = nullptr;
+    } else if (inject == "control-malloc") {
+      c_allocated = std::malloc(64);
+    } else if (inject == "control-cfree") {
+      std::free(c_allocated);
+      c_allocated = nullptr;
     } else if (inject == "control-lock") {
       lock.lock();
       lock.unlock();
@@ -2814,6 +2824,10 @@ struct RealtimeControls {
     if (inject == "control-alloc" && allocated) {
       ::operator delete(allocated);
       allocated = nullptr;
+    }
+    if (inject == "control-malloc" && c_allocated) {
+      std::free(c_allocated);
+      c_allocated = nullptr;
     }
   }
 };
@@ -2942,7 +2956,8 @@ void realtime_safe_producer(SafeProducerArgs* args) {
   }
 }
 
-RealtimeResult run_realtime_safe(const RealtimeTape& tape, const std::vector<float>& direct_audio) {
+RealtimeResult run_realtime_safe(const RealtimeTape& tape, const std::vector<float>& direct_audio,
+                                 const std::string& inject) {
   const twill::Project project_a = make_realtime_project(0);
   const twill::Project project_b = make_realtime_project(1);
   std::unique_ptr<twill::Snapshot> snap_a = twill::build_snapshot(project_a, kRealtimeTracks, 1);
@@ -2991,6 +3006,8 @@ RealtimeResult run_realtime_safe(const RealtimeTape& tape, const std::vector<flo
     }
     {
       twill::perf::AuditRoleScope role(twill::perf::AuditRole::Callback);
+      if (inject == "control-size-mismatch" && index == kRealtimeSwapBlock)
+        twill::perf::record(twill::perf::AuditOp::PollFail, twill::perf::AuditSite::SafeDeviceSizeMismatch);
       size_t slot = 0;
       if (sem_trywait(&ready) != 0) {
         twill::perf::record(twill::perf::AuditOp::PollFail, twill::perf::AuditSite::SafeDeviceEmptyPoll);
@@ -3051,7 +3068,7 @@ void run_realtime_audio(const std::string& output_path, const std::string& tape_
   if (!expected_ok) fail("realtime-audio: the expected output %s is missing or unreadable", expected_path.c_str());
   std::vector<float> direct_audio;
   const RealtimeResult direct = run_realtime_direct(tape, direct_audio, expected_path, inject);
-  const RealtimeResult safe = run_realtime_safe(tape, direct_audio);
+  const RealtimeResult safe = run_realtime_safe(tape, direct_audio, inject);
   const bool direct_producer_allowed =
       validate_realtime_roles("direct producer", direct.audit, {twill::perf::AuditRole::Producer});
   const bool direct_helper_allowed =

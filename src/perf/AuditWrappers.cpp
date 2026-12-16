@@ -2,6 +2,8 @@
 #include "perf/RealtimeAudit.h"
 
 #include <cstdarg>
+#include <cstddef>
+#include <cstdlib>
 #include <cstdio>
 #include <ctime>
 #include <fcntl.h>
@@ -15,6 +17,57 @@ using twill::perf::AuditRole;
 using twill::perf::AuditSite;
 
 extern "C" {
+void* __real_malloc(size_t);
+void __real_free(void*);
+}
+
+namespace twill::perf {
+void* raw_heap_allocate(size_t size, size_t alignment) {
+  if (size == 0) size = 1;
+  if (alignment <= alignof(std::max_align_t)) return __real_malloc(size);
+  void* pointer = nullptr;
+  if (::posix_memalign(&pointer, alignment, size) != 0) return nullptr;
+  return pointer;
+}
+
+void raw_heap_free(void* pointer) noexcept { __real_free(pointer); }
+}
+
+extern "C" {
+void* __real_malloc(size_t);
+void* __wrap_malloc(size_t size) {
+  void* pointer = __real_malloc(size);
+  if (pointer) twill::perf::record(AuditOp::Allocation, AuditSite::Heap);
+  return pointer;
+}
+
+void* __real_calloc(size_t, size_t);
+void* __wrap_calloc(size_t count, size_t size) {
+  void* pointer = __real_calloc(count, size);
+  if (pointer) twill::perf::record(AuditOp::Allocation, AuditSite::Heap);
+  return pointer;
+}
+
+void* __real_realloc(void*, size_t);
+void* __wrap_realloc(void* pointer, size_t size) {
+  void* result = __real_realloc(pointer, size);
+  if (pointer && (result || size == 0)) twill::perf::record(AuditOp::Free, AuditSite::Heap);
+  if (result) twill::perf::record(AuditOp::Allocation, AuditSite::Heap);
+  return result;
+}
+
+void __real_free(void*);
+void __wrap_free(void* pointer) {
+  if (pointer) twill::perf::record(AuditOp::Free, AuditSite::Heap);
+  __real_free(pointer);
+}
+
+void __real__ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE(void*, void*);
+void __wrap__ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE(void* self, void* lock) {
+  twill::perf::record(AuditOp::BlockingWait, AuditSite::CondWait);
+  __real__ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE(self, lock);
+}
+
 int __real_pthread_mutex_lock(pthread_mutex_t*);
 int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
   twill::perf::record(AuditOp::BlockingLock, AuditSite::MutexLock);
