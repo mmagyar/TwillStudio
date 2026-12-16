@@ -85,6 +85,7 @@ bun /tmp/opencode/restore-vita20-orig.ts
 Open **Main menu → Performance benchmark** on the Vita with playback stopped.
 Choose **Normal** or **Stress** and **Low** or **Safe** with Left/Right.
 The buffer selection applies only to the benchmark.
+On a [paired Dev build](../BUILDING.md#vita-dev-diagnostics), use the existing `watch` and `stop` commands to monitor or cancel a menu run.
 Press **B** or **Start** to stop. The original editor, undo history and audio preference stay in place.
 
 - **Offline render** processes 393,216 frames (8.192 seconds at 48 kHz) without waiting for the device. Read `elapsed_us`, `realtime_x` and `late/renders`.
@@ -99,11 +100,38 @@ Press **B** or **Start** to stop. The original editor, undo history and audio pr
 4. Copy `ux0:/data/TwillStudio/benchmarks/run-*.txt` from the device. Dev builds use `ux0:/data/TwillDev/`. Each line contains space-separated `key=value` fields. Attach the raw reports and both revisions to the optimization ticket. Builds without Git metadata use the compile date and time as the build identifier.
 5. Pair only complete, non-calibration rows from the same device with matching workload version, level, tracks, script and action count, duration, clock, worker count, rates, mode, block size and queue depth. Compare each test separately. Report both counts and denominators side by side. For equal render totals, late reduction is `100 × (baseline late − candidate late) / baseline late`. For different output totals, compare empty fractions. For example, 12/384 to 9/384 is a 25% reduction. **Zero baseline late blocks give insufficient evidence of a reduction.** Report absolute counts when the baseline is zero.
 
+### Physical Vita repeatability check
+
+The Release runner at `6d2e582` ran twice per setting on the same Vita at 333 MHz.
+A scratch build selected menu actions automatically and used an isolated data folder.
+The VPK SHA-256 was `209fd208b2cc38bda2521db3eaed15a7973a8f35d6c52d008bd2bad733ef4e6a`.
+Each run processed 8.192 seconds at 48 kHz. Live runs applied 32 `scroll-pan-v1` actions.
+Safe used 1,024-frame blocks and three queued blocks. Low used 512-frame blocks with direct output.
+
+| Workload         | Metric                | Run 1     | Run 2     |
+| ---------------- | --------------------- | --------- | --------- |
+| Normal Safe      | Offline speed         | 2.858×    | 2.620×    |
+| Normal Safe      | Offline late          | 1/384     | 1/384     |
+| Normal Safe      | Live late             | 0/384     | 0/384     |
+| Normal Safe      | Empty callbacks       | 0/384     | 0/384     |
+| Stress 3 Safe    | Offline speed         | 1.187×    | 1.187×    |
+| Stress 3 Safe    | Offline late          | 7/384     | 4/384     |
+| Stress 3 Safe    | Live late             | 243/384   | 240/384   |
+| Stress 3 Safe    | Empty callbacks       | 9/393     | 8/392     |
+| Stress 2 Low     | Offline speed         | 0.940×    | 0.940×    |
+| Stress 2 Low     | Offline late          | 651/768   | 651/768   |
+| Stress 2 Low     | Live late             | 651/768   | 651/768   |
+| Stress 2 Low     | Empty callbacks       | 0/768     | 0/768     |
+
+Calibration saved Safe level 3 after 240 and 243 late renders and Low level 2 after 651 and 651.
+The table shows same-build variation. Low has no queue to run empty, so zero empty callbacks there cannot establish uninterrupted sound.
+
 ### Register a compiled workload
 
 Add an entry after Stress in `presets` in [Benchmark.cpp](../src/app/Benchmark.cpp).
 Give it a stable version, a project builder and a versioned action function.
 Follow [BenchmarkProjects.cpp](../src/app/BenchmarkProjects.cpp) to populate a fresh editor and submit the initial snapshot.
+Declare the builder as a friend in [App.h](../src/app/App.h) to access the sample caches and `sync_engine()`.
 The runner passes level zero to custom builders and calls the live action with a zero-based step.
 Bump the relevant version when the project or actions change. Compile the same entry into both builds.
 Use these measurements for [hardware comparisons](https://github.com/mmagyar/TwillStudio/issues/9).

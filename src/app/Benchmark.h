@@ -35,6 +35,9 @@ class Benchmark {
   explicit Benchmark(App& owner);
   void menu();
   bool active() const { return bool(editor_); }
+#ifdef TWILL_VITA_DEV
+  App& editor() { return *editor_; }
+#endif
   void frame(Canvas& canvas, bool cancel);
   void interrupt();
 

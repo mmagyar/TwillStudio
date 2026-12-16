@@ -40,6 +40,10 @@ bool private_address(const unsigned char* ip) {
 }
 }
 
+void reset_counters() {
+  played = render_us = blocks = last_us = helper_us = empty = 0;
+}
+
 void record(unsigned start, int frames, bool playing) {
   unsigned us = now() - start;
   last_us.store(us, std::memory_order_relaxed);
@@ -166,7 +170,7 @@ void Controller::invite() {
 }
 
 void Controller::send_status(const unsigned char* request, bool accepted) {
-  auto& e = app_.engine();
+  auto& e = app_.dev_engine();
   auto audio = app_.platform().audio_info();
   unsigned char packet[512]{};
   packet[0] = 'R';
@@ -187,7 +191,7 @@ void Controller::send_status(const unsigned char* request, bool accepted) {
 }
 
 void Controller::send_diagnostic(const unsigned char* request) {
-  if (app_.dev_benchmark || app_.engine().transport_active()) return;
+  if (app_.dev_benchmark || app_.benchmarking() || app_.engine().transport_active()) return;
   unsigned offset;
   std::memcpy(&offset, request + 26, 4);
   unsigned char data[21 + 1024];

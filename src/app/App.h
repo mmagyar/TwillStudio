@@ -212,6 +212,7 @@ class App {
   const std::string& message_text() const { return message_; }  // the last, for tests
   bool audio_ok() const { return audio_ok_; }
 #ifdef TWILL_VITA_DEV
+  Engine& dev_engine();
   bool dev_idle() const;
   bool dev_benchmark = false;
 #endif

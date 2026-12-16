@@ -421,6 +421,10 @@ void App::pump_loads() {
 }
 
 #ifdef TWILL_VITA_DEV
+Engine& App::dev_engine() {
+  return benchmarking() ? benchmark_->editor().engine() : engine();
+}
+
 bool App::dev_idle() const {
   const bool retiring = std::any_of(unused_samples_.begin(), unused_samples_.end(), [this](const auto& entry) {
     auto it = samples_.find(entry.first);

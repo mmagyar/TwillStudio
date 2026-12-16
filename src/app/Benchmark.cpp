@@ -8,6 +8,9 @@
 #include "app/ArrangementView.h"
 #include "app/BenchmarkProjects.h"
 #include "app/PresetLoader.h"
+#ifdef TWILL_VITA_DEV
+#include "platform/vita/Dev.h"
+#endif
 #ifdef __vita__
 #include <psp2/power.h>
 #endif
@@ -163,6 +166,9 @@ void Benchmark::prepare_editor(int level) {
   editor_->init_views();
   editor_->engine().locate(0);
   editor_->engine().play();
+#ifdef TWILL_VITA_DEV
+  dev::reset_counters();
+#endif
   started_us_ = platform_.micros();
   if (live_) {
     const bool ok = platform_.audio_open(rate, audio_.block_frames, [](void* user, float* buffer, int n) {
@@ -186,7 +192,13 @@ void Benchmark::render(float* out, int frames) {
     std::fill_n(out, 2 * frames, 0.f);
     return;
   }
+#ifdef TWILL_VITA_DEV
+  const auto begin = dev::now();
+#endif
   editor_->engine().render(out, frames, safe_);
+#ifdef TWILL_VITA_DEV
+  dev::record(begin, frames, editor_->engine().playing());
+#endif
   rendered_ += frames;
 }
 

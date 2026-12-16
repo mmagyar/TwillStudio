@@ -4014,6 +4014,18 @@ void test_stepped_param_names() {
   CHECK(std::fabs(twill::step_track_param(t, twill::kParamHarmonics, 0.5f, 1, false, 0.01f) - 0.51f) < 1e-5f);
 }
 
+std::map<std::string, std::string> benchmark_fields(const std::string& line) {
+  std::map<std::string, std::string> fields;
+  std::istringstream input(line);
+  std::string pair;
+  while (input >> pair) {
+    auto pos = pair.find('=');
+    CHECK(pos != std::string::npos);
+    fields[pair.substr(0, pos)] = pair.substr(pos + 1);
+  }
+  return fields;
+}
+
 void test_performance_benchmark() {
   UiDriver ui;
   auto& app = ui.app;
@@ -4057,13 +4069,7 @@ void test_performance_benchmark() {
   int complete = 0, interrupted = 0;
   for (auto& file : device.files) {
     if (file.first.find("benchmarks/run-") != 0) continue;
-    std::istringstream report(std::string(file.second.begin(), file.second.end()));
-    std::map<std::string, std::string> fields;
-    std::string pair;
-    while (report >> pair) {
-      auto pos = pair.find('=');
-      if (pos != std::string::npos) fields[pair.substr(0, pos)] = pair.substr(pos + 1);
-    }
+    auto fields = benchmark_fields(std::string(file.second.begin(), file.second.end()));
     if (fields["status"] == "complete") {
       ++complete;
       CHECK(std::atoi(fields["renders"].c_str()) == calls);
@@ -4094,6 +4100,7 @@ void test_benchmark_calibration() {
   CHECK(quiet.exhausted());
 }
 
+#ifndef __EMSCRIPTEN__
 void test_benchmark_both() {
   struct Device : twill::NullPlatform {
     unsigned drained = 0;
@@ -4104,6 +4111,8 @@ void test_benchmark_both() {
   twill::App app(device);
   twill::Canvas screen;
   screen.resize(960, 544);
+  device.write_file("benchmarks/stress-v1-safe.txt", {'3'});
+  device.write_file("benchmarks/stress-v1-low.txt", {'6'});
   app.start();
   app.frame({}, screen);
   app.open_benchmark();
@@ -4124,6 +4133,8 @@ void test_benchmark_both() {
     app.frame(state, screen);
     app.frame({}, screen);
   };
+  select("Workload");
+  tap(twill::kRight);
   select("Audio buffer");
   tap(twill::kRight);
   select("Run both");
@@ -4153,13 +4164,9 @@ void test_benchmark_both() {
     std::istringstream report(std::string(file.second.begin(), file.second.end()));
     std::string line;
     while (std::getline(report, line)) {
-      std::istringstream stream(line);
-      std::string pair;
-      std::map<std::string, std::string> fields;
-      while (stream >> pair) {
-        auto pos = pair.find('=');
-        fields[pair.substr(0, pos)] = pair.substr(pos + 1);
-      }
+      auto fields = benchmark_fields(line);
+      CHECK(fields["level"] == "3");
+      CHECK(fields["tracks"] == fields["level"]);
       CHECK(fields["status"] == "complete");
       CHECK(std::atoi(fields["renders"].c_str()) == int(expected));
       if (++rows == 1) {
@@ -4174,6 +4181,7 @@ void test_benchmark_both() {
   CHECK(rows == 2);
   app.stop();
 }
+#endif
 
 void test_ui_settings_order() {
   UiDriver ui;
@@ -7138,7 +7146,9 @@ int main(int argc, char** argv) {
       {"chiptune_arpeggio", test_chiptune_arpeggio},
       {"performance_benchmark", test_performance_benchmark},
       {"benchmark_calibration", test_benchmark_calibration},
+#ifndef __EMSCRIPTEN__
       {"benchmark_both", test_benchmark_both},
+#endif
       {"ui_settings_order", test_ui_settings_order},
       {"ui_arrange_stretch_extends", test_ui_arrange_stretch_extends},
       {"ui_arrange_repeat_preview", test_ui_arrange_repeat_preview},
