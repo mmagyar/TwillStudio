@@ -86,7 +86,10 @@ void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, M
     voices[i]->render_span(*params[i], nullptr, &pending[i], repeat);
     active[i] = voices[i]->voice_;
   }
-  waves.render(active, pending, count, gl, gr, left, right, peak);
+  if (count == 4) waves.render<4>(active, pending, gl, gr, left, right, peak);
+  else if (count == 3) waves.render<3>(active, pending, gl, gr, left, right, peak);
+  else if (count == 2) waves.render<2>(active, pending, gl, gr, left, right, peak);
+  else waves.render<1>(active, pending, gl, gr, left, right, peak);
 }
 #endif
 

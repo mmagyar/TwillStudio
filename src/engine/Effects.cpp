@@ -77,6 +77,8 @@ Effects::Effects()
   init_reverb(reverbs_->lofi, reverbs_->lofi_mem);
   std::fill(std::begin(lim_need_), std::end(lim_need_), 1.0f);
   std::fill(std::begin(lim_hold_), std::end(lim_hold_), 1.0f);
+  chorus_quiet_ = kChorusFrames + 1;
+  reverb_quiet_ = 48000;
 }
 
 Effects::~Effects() = default;
@@ -194,46 +196,106 @@ void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
       return;
     }
   }
+  if (m.limiter && target == 1.0f && master_gain_ == 1.0f) {
+    if (!lim_constant_ && lim_window_min_ == 1.0f) {
+      const float next_release = lim_release_ + (1.0f - lim_release_) * release;
+      if (next_release == lim_release_) {
+        bool all = true;
+        for (int k = 0; k <= L; ++k)
+          if (k < L && lim_hold_[k] != lim_release_) { all = false; break; }
+        if (all) {
+          float sum = 0.0f;
+          for (int k = 0; k < L; ++k) sum += lim_hold_[k];
+          if (sum == lim_hold_sum_) lim_constant_ = true;
+        }
+      }
+    }
+    if (lim_constant_) {
+      bool quiet = true;
+      for (int i = 0; i < n; ++i) {
+        const float peak = std::max(std::fabs(io[2 * i]), std::fabs(io[2 * i + 1]));
+        if (peak > kCeiling) { quiet = false; break; }
+      }
+      if (quiet) {
+        const float gain = lim_hold_sum_ / L;
+        float* const audio = lim_audio_;
+        int pos = lim_pos_;
+        for (int i = 0; i < n; ++i) {
+          const float l = io[2 * i], r = io[2 * i + 1];
+          const float out_l = audio[2 * pos], out_r = audio[2 * pos + 1];
+          audio[2 * pos] = l;
+          audio[2 * pos + 1] = r;
+          io[2 * i] = std::max(-1.0f, std::min(1.0f, out_l * gain));
+          io[2 * i + 1] = std::max(-1.0f, std::min(1.0f, out_r * gain));
+          if (++pos == L) pos = 0;
+        }
+        lim_pos_ = pos;
+        lim_need_pos_ = (lim_need_pos_ + n) % (L + 1);
+        return;
+      }
+      lim_constant_ = false;
+    }
+  } else {
+    lim_constant_ = false;
+  }
+  float gain_state = master_gain_;
+  bool unity = unity_history_;
+  float release_state = lim_release_;
+  float hold_sum = lim_hold_sum_;
+  float window_min = lim_window_min_;
+  int pos = lim_pos_;
+  int need_pos = lim_need_pos_;
+  float* const need = lim_need_;
+  float* const hold = lim_hold_;
+  float* const audio = lim_audio_;
   for (int i = 0; i < n; ++i) {
-    master_gain_ += (target - master_gain_) * level_glide;
-    const float l = io[2 * i] * master_gain_, r = io[2 * i + 1] * master_gain_;
-    // The gain this frame needs, and the least any frame in the look-ahead window needs.
+    gain_state += (target - gain_state) * level_glide;
+    const float l = io[2 * i] * gain_state, r = io[2 * i + 1] * gain_state;
     const float peak = std::max(std::fabs(l), std::fabs(r));
-    const float expired = lim_need_[lim_need_pos_];
+    const float expired = need[need_pos];
     const float added = peak > kCeiling ? kCeiling / peak : 1.0f;
-    if (added < 1) unity_history_ = false;
-    lim_need_[lim_need_pos_] = added;
-    lim_need_pos_ = (lim_need_pos_ + 1) % (L + 1);
-    if (added <= lim_window_min_) lim_window_min_ = added;
-    else if (expired == lim_window_min_) lim_window_min_ = *std::min_element(std::begin(lim_need_), std::end(lim_need_));
-    const float need = lim_window_min_;
-    // Down at once, back up over the release time; then averaged over the window, so the gain
-    // has eased all the way down by the time the loudest frame leaves the delay line.
-    lim_release_ = need < lim_release_ ? need : lim_release_ + (need - lim_release_) * release;
-    lim_hold_sum_ += lim_release_ - lim_hold_[lim_pos_];
-    lim_hold_[lim_pos_] = lim_release_;
-    const float gain = lim_hold_sum_ / L;
-    const float out_l = lim_audio_[2 * lim_pos_], out_r = lim_audio_[2 * lim_pos_ + 1];
-    lim_audio_[2 * lim_pos_] = l;
-    lim_audio_[2 * lim_pos_ + 1] = r;
+    if (added < 1) {
+      unity = false;
+      lim_constant_ = false;
+    }
+    need[need_pos] = added;
+    if (++need_pos == L + 1) need_pos = 0;
+    if (added <= window_min) {
+      window_min = added;
+    } else if (expired == window_min) {
+      float m = need[0];
+      for (int k = 1; k <= L; ++k)
+        if (need[k] < m) m = need[k];
+      window_min = m;
+    }
+    const float need_gain = window_min;
+    release_state = need_gain < release_state ? need_gain : release_state + (need_gain - release_state) * release;
+    hold_sum += release_state - hold[pos];
+    hold[pos] = release_state;
+    const float gain = hold_sum / L;
+    const float out_l = audio[2 * pos], out_r = audio[2 * pos + 1];
+    audio[2 * pos] = l;
+    audio[2 * pos + 1] = r;
     if (m.limiter) {
-#ifdef TWILL_VITA_NEON
-      const auto pair = vmul_n_f32(float32x2_t{out_l, out_r}, gain);
-      vst1_f32(io + 2 * i, vmax_f32(vdup_n_f32(-1), vmin_f32(vdup_n_f32(1), pair)));
-#else
       io[2 * i] = std::max(-1.0f, std::min(1.0f, out_l * gain));
       io[2 * i + 1] = std::max(-1.0f, std::min(1.0f, out_r * gain));
-#endif
     } else {
       io[2 * i] = fast_tanh(out_l);
       io[2 * i + 1] = fast_tanh(out_r);
     }
-    if (++lim_pos_ == L) {
-      lim_pos_ = 0;
-      lim_hold_sum_ = 0;  // re-add now and then, so rounding can't drift
-      for (float g : lim_hold_) lim_hold_sum_ += g;
+    if (++pos == L) {
+      pos = 0;
+      hold_sum = 0;
+      for (int k = 0; k < L; ++k) hold_sum += hold[k];
     }
   }
+  master_gain_ = gain_state;
+  unity_history_ = unity;
+  lim_release_ = release_state;
+  lim_hold_sum_ = hold_sum;
+  lim_window_min_ = window_min;
+  lim_pos_ = pos;
+  lim_need_pos_ = need_pos;
 }
 
 namespace {
@@ -257,12 +319,13 @@ bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, in
       (!delay_pristine_ && !delay_asleep_)) return false;
   const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
   const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * kRate);
+  if (delay_time_ <= 0) delay_time_ = target;
   if (target != delay_time_) return false;
   comp_gr_db_ = 0;
   const float step = (0.1f + m.chorus_rate * 2.9f) / kRate * float(frames);
   for (int i = 0; i < grids; ++i) {
     chorus_phase_ += step;
-    chorus_phase_ -= std::floor(chorus_phase_);
+    if (chorus_phase_ >= 1.0f) chorus_phase_ -= 1.0f;
     if (delay_quiet_ <= kDelayFrames) delay_quiet_ += frames;
     else if (!delay_asleep_) {
       delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;
@@ -287,7 +350,7 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
     if (chorus_quiet_ > kChorusFrames + n) {
       // Asleep: the ring holds only silence. Keep time moving, so waking up sounds the same.
       chorus_phase_ += step * float(n);
-      chorus_phase_ -= std::floor(chorus_phase_);
+      if (chorus_phase_ >= 1.0f) chorus_phase_ -= 1.0f;
       chorus_pos_ = (chorus_pos_ + n) % kChorusFrames;
     } else {
       float s = std::sin(6.2831853f * chorus_phase_), c = std::cos(6.2831853f * chorus_phase_);

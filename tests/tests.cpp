@@ -36,6 +36,7 @@
 #include "app/ClockFollower.h"
 #include "app/SongNames.h"
 #include "app/MidiSender.h"
+#include "engine/Dispatch.h"
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "engine/PlaitsVoice.h"
@@ -1757,6 +1758,96 @@ void test_send_effects() {
 
 // Helper threads rendering voices change nothing: the demo song with a second Chords and Pad, sends
 // on, renders the same, sample for sample, with none, one and three, at two callback sizes.
+void test_subdivision_dispatch() {
+  using namespace twill::dispatch;
+  const int voice_costs[8] = {576, 448, 384, 384, 192, 128, 64, 64};
+  SubdivisionJob jobs[9];
+  for (int i = 0; i < 8; ++i) jobs[i] = SubdivisionJob{WorkKind::Voice, voice_costs[i], 64, 0};
+  jobs[8] = SubdivisionJob{WorkKind::Mix, 64 * 8 * kMixVoiceBlockTickCost, 64, 8};
+  auto validate = [&](int job_count, int lanes, const SubdivisionJob* input,
+                      const SubdivisionBatchResult& result) {
+    std::vector<std::vector<int>> covered(static_cast<size_t>(job_count));
+    std::vector<int64_t> costs(static_cast<size_t>(job_count), 0);
+    for (int j = 0; j < job_count; ++j) {
+      covered[size_t(j)].assign(size_t(input[j].blocks), 0);
+      for (const SubjobLedgerEntry& e : result.ledger)
+        if (e.job == j) {
+          CHECK(e.end - e.start == e.cost);
+          CHECK(e.start >= 0 && e.end <= result.ticks);
+          CHECK(e.lane >= 0 && e.lane < lanes);
+          costs[size_t(j)] += e.cost;
+          for (int b = e.block_start; b < e.block_start + e.block_count; ++b) {
+            CHECK(b >= 0 && b < input[j].blocks);
+            CHECK(covered[size_t(j)][size_t(b)] == 0);
+            covered[size_t(j)][size_t(b)] = 1;
+          }
+        }
+      CHECK(costs[size_t(j)] == input[j].cost);
+      for (int seen : covered[size_t(j)]) CHECK(seen == 1);
+    }
+    int64_t useful = 0;
+    for (int j = 0; j < job_count; ++j) useful += input[j].cost;
+    CHECK(result.useful == useful);
+    CHECK(result.idle == int64_t(lanes) * result.ticks - result.useful);
+    CHECK(result.sync == result.claim_attempts + result.completion_publications + result.barrier_arrivals +
+                            result.wake_notifications);
+  };
+  const SubdivisionBatchResult merged = schedule_subdivision_batch(jobs, 9, 3, ScheduleKind::Merged);
+  const SubdivisionBatchResult cand = schedule_subdivision_batch(jobs, 9, 3, ScheduleKind::Subdivision);
+  validate(9, 3, jobs, merged);
+  validate(9, 3, jobs, cand);
+  CHECK(cand.ticks * 100 <= merged.ticks * 70);
+  CHECK(cand.idle * 2 <= merged.idle);
+  CHECK(cand.sync * 2 <= merged.sync);
+  CHECK(cand.claim_attempts == 0 && cand.completion_publications == 0);
+  CHECK(cand.barrier_arrivals == 6 && cand.wake_notifications == 1);
+  const SubdivisionBatchResult serial = schedule_subdivision_batch(jobs, 9, 1, ScheduleKind::Subdivision);
+  CHECK(serial.ticks == serial.useful);
+  CHECK(serial.sync == 0);
+  validate(9, 1, jobs, serial);
+  const SubdivisionBatchResult two_lanes = schedule_subdivision_batch(jobs, 9, 2, ScheduleKind::Subdivision);
+  CHECK(two_lanes.ticks > cand.ticks);
+  validate(9, 2, jobs, two_lanes);
+  SubdivisionJob uneven[3] = {{WorkKind::Voice, 17, 17, 0}, {WorkKind::Voice, 17, 17, 0},
+                              {WorkKind::Mix, 17 * 2 * kMixVoiceBlockTickCost, 17, 2}};
+  const SubdivisionBatchResult odd = schedule_subdivision_batch(uneven, 3, 3, ScheduleKind::Subdivision);
+  validate(3, 3, uneven, odd);
+  int mix_entries = 0;
+  for (const SubjobLedgerEntry& e : odd.ledger)
+    if (e.kind == WorkKind::Mix) {
+      ++mix_entries;
+      CHECK(e.block_count == 3 || e.block_count == 2);
+    }
+  CHECK(mix_entries == 6);
+}
+
+void test_subdivision_worker_plan() {
+  twill::Project p;
+  p.tempo = 120;
+  for (int i = 0; i < 2; ++i) {
+    twill::Track t;
+    t.macro.engine = 8;
+    t.voices = 1;
+    t.level = 0.1f;
+    p.tracks.push_back(t);
+  }
+  twill::Engine reference(8);
+  reference.start_workers(0, nullptr, nullptr, true);
+  reference.submit(twill::build_snapshot(p, 8, 1));
+  for (int track = 0; track < 2; ++track) reference.live_note(track, uint8_t(60 + track * 4), 100);
+  twill::Engine helped(8);
+  helped.start_workers(2, nullptr, nullptr, true);
+  helped.submit(twill::build_snapshot(p, 8, 1));
+  for (int track = 0; track < 2; ++track) helped.live_note(track, uint8_t(60 + track * 4), 100);
+  std::vector<float> expected(768 * 2), actual(768 * 2);
+  reference.render(expected.data(), 768);
+  helped.render(actual.data(), 768);
+  CHECK(expected == actual);
+  double energy = 0;
+  for (float x : expected) energy += double(x) * x;
+  CHECK(energy > 0.01);
+}
+
 void test_worker_threads_same_output() {
   twill::NullPlatform pl;
   twill::App app{pl};
@@ -6863,6 +6954,8 @@ int main(int argc, char** argv) {
       {"delay_width", test_delay_width},
       {"batch_note_boundaries", test_batch_note_boundaries},
       {"worker_threads_same_output", test_worker_threads_same_output},
+      {"subdivision_dispatch", test_subdivision_dispatch},
+      {"subdivision_worker_plan", test_subdivision_worker_plan},
       {"delay_divisions", test_delay_divisions},
       {"effect_automation", test_effect_automation},
       {"midi_parser", test_midi_parser},

@@ -50,61 +50,31 @@ class Ensemble {
     engine_.Init(buffer);
     phase_1_ = 0;
     phase_2_ = 0;
+#ifdef TWILL_VITA_NEON
+    for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
+    cached_depth_ = -1.0f;
+    ring_pos_ = 0;
+#endif
   }
   
   void Reset() {
     engine_.Clear();
+#ifdef TWILL_VITA_NEON
+    for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
+    cached_depth_ = -1.0f;
+    ring_pos_ = 0;
+#endif
   }
   
   void Process(float* left, float* right, size_t size) {
+#ifdef TWILL_VITA_NEON
+    ProcessNeon(left, right, size);
+#else
     typedef E::Reserve<511, E::Reserve<511> > Memory;
     E::DelayLine<Memory, 0> line_l;
     E::DelayLine<Memory, 1> line_r;
     E::Context c;
-    
-#ifdef TWILL_VITA_NEON
-    static_assert(decltype(line_r)::base == 512);
-    const float dry_amount = 1.0f - amount_ * 0.5f;
-    const float a = depth_ * 160.0f;
-    const float b = depth_ * 16.0f;
-    constexpr uint32_t shift = 32 - kSineLUTBits;
-    uint32_t previous[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
-    float fraction[3];
-    int integral[3];
-    float32x2_t older[3];
-    for (size_t j = 0; j < size; ++j) {
-      engine_.Start(&c);
-      c.Read(left[j]);
-      c.Write(line_l, 0.0f);
-      c.Read(right[j]);
-      c.Write(line_r, 0.0f);
-      phase_1_ += 67289;
-      phase_2_ += 589980;
-      auto tap = [&](int k, uint32_t step) {
-        uint32_t slow = (phase_1_ + step) >> shift;
-        uint32_t fast = (phase_2_ + step) >> shift;
-        uint32_t key = (slow << kSineLUTBits) | fast;
-        if (key != previous[k]) {
-          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + 192.0f;
-          integral[k] = int(offset);
-          fraction[k] = offset - float(integral[k]);
-          older[k] = c.StereoPair(integral[k] + 1);
-          previous[k] = key;
-        }
-        auto curr = c.StereoPair(integral[k]);
-        auto val = vmla_n_f32(curr, vsub_f32(older[k], curr), fraction[k]);
-        older[k] = curr;
-        return val;
-      };
-      auto wet = vmul_n_f32(tap(0, 0), 0.33f);
-      wet = vmla_n_f32(wet, tap(1, 1417339207u), 0.33f);
-      wet = vmla_n_f32(wet, vrev64_f32(tap(2, 2834678415u)), 0.33f);
-      auto dry = float32x2_t{left[j], right[j]};
-      auto mix = vmla_n_f32(vmul_n_f32(wet, amount_), dry, dry_amount);
-      left[j] = mix[0];
-      right[j] = mix[1];
-    }
-#else
+
     while (size--) {
       engine_.Start(&c);
       float dry_amount = 1.0f - amount_ * 0.5f;
@@ -154,7 +124,58 @@ class Ensemble {
     }
 #endif
   }
-  
+#ifdef TWILL_VITA_NEON
+  __attribute__((noinline)) void ProcessNeon(float* left, float* right, size_t size) {
+    typedef E::Reserve<511, E::Reserve<511> > Memory;
+    E::DelayLine<Memory, 0> line_l;
+    E::DelayLine<Memory, 1> line_r;
+    E::Context c;
+
+    static_assert(decltype(line_r)::base == 512);
+    const float dry_amount = 1.0f - amount_ * 0.5f;
+    const float a = depth_ * 160.0f;
+    const float b = depth_ * 16.0f;
+    constexpr uint32_t shift = 32 - kSineLUTBits;
+    if (depth_ != cached_depth_) {
+      for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
+      cached_depth_ = depth_;
+    }
+    float* const ring = engine_.raw_buffer();
+    int32_t rp = ring_pos_;
+    for (size_t j = 0; j < size; ++j) {
+      rp = (rp - 1) & 511;
+      const float left_in = left[j];
+      const float right_in = right[j];
+      vst1_f32(ring + 2 * rp, float32x2_t{left_in, right_in});
+      phase_1_ += 67289;
+      phase_2_ += 589980;
+      auto tap = [&](int k, uint32_t step) {
+        uint32_t slow = (phase_1_ + step) >> shift;
+        uint32_t fast = (phase_2_ + step) >> shift;
+        uint32_t key = (slow << kSineLUTBits) | fast;
+        if (key != previous_[k]) {
+          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + 192.0f;
+          integral_[k] = int(offset);
+          fraction_[k] = offset - float(integral_[k]);
+          older_[k] = vld1_f32(ring + 2 * ((rp + integral_[k] + 1) & 511));
+          previous_[k] = key;
+        }
+        auto curr = vld1_f32(ring + 2 * ((rp + integral_[k]) & 511));
+        auto val = vmla_n_f32(curr, vsub_f32(older_[k], curr), fraction_[k]);
+        older_[k] = curr;
+        return val;
+      };
+      auto wet = vmul_n_f32(tap(0, 0), 0.33f);
+      wet = vmla_n_f32(wet, tap(1, 1417339207u), 0.33f);
+      wet = vmla_n_f32(wet, vrev64_f32(tap(2, 2834678415u)), 0.33f);
+      auto dry = float32x2_t{left_in, right_in};
+      auto mix = vmla_n_f32(vmul_n_f32(wet, amount_), dry, dry_amount);
+      left[j] = mix[0];
+      right[j] = mix[1];
+    }
+    ring_pos_ = rp;
+  }
+#endif
   inline void set_amount(float amount) {
     amount_ = amount;
   }
@@ -171,6 +192,14 @@ class Ensemble {
   
   uint32_t phase_1_;
   uint32_t phase_2_;
+#ifdef TWILL_VITA_NEON
+  uint32_t previous_[3];
+  float fraction_[3];
+  int integral_[3];
+  float32x2_t older_[3];
+  float cached_depth_ = -1.0f;
+  int32_t ring_pos_ = 0;
+#endif
   
   DISALLOW_COPY_AND_ASSIGN(Ensemble);
 };

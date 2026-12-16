@@ -276,6 +276,10 @@ class FxEngine {
     lfo_[index].template Init<stmlib::COSINE_OSCILLATOR_APPROXIMATE>(frequency * 32.0f);
   }
   
+#ifdef TWILL_VITA_NEON
+  T* raw_buffer() { return buffer_; }
+  int32_t& raw_write_ptr() { return write_ptr_; }
+#endif
   inline void Start(Context* c) {
     --write_ptr_;
     if (write_ptr_ < 0) {

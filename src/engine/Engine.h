@@ -246,7 +246,32 @@ class Engine {
   int task_count() const { return n_jobs_; }
 #endif
   void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
+  void render_task_range(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int end);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
+  void render_span_chunk(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int end);
+#ifndef TWILL_VITA_NEON
+  struct SubdivisionTask {
+    int task = 0;
+    int block_start = 0;
+    int block_count = 0;
+  };
+  static constexpr int kMaxPlanLanes = 8;
+  bool subdivision_eligible() const;
+  void render_subdivision_jobs(int n, bool grid_start, bool grid_end, float glide_step);
+  void run_subdivision_helper(int lane, uint64_t generation);
+  void render_parallel_mix_tile(int block_start, int block_count);
+  std::vector<SubdivisionTask> plan_voice_lanes_[kMaxPlanLanes];
+  std::vector<SubdivisionTask> plan_mix_lanes_[kMaxPlanLanes];
+  bool parallel_mix_ready_ = false;
+  uint64_t plan_generation_ = 0;
+  std::atomic<uint64_t> plan_lane_generation_[kMaxPlanLanes] = {};
+  std::atomic<uint64_t> plan_phase1_ready_{0};
+  std::atomic<int> plan_phase0_done_{0};
+  std::atomic<int> plan_phase1_done_{0};
+  std::vector<float> parallel_mix_;
+  std::vector<float> parallel_peaks_;
+  std::vector<int> parallel_active_;
+#endif
   void estimate_task_costs(int tasks);
   int voice_cost(int job) const;
 #ifdef TWILL_PERF_COUNTERS
@@ -265,7 +290,14 @@ class Engine {
   // this one by mistake, or lose one.
   void render_jobs();
   void claim_jobs();
+#ifdef TWILL_VITA_NEON
+  void run_voice_chunks();
+  void run_mix_tiles();
+  void render_mix_tile(int tile, int start, int end);
   void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow);
+#else
+  void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
+#endif
   // A helper with nothing to take spins this long for more, then sleeps until there is some.
   static constexpr int kHelperSpinUs = 200;
   bool work_waiting() const;
@@ -277,6 +309,30 @@ class Engine {
   std::atomic<float> job_glide_{0};
   alignas(64) std::atomic<uint64_t> job_state_{0};  // block << 32 | count << 16 | next
   alignas(64) std::atomic<int> job_done_{0};
+#ifdef TWILL_VITA_NEON
+  static constexpr int kChunkSlots = 128;
+  static constexpr int kChunkGrids = 16;
+  static constexpr int kMixTile = 8;
+  int chunk_count_ = 0;
+  int chunk_task_[kChunkSlots] = {};
+  int chunk_chunk_[kChunkSlots] = {};
+  std::atomic<int> chunk_next_[kChunkSlots];
+  alignas(64) std::atomic<uint64_t> chunk_ready_[2];
+  alignas(64) std::atomic<int> chunk_tasks_done_{0};
+  alignas(64) std::atomic<int> chunk_arrived_{0};
+  alignas(64) std::atomic<uint64_t> chunk_epoch_{0};
+  uint64_t chunk_epoch_counter_ = 0;
+  std::vector<float> parallel_mix_;
+  std::vector<float> parallel_mix_peaks_;
+  std::vector<float> parallel_tile_peaks_;
+  std::vector<int> parallel_tile_active_;
+  int mix_tile_count_ = 0;
+  alignas(64) std::atomic<int> mix_next_{0};
+  alignas(64) std::atomic<int> mix_arrived_{0};
+  alignas(64) std::atomic<uint64_t> mix_epoch_{0};
+  uint64_t mix_epoch_counter_ = 0;
+  bool mix_parallel_ok_ = false;
+#endif
   alignas(64) std::atomic<bool> in_callback_{false};
   std::atomic<bool> quit_workers_{false};
   std::mutex wake_mutex_;
@@ -346,7 +402,7 @@ class Engine {
   std::atomic<float> comp_gr_{0};
   std::atomic<float> load_avg_{0}, load_peak_{0}, load_max_{0};
   std::atomic<uint32_t> late_{0};
-  void render_block(float* out, int frames);
+  void render_block(float* out, int frames, int64_t wall_us);
   Observer* observer_ = nullptr;
 #ifdef TWILL_PERF_COUNTERS
   perf::TraceRecorder* trace_ = nullptr;

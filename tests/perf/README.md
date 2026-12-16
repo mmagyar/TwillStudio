@@ -148,6 +148,51 @@ Each tape line is the deterministic cost estimate from a preceding unmeasured id
 - `dispatch-expected.txt` is the independent expected output; the output digest and all integer counters
   gate the case. Elapsed time, host cycles and thread scheduling are not recorded.
 
+The rank 01 `subdivision` case adds two frozen workloads and a subdivision scheduler shared by the replay
+and production `Engine`.
+The tapes were captured from real `Engine` renders in 768-frame callbacks: 100 batches of 64 grid blocks each
+on dry tracks with 8 dense voices on 3 lanes (`dense3`), 8 dense voices on 6 lanes (`dense6`),
+16 sampler tracks on 3 lanes (`dry3`) and 16 sampler tracks on 6 lanes (`dry6`).
+Each run recaptures the production task costs and batch spans and requires them to match the frozen tape exactly.
+
+- `subdivision-tape.txt` holds the dense and dry batches. A batch line is
+  `batch <blocks> <voices> <job cost>...`: one voice job per line cost plus one dry mix job over all voices.
+  Dense voice jobs use weights `9, 7, 6, 6, 3, 2, 1, 1` multiplied by the 64-block span; dry jobs use 16 sampler voices of weight 1.
+- The frozen primitive costs are one tick per voice-block weight, two ticks per voice-block of dry mixing,
+  one tick per executed atomic claim attempt, one tick per split subjob, one tick per merged job,
+  and one tick per synchronization event (claim attempt, completion publication, barrier arrival or wake notification).
+  The split, merge, claim, publication, barrier and wake work is charged to the lane that executes it.
+- The merged reference keeps each voice job whole and uses the existing cost-aware adaptive claim order.
+  Contended claim attempts that fail are counted and charged one tick, then retried on the next tick.
+  The mixed reference reproduces the production render barrier and serial mix on the render lane.
+  The serial fallback handles one lane, one voice job and totals at most eight voice ticks.
+- The candidate statically assigns whole voice jobs with longest-processing-time lanes, then splits the dry
+  mix job into `min(blocks, 2 × lanes)` contiguous block tiles, including uneven final tiles at spans not divisible
+  by the tile count. The planner charges split, merge, per-subjob assignment, wake and barrier work;
+  lanes execute only their assigned lists, with no atomic claim attempt or completion publication.
+  Mix tiles run after the voice barrier on all lanes and preserve per-sample voice accumulation order.
+- The full reference ledger is frozen in `subdivision-expected.txt` together with the critical-path and total-work lower bounds.
+  Every candidate run validates that the ledger covers every block of every job exactly once, every subjob cost and
+  mix primitive cost matches, lane intervals do not overlap, mix subjobs start after their voice dependencies and idle/sync totals are consistent.
+  The production render renders dense and dry projects with 0, 1, 2 and 5 helpers, requires every sample buffer to match the serial buffer,
+  and matches the fixed mix-order digest with serial rendering. No helpers is the serial fallback, one helper exercises a missing helper,
+  and five helpers exercises six lanes. Helper lanes check the worker shutdown flag between assigned voice tasks and while
+  waiting for the mix phase, so shutdown does not leave a helper spinning on outstanding plan work.
+- The reference limits were frozen at revision `70d2559` with the same measurement adapter.
+  Each combination reports ticks, idle lane-ticks and synchronization events independently:
+
+| Combination | Reference ticks | Allowed ticks | Candidate ticks | Reference idle | Allowed idle | Candidate idle | Reference sync | Allowed sync | Candidate sync | Ticks lower bound |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dense3` | 180,000 | 126,000 | 114,300 | 213,600 | 106,800 | 16,500 | 2,300 | 1,150 | 700 | 108,800 |
+| `dense6` | 160,400 | 112,280 | 78,700 | 636,000 | 318,000 | 145,800 | 3,800 | 1,900 | 1,300 | 59,200 |
+| `dry3` | 243,800 | 170,660 | 111,900 | 424,200 | 212,100 | 28,500 | 2,300 | 1,150 | 700 | 102,400 |
+| `dry6` | 225,100 | 157,570 | 58,700 | 1,043,400 | 521,700 | 45,000 | 4,800 | 2,400 | 1,300 | 51,200 |
+
+  The limits require `candidate ticks × 100 ≤ reference ticks × 70`, `candidate idle × 2 ≤ reference idle`
+  and `candidate sync × 2 ≤ reference sync` for each combination without averaging.
+  The checker accepts the largest passing integer and rejects one unit more for every metric.
+- The reference baseline is `tests/perf/references/01/subdivision.json`.
+
 ## The rank 02 cases
 
 The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation and edge comparison.
@@ -275,6 +320,27 @@ The canonical result includes one FNV-1a digest per workload over both oscillato
 | `engine_demo_costs_match` | boolean | captured production costs equal the frozen Demo tape |
 | `engine_order_match` | boolean | captured production order equals the cost-aware policy |
 | `ledger_entries` | job | candidate ledger rows written across every scenario |
+| `reference_<combination>_ticks` | tick | merged fixed-job scheduler ticks for `dense3`, `dense6`, `dry3` or `dry6` |
+| `reference_<combination>_idle` | lane_tick | merged schedule available lane-ticks minus useful primitive ticks |
+| `reference_<combination>_sync` | sync_event | merged atomic claims, completion publications, barriers and wakes |
+| `reference_<combination>_claims` | claim_attempt | merged atomic claim attempts including deterministic failures |
+| `reference_<combination>_publications` | completion_publication | merged group completion publications |
+| `reference_<combination>_barriers` | barrier_arrival | merged lane barrier arrivals |
+| `reference_<combination>_wakes` | wake_notification | merged wake notifications |
+| `bound_<combination>_ticks` | tick | sum of per-batch total-work and critical-path lower bounds |
+| `<combination>_ticks` | tick | candidate completion ticks summed over 100 batches |
+| `<combination>_idle` | lane_tick | candidate available lane-ticks minus useful primitive ticks |
+| `<combination>_sync` | sync_event | candidate synchronization events summed over 100 batches |
+| `<combination>_candidate_claims` | claim_attempt | candidate atomic claim attempts (reported) |
+| `<combination>_candidate_publications` | completion_publication | candidate completion publications (reported) |
+| `<combination>_candidate_barriers` | barrier_arrival | candidate barrier arrivals (reported) |
+| `<combination>_candidate_wakes` | wake_notification | candidate wake notifications (reported) |
+| `<combination>_ledger` | ledger_entry | candidate subjob ledger rows (reported) |
+| `serial_fallback_ticks` | tick | dense workload on one lane with no helpers |
+| `missing_helper_valid` | boolean | dry workload with two active lanes completes its full ledger |
+| `uneven_tile_batches` | batch | batches whose mix tile block counts differ |
+| `reference_ledger_entries` | ledger_entry | frozen merged ledger rows |
+| `candidate_ledger_entries` | ledger_entry | candidate subjob ledger rows (reported) |
 
 ## Result files
 
@@ -327,7 +393,8 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs fourteen mutations through the same comparison path and requires each to be rejected with concrete expected and actual values:
+`./tools/perf selfcheck` runs twenty-two mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+It also runs one `subdivision-at-limit` control and requires the largest passing integer for every metric to be accepted:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
@@ -345,6 +412,14 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 | Missing pluck tape | Rank 02 Pluck tape path absent | `inputs.pluck_tape` expected hash, actual `missing` |
 | Pluck over instruction budget | Reported guest instruction count exceeds the 95% limit | `counters.guest_instructions` expected `753,678,114`, actual `753,678,115` |
 | Pluck scalar grid regression | Reported scalar grids exceed the reference limit | `counters.pluck_scalar_grids` expected `34,004`, actual `34,005` |
+| Missing subdivision tape | Rank 01 subdivision tape path absent | `inputs.subdivision_tape` expected hash, actual `missing` |
+| Missing subdivision expected | Rank 01 subdivision expected path absent | `inputs.subdivision_expected` expected hash, actual `missing` |
+| Duplicate subdivision completion | The first candidate subjob is recorded twice | Case fails with `twill_perf: subdivision: duplicate completion in ledger` |
+| Omitted subdivision job | All subjobs of the first job are removed | Case fails with `twill_perf: subdivision: omitted job completion in ledger` |
+| Altered subdivision sample | The audio digest's low bit is flipped | `output_digest` differs from the reference |
+| Subdivision ticks over limit | Every combination is set one tick above its 70% tick limit | `counters.<combination>_ticks` expected floor of 70% of the reference, actual one more for `dense3`, `dense6`, `dry3`, `dry6` |
+| Subdivision idle over limit | Every combination is set one lane-tick above its 50% idle limit | `counters.<combination>_idle` expected floor of 50% of the reference, actual one more for all four combinations |
+| Subdivision sync over limit | Every combination is set one event above its 50% sync limit | `counters.<combination>_sync` expected floor of 50% of the reference, actual one more for all four combinations |
 
 The command then reruns ranks 00, 01, 16 and 02 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
@@ -358,6 +433,7 @@ The reference file of each case also pins its input hashes:
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
 | `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
+| `references/01/subdivision.json` | `5031cf5f26990b4b7785876bbca63e17777b5f7786e84992bd24f911c20093f9` |
 | `references/02/pluck.json` | `1d62b82a81f8c0760d70af19cdcd28b84fb0370fda218c7275c306d7b25191c1` |
 | `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
 

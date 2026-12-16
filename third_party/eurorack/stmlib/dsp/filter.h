@@ -585,7 +585,7 @@ class NaiveSvf {
   }
   
 #ifdef TWILL_VITA_NEON
-  static void LowPassPair(NaiveSvf* pair, float* left, float* right, size_t size, float direct, float cross) {
+  __attribute__((noinline)) static void LowPassPair(NaiveSvf* pair, float* left, float* right, size_t size, float direct, float cross) {
     auto& a = pair[0];
     auto& b = pair[1];
     float32x2_t f = {a.f_, b.f_}, damp = {a.damp_, b.damp_};

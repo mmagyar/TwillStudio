@@ -92,6 +92,7 @@ Vita3K --frontend sdl -B OpenGL build/vita/TwillStudio.vpk
 The title ID is `TWIL00001`.
 The package metadata shows the major and minor version. Twill's About panel shows the full version.
 On a homebrew-enabled Vita, install the package with VitaShell.
+For deployment, backup and paired benchmarking on the physical Vita, see [physical Vita testing](Docs/PHYSICAL-VITA-TESTING.md).
 
 Cross confirms, Circle cancels, Square opens, and Triangle duplicates or previews where the hints say so.
 Use Select + Left/Right to switch views, Select + Square for screen settings, and Select + Start to quit.

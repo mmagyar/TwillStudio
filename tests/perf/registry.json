@@ -13,7 +13,9 @@
     "dispatch_expected": "tests/perf/fixtures/01/dispatch-expected.txt",
     "pluck_tape": "tests/perf/fixtures/02/pluck-tape.bin",
     "pluck_expected": "tests/perf/fixtures/02/pluck-expected.txt",
-    "pluck_master_expected": "tests/perf/fixtures/02/pluck-master-expected.txt"
+    "pluck_master_expected": "tests/perf/fixtures/02/pluck-master-expected.txt",
+    "subdivision_tape": "tests/perf/fixtures/01/subdivision-tape.txt",
+    "subdivision_expected": "tests/perf/fixtures/01/subdivision-expected.txt"
   },
   "ranks": [
     {
@@ -54,6 +56,51 @@
             "demo_costs",
             "dispatch_expected"
           ]
+        },
+        {
+          "id": "subdivision",
+          "description": "Frozen dense-voice and multi-track dry-mix subdivision replay with full reference ledger, lower bounds, serial audio equivalence and mix-order checks.",
+          "fixtures": [
+            "subdivision_tape",
+            "subdivision_expected"
+          ],
+          "reported": [
+            "candidate_ledger_entries",
+            "dense3_candidate_barriers",
+            "dense3_candidate_claims",
+            "dense3_candidate_publications",
+            "dense3_candidate_wakes",
+            "dense3_ledger",
+            "dense6_candidate_barriers",
+            "dense6_candidate_claims",
+            "dense6_candidate_publications",
+            "dense6_candidate_wakes",
+            "dense6_ledger",
+            "dry3_candidate_barriers",
+            "dry3_candidate_claims",
+            "dry3_candidate_publications",
+            "dry3_candidate_wakes",
+            "dry3_ledger",
+            "dry6_candidate_barriers",
+            "dry6_candidate_claims",
+            "dry6_candidate_publications",
+            "dry6_candidate_wakes",
+            "dry6_ledger"
+          ],
+          "improvement": {
+            "dense3_ticks": 70,
+            "dense3_idle": 50,
+            "dense3_sync": 50,
+            "dense6_ticks": 70,
+            "dense6_idle": 50,
+            "dense6_sync": 50,
+            "dry3_ticks": 70,
+            "dry3_idle": 50,
+            "dry3_sync": 50,
+            "dry6_ticks": 70,
+            "dry6_idle": 50,
+            "dry6_sync": 50
+          }
         }
       ]
     },
