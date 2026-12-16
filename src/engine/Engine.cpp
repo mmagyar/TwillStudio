@@ -1646,7 +1646,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
 #ifdef TWILL_VITA_NEON
     batch_seen = batch_epoch_.load(std::memory_order_acquire);
     run_batch_lane(lane);
-    if (helpers_left_.fetch_sub(1, std::memory_order_acq_rel) == 1) signal_batch_event();
+    helpers_left_.fetch_sub(1, std::memory_order_acq_rel);
 #else
     const uint64_t lane_generation = plan_lane_generation_[lane].load(std::memory_order_acquire);
     if (lane_generation != plan_seen) {
@@ -1900,8 +1900,9 @@ void Engine::dispatch_batch(BatchPhase phase) {
   batch_epoch_.fetch_add(1, std::memory_order_release);
   wake_sleepers();
   run_batch_lane(0);
+  int spins = 0;
   while (helpers_left_.load(std::memory_order_acquire) != 0 && !quit_workers_.load(std::memory_order_acquire))
-    wait_for_batch_event();
+    wait_for_workers(spins);
 }
 
 void Engine::run_batch_lane(int lane) {
