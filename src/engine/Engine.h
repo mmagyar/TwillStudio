@@ -34,6 +34,17 @@ class PluckSpanBatch;
 
 class Engine {
   friend class PluckSpanBatch;
+#ifdef TWILL_PERF_COUNTERS
+  friend struct WorkerReplay;
+  struct WorkerProbe {
+    virtual void park(uint32_t seen) = 0;
+    virtual void notify() = 0;
+    virtual void published() = 0;
+    virtual void claim(int first, int count) = 0;
+    virtual int64_t clock_us(bool poll) = 0;
+  };
+  WorkerProbe* worker_probe_ = nullptr;
+#endif
 
  public:
   static constexpr int kSampleRate = PlaitsVoice::kSampleRate;
@@ -298,6 +309,7 @@ class Engine {
   static constexpr int kHelperSpinUs = 200;
   bool work_waiting() const;
   void wake_sleepers();
+  void request_worker_stop();
   alignas(64) std::atomic<int> sleepers_{0};  // helpers asleep waiting for work during a callback
   std::atomic<uint32_t> wake_epoch_{0};
 #ifdef __vita__

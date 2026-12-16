@@ -160,10 +160,14 @@ Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique
 #endif
 }
 
+void Engine::request_worker_stop() {
+  quit_workers_.store(true, std::memory_order_release);
+  wake_sleepers();
+}
+
 Engine::~Engine() {
   if (!workers_.empty()) {
-    quit_workers_.store(true, std::memory_order_release);
-    wake_sleepers();
+    request_worker_stop();
     for (std::thread& w : workers_) w.join();
   }
 #ifdef __vita__
@@ -1612,6 +1616,12 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       (void)seen;
       cpu_relax();
 #elif defined(__linux__)
+#ifdef TWILL_PERF_COUNTERS
+      if (worker_probe_) {
+        worker_probe_->park(seen);
+        continue;
+      }
+#endif
       ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
 #elif defined(__vita__)
       (void)seen;
@@ -1681,7 +1691,13 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
 #ifdef __vita__
     cpu_relax();
 #else
-    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(kHelperSpinUs);
+    auto now = [&](bool poll) {
+#ifdef TWILL_PERF_COUNTERS
+      if (worker_probe_) return std::chrono::steady_clock::time_point(std::chrono::microseconds(worker_probe_->clock_us(poll)));
+#endif
+      return std::chrono::steady_clock::now();
+    };
+    const auto until = now(false) + std::chrono::microseconds(kHelperSpinUs);
     bool pending = false;
     while (in_callback_.load(std::memory_order_acquire) && !quit_workers_.load(std::memory_order_relaxed)) {
 #ifdef TWILL_VITA_NEON
@@ -1696,7 +1712,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
         break;
       }
 #endif
-      if (std::chrono::steady_clock::now() >= until) break;
+      if (now(true) >= until) break;
       cpu_relax();
     }
     if (pending || !in_callback_.load(std::memory_order_acquire)) continue;
@@ -1741,6 +1757,9 @@ void Engine::wake_sleepers() {
 #if defined(TWILL_PERF_GUEST)
   (void)0;
 #elif defined(__linux__)
+#ifdef TWILL_PERF_COUNTERS
+  if (worker_probe_) return worker_probe_->notify();
+#endif
   ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(&wake_epoch_), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #elif defined(__vita__)
   for (int i = 0; i < int(workers_.size()); ++i) {
@@ -1757,7 +1776,12 @@ void Engine::claim_jobs() {
   for (;;) {
     uint64_t s = job_state_.load(std::memory_order_acquire);
     const uint32_t count = uint32_t(s >> 16) & 0xffff, next = uint32_t(s) & 0xffff;
-    if (next >= count) return;
+    if (next >= count) {
+#ifdef TWILL_PERF_COUNTERS
+      if (worker_probe_) worker_probe_->claim(next, 0);
+#endif
+      return;
+    }
     // The block's details, read before taking the jobs: valid if the take succeeds, since nothing
     // changes them while a job of the block is still to be taken.
     const int n = job_n_.load(std::memory_order_relaxed);
@@ -1767,7 +1791,15 @@ void Engine::claim_jobs() {
     const int group = dispatch::claim_group_size(ordered_costs_.data(), int(count), int(next), lanes,
                                                  dispatch::kProductionPolicy.grouping);
     const uint32_t take = uint32_t(std::min<int>(group, int(count - next)));
-    if (!job_state_.compare_exchange_weak(s, s + take, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+    if (!job_state_.compare_exchange_weak(s, s + take, std::memory_order_acq_rel, std::memory_order_acquire)) {
+#ifdef TWILL_PERF_COUNTERS
+      if (worker_probe_) worker_probe_->claim(next, 0);
+#endif
+      continue;
+    }
+#ifdef TWILL_PERF_COUNTERS
+    if (worker_probe_) worker_probe_->claim(next, take);
+#endif
     for (uint32_t k = 0; k < take; ++k) render_task(task_order_[next + k], n, gs, ge, glide);
     job_done_.fetch_add(int(take), std::memory_order_release);
   }
@@ -1952,6 +1984,9 @@ void Engine::render_jobs() {
   const int tasks = task_count();
   job_state_.store(block << 32 | uint64_t(tasks) << 16, std::memory_order_release);
   wake_sleepers();
+#ifdef TWILL_PERF_COUNTERS
+  if (worker_probe_) worker_probe_->published();
+#endif
   claim_jobs();
   int spins = 0;
   while (job_done_.load(std::memory_order_acquire) < tasks) {

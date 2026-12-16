@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "rank": "05",
+  "case": "worker-waits",
+  "seed": 20260100,
+  "units": {
+    "failed_claims": "operations",
+    "first_claim_turn": "helper turns",
+    "helper_1_wakes": "wake transitions",
+    "helper_2_wakes": "wake transitions",
+    "idle_failed_claims": "operations",
+    "idle_polls": "operations",
+    "jobs": "jobs",
+    "notifications": "operations",
+    "parks": "operations",
+    "stranded": "jobs",
+    "total": "operations",
+    "transitions": "wake transitions",
+    "wake_locks": "operations"
+  },
+  "inputs": {
+    "worker_adapter": "sha256:b912c484ec93d19dd4b79bbfd61fe85d5d6f9a0df6ccd75379c5d387c9beaf39",
+    "worker_expected": "sha256:46eec8b4839fe449c4320b7475433642f5cfd5394f33a3ffe99b00e7b7085c27",
+    "worker_tape": "sha256:4785c2352cdef048e0e69f53e470e5863b9cbb4da13494bedc70541a713538ba"
+  },
+  "limits": {
+    "failed_claims": 300,
+    "first_claim_turn": 1,
+    "helper_1_wakes": 100,
+    "helper_2_wakes": 100,
+    "idle_failed_claims": 0,
+    "idle_polls": 39600,
+    "jobs": 400,
+    "notifications": 100,
+    "parks": 198,
+    "stranded": 0,
+    "total": 40198,
+    "transitions": 200,
+    "wake_locks": 0
+  },
+  "improvement": {
+    "total": 50
+  },
+  "reported": [
+    "failed_claims",
+    "idle_polls",
+    "notifications",
+    "parks",
+    "transitions",
+    "wake_locks"
+  ],
+  "output_digest": "sha256:fd02b9cc459f24305f441bbe3a3ee13c5ab36ea8466df78bf0364b6810b6d0f9",
+  "provenance": {
+    "revision": "e1b4d2aabdc5b0a36e6f09301b48c080cd9e797b",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}
