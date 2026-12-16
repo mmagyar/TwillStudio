@@ -1473,6 +1473,7 @@ async function commandSelfcheck(cpus: string | null) {
           expected: reference.limits.safe_callback_size_mismatch_polls,
           actual: reference.limits.safe_callback_size_mismatch_polls + 1,
         },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
       ],
     },
     {
