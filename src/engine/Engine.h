@@ -6,6 +6,9 @@
 // thread calls render(). They share only lock-free queues and atomics.
 #pragma once
 #include <atomic>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -71,8 +74,7 @@ class Engine {
   // Helper threads that render voices alongside the audio thread, a grid block at a time (none by
   // default). Each sets its own priority with set_priority(real_time): real-time while `follow`
   // says the audio thread is (always, without `follow`), not when it isn't, so a helper can never
-  // hold the audio thread off. They sleep between callbacks, and during one once there has been
-  // nothing to take for a moment. The sound is the same, sample for sample, with any number of them.
+  // hold the audio thread off. The sound is the same, sample for sample, with any number of them.
   // Not in the web build.
   void start_workers(int count, void (*set_priority)(bool real_time) = nullptr,
                      const std::atomic<bool>* follow = nullptr, bool batch_voices = false);
@@ -305,15 +307,15 @@ class Engine {
   void render_mix_tile(int tile, int start, int end);
 #endif
   void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
-  // A helper with nothing to take spins this long for more, then sleeps until there is some.
-  static constexpr int kHelperSpinUs = 200;
   bool work_waiting() const;
   void wake_sleepers();
   void request_worker_stop();
-  alignas(64) std::atomic<int> sleepers_{0};  // helpers asleep waiting for work during a callback
+  alignas(64) std::atomic<uint32_t> sleepers_{0};
   std::atomic<uint32_t> wake_epoch_{0};
 #ifdef __vita__
   int wake_flags_[8] = {};
+#elif defined(__APPLE__)
+  dispatch_semaphore_t wake_signals_[8] = {};
 #endif
   std::vector<std::thread> workers_;
   std::atomic<int> job_n_{0};  // (atomic only because a late thread may read them as they change)

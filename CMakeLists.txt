@@ -263,16 +263,18 @@ if(NOT EMSCRIPTEN AND NOT VITA)
   if(TWILL_PERF)
     add_executable(twill_perf tests/perf/cases.cpp)
     target_link_libraries(twill_perf PRIVATE twill_core)
-    add_executable(twill_workers tests/perf/WorkerReplay.cpp
-      src/engine/Dispatch.cpp src/engine/Effects.cpp src/engine/Engine.cpp src/engine/Sample.cpp
-      src/engine/PlaitsVoice.cpp src/engine/Resampler.cpp src/engine/Snapshot.cpp
-      src/model/Project.cpp src/model/Scale.cpp src/platform/Midi.cpp
-      src/perf/Counters.cpp src/perf/RealtimeAudit.cpp src/perf/RenderTrace.cpp)
-    target_include_directories(twill_workers PRIVATE src third_party/dr_libs)
-    target_compile_definitions(twill_workers PRIVATE TWILL_PLUGINS=1 TWILL_PERF_COUNTERS=1)
-    target_link_libraries(twill_workers PRIVATE eurorack Threads::Threads)
-    target_link_options(twill_workers PRIVATE -Wl,--wrap=pthread_mutex_lock)
-    add_dependencies(twill_perf twill_workers)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_executable(twill_workers tests/perf/WorkerReplay.cpp
+        src/engine/Dispatch.cpp src/engine/Effects.cpp src/engine/Engine.cpp src/engine/Sample.cpp
+        src/engine/PlaitsVoice.cpp src/engine/Resampler.cpp src/engine/Snapshot.cpp
+        src/model/Project.cpp src/model/Scale.cpp src/platform/Midi.cpp
+        src/perf/Counters.cpp src/perf/RealtimeAudit.cpp src/perf/RenderTrace.cpp)
+      target_include_directories(twill_workers PRIVATE src third_party/dr_libs)
+      target_compile_definitions(twill_workers PRIVATE TWILL_PLUGINS=1 TWILL_PERF_COUNTERS=1)
+      target_link_libraries(twill_workers PRIVATE eurorack Threads::Threads)
+      target_link_options(twill_workers PRIVATE -Wl,--wrap=pthread_mutex_lock)
+      add_dependencies(twill_perf twill_workers)
+    endif()
   endif()
 
   # Macro-oscillator lab: renders every engine to WAV and benchmarks them (milestone M1).

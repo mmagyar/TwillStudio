@@ -175,6 +175,9 @@ Engine::~Engine() {
     if (flag >= 0) sceKernelDeleteEventFlag(flag);
     flag = -1;
   }
+#elif defined(__APPLE__)
+  for (auto signal : wake_signals_)
+    if (signal) dispatch_release(signal);
 #endif
   if (Snapshot* s = incoming_.exchange(nullptr, std::memory_order_acq_rel)) {
     perf::add(perf::kEngineSnapshotsDeleted);
@@ -1583,6 +1586,10 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
       const int lane = int(workers_.size()) + 1;
 #ifdef __vita__
       wake_flags_[lane] = sceKernelCreateEventFlag("twill-wake", 0, 0, nullptr);
+      if (wake_flags_[lane] < 0) break;
+#elif defined(__APPLE__)
+      wake_signals_[lane] = dispatch_semaphore_create(0);
+      if (!wake_signals_[lane]) break;
 #endif
       workers_.emplace_back([this, set_priority, follow, lane] { worker_main(set_priority, follow, lane); });
     }
@@ -1607,52 +1614,49 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
 #else
   uint64_t plan_seen = 0;
 #endif
-  auto wait_for = [&](auto&& predicate, perf::AuditSite site) {
-    for (;;) {
-      const uint32_t seen = wake_epoch_.load(std::memory_order_seq_cst);
-      if (predicate()) return;
-      perf::record(perf::AuditOp::BlockingWait, site);
-#if defined(TWILL_PERF_GUEST)
-      (void)seen;
-      cpu_relax();
-#elif defined(__linux__)
-#ifdef TWILL_PERF_COUNTERS
-      if (worker_probe_) {
-        worker_probe_->park(seen);
-        continue;
-      }
-#endif
-      ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
-#elif defined(__vita__)
-      (void)seen;
-      unsigned int bits = 0;
-      if (wake_flags_[lane] >= 0)
-        sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
-      else
-        std::this_thread::sleep_for(std::chrono::microseconds(50));
+  const uint32_t bit = 1u << lane;
+  auto pending = [&] {
+    if (!in_callback_.load(std::memory_order_acquire)) return false;
+#ifdef TWILL_VITA_NEON
+    return chunk_epoch_.load(std::memory_order_acquire) != chunk_seen ||
+           mix_epoch_.load(std::memory_order_acquire) != mix_seen;
 #else
-      while (wake_epoch_.load(std::memory_order_acquire) == seen)
-        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    return work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen;
 #endif
-    }
   };
-  while (!quit_workers_.load(std::memory_order_relaxed)) {
+  while (!quit_workers_.load(std::memory_order_acquire)) {
     const bool want = set_priority && (!follow || follow->load(std::memory_order_relaxed));
     if (want != real_time && set_priority) {
       set_priority(want);
       real_time = want;
     }
-    if (!in_callback_.load(std::memory_order_acquire)) {
-#ifdef TWILL_VITA_NEON
-      for (int spins = 0; spins < 200000; ++spins) {
-        if ((spins & 255) == 0 && in_callback_.load(std::memory_order_acquire)) break;
+    if (!pending()) {
+      const uint32_t seen = wake_epoch_.load(std::memory_order_seq_cst);
+      sleepers_.fetch_or(bit, std::memory_order_seq_cst);
+      if (!quit_workers_.load(std::memory_order_acquire) && !pending()) {
+        perf::record(perf::AuditOp::BlockingWait, perf::AuditSite::HelperIdleWait);
+#if defined(TWILL_PERF_GUEST)
+        (void)seen;
         cpu_relax();
-      }
-      if (in_callback_.load(std::memory_order_acquire)) continue;
+#elif defined(__linux__)
+#ifdef TWILL_PERF_COUNTERS
+        if (worker_probe_) worker_probe_->park(seen);
+        else
 #endif
-      sleepers_.fetch_add(1, std::memory_order_seq_cst);
-      wait_for([this] { return quit_workers_.load() || in_callback_.load(); }, perf::AuditSite::HelperIdleWait);
-      sleepers_.fetch_sub(1, std::memory_order_seq_cst);
+          ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
+#elif defined(__vita__)
+        (void)seen;
+        unsigned int bits = 0;
+        sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
+#elif defined(__APPLE__)
+        (void)seen;
+        dispatch_semaphore_wait(wake_signals_[lane], DISPATCH_TIME_FOREVER);
+#else
+        while (wake_epoch_.load(std::memory_order_acquire) == seen)
+          std::this_thread::sleep_for(std::chrono::microseconds(50));
+#endif
+      }
+      sleepers_.fetch_and(~bit, std::memory_order_seq_cst);
       continue;
     }
 #if TWILL_PLUGINS
@@ -1688,52 +1692,6 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       claim_jobs();
     }
 #endif
-#ifdef __vita__
-    cpu_relax();
-#else
-    auto now = [&](bool poll) {
-#ifdef TWILL_PERF_COUNTERS
-      if (worker_probe_) return std::chrono::steady_clock::time_point(std::chrono::microseconds(worker_probe_->clock_us(poll)));
-#endif
-      return std::chrono::steady_clock::now();
-    };
-    const auto until = now(false) + std::chrono::microseconds(kHelperSpinUs);
-    bool pending = false;
-    while (in_callback_.load(std::memory_order_acquire) && !quit_workers_.load(std::memory_order_relaxed)) {
-#ifdef TWILL_VITA_NEON
-      if (chunk_epoch_.load(std::memory_order_acquire) != chunk_seen ||
-          mix_epoch_.load(std::memory_order_acquire) != mix_seen) {
-        pending = true;
-        break;
-      }
-#else
-      if (work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen) {
-        pending = true;
-        break;
-      }
-#endif
-      if (now(true) >= until) break;
-      cpu_relax();
-    }
-    if (pending || !in_callback_.load(std::memory_order_acquire)) continue;
-    sleepers_.fetch_add(1, std::memory_order_seq_cst);
-    wait_for([this
-#ifdef TWILL_VITA_NEON
-              , chunk_seen, mix_seen
-#else
-              , lane, plan_seen
-#endif
-    ] {
-      return quit_workers_.load() || !in_callback_.load(std::memory_order_acquire) ||
-#ifdef TWILL_VITA_NEON
-             chunk_epoch_.load(std::memory_order_acquire) != chunk_seen ||
-             mix_epoch_.load(std::memory_order_acquire) != mix_seen;
-#else
-             work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen;
-#endif
-    }, perf::AuditSite::HelperIdleWait);
-    sleepers_.fetch_sub(1, std::memory_order_seq_cst);
-#endif
   }
 }
 
@@ -1747,13 +1705,10 @@ bool Engine::work_waiting() const {
   return false;
 }
 
-// After posting work: wakes any helper asleep waiting for it. (A helper counts itself in sleepers_
-// before it checks for work under the lock, and this reads sleepers_ after the work is posted, so
-// one of the two always sees the other.)
 void Engine::wake_sleepers() {
+  const uint32_t waiting = sleepers_.exchange(0, std::memory_order_seq_cst);
+  if (!waiting) return;
   wake_epoch_.fetch_add(1, std::memory_order_seq_cst);
-  std::atomic_thread_fence(std::memory_order_seq_cst);
-  if (sleepers_.load(std::memory_order_seq_cst) == 0) return;
 #if defined(TWILL_PERF_GUEST)
   (void)0;
 #elif defined(__linux__)
@@ -1764,8 +1719,11 @@ void Engine::wake_sleepers() {
 #elif defined(__vita__)
   for (int i = 0; i < int(workers_.size()); ++i) {
     const int lane = i + 1;
-    if (wake_flags_[lane] >= 0) sceKernelSetEventFlag(wake_flags_[lane], 1u);
+    if (waiting & (1u << lane)) sceKernelSetEventFlag(wake_flags_[lane], 1u);
   }
+#elif defined(__APPLE__)
+  for (int lane = 1; lane <= int(workers_.size()); ++lane)
+    if (waiting & (1u << lane)) dispatch_semaphore_signal(wake_signals_[lane]);
 #else
   (void)0;
 #endif
@@ -2053,10 +2011,7 @@ void Engine::render(float* out, int frames, bool allow_workers) {
   allow_workers = true;
 #endif
   const bool parallel = !workers_.empty() && allow_workers;
-  if (parallel) {
-    in_callback_.store(true, std::memory_order_release);
-    wake_sleepers();
-  }
+  if (parallel) in_callback_.store(true, std::memory_order_release);
   render_block(out, frames, start_us);
   if (parallel) in_callback_.store(false, std::memory_order_release);
   if (frames <= 0) return;
