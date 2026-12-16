@@ -46,6 +46,28 @@ __attribute__((noinline)) static void render_uniform_waves(
   phase = ph;
 }
 
+template <bool Factory>
+__attribute__((always_inline)) static inline WaveFour render_corner3(
+    const int16_t* const (&corners)[8][4], int corner, int i0, int i1, int i2,
+    const WaveFour& f) {
+  int16x4_t a = vld1_s16(corners[corner][0] + i0);
+  int16x4_t b = vld1_s16(corners[corner][1] + i1);
+  int16x4_t c = vld1_s16(corners[corner][2] + i2);
+  return twill::neon::cubic<false, Factory>(a, b, c, c, f);
+}
+
+template <bool Factory>
+__attribute__((always_inline)) static inline WaveFour render_plane3(
+    const int16_t* const (&corners)[8][4], int offset, int i0, int i1, int i2,
+    const WaveFour& fx, const WaveFour& fy, const WaveFour& f) {
+  WaveFour a = render_corner3<Factory>(corners, offset + 0, i0, i1, i2, f);
+  WaveFour b = render_corner3<Factory>(corners, offset + 1, i0, i1, i2, f);
+  WaveFour c = render_corner3<Factory>(corners, offset + 2, i0, i1, i2, f);
+  WaveFour d = render_corner3<Factory>(corners, offset + 3, i0, i1, i2, f);
+  WaveFour u = a + (b - a) * fx, v = c + (d - c) * fx;
+  return u + (v - u) * fy;
+}
+
 struct WaveGroup {
   using F = twill::neon::Four;
 
@@ -210,63 +232,97 @@ struct WaveGroup {
       if (same) render_cached(std::integral_constant<bool, true>{});
       else render_cached(std::integral_constant<bool, false>{});
     } else {
-      for (size_t j = 0; j < kBlockSize; ++j) {
-        freq = freq + df;
+      auto general = [&](auto factory_tag) {
+        constexpr bool Factory = decltype(factory_tag)::value;
+        F last_ix = 0.0f, last_iy = 0.0f, last_iz = 0.0f;
+        bool have_corners = false;
+        for (size_t j = 0; j < kBlockSize; ++j) {
+          freq = freq + df;
 
-        phase = phase + freq;
-        phase = phase - phase.trunc();
-        F p = phase * 128.0f, index = p.trunc(), f = p - index;
-        if (!settled || (!reuse && !j)) {
-          x = x + dx;
-          y = y + dy;
-          z = z + dz;
-          lx = lx + lp * (x - lx);
-          ly = ly + lp * (y - ly);
-          lz = lz + lp * (z - lz);
-          F ix = lx.trunc(), iy = ly.trunc(), iz = lz.trunc();
-          fx = lx - ix;
-          fy = ly - iy;
-          fz = lz - iz;
-          same = true;
-          for (int k = 0; k < count; ++k) {
-            int bank = int(iz[k]);
-            int a = bank < 4 ? bank : 7 - bank;
-            int b = bank < 3 ? bank + 1 : std::max(0, 6 - bank);
-            const int across = ix[k] < 7 ? 1 : 0;
-            const int down = iy[k] < 7 ? 8 : 0;
-            const auto* map = engine[k]->wave_map_ + int(ix[k]) + 8 * int(iy[k]);
-            for (int plane = 0; plane < 2; ++plane) {
-              const auto* cell = map + 64 * (plane ? b : a);
-              corners[plane * 4][k] = cell[0];
-              corners[plane * 4 + 1][k] = cell[across];
-              corners[plane * 4 + 2][k] = cell[down];
-              corners[plane * 4 + 3][k] = cell[across + down];
+          phase = phase + freq;
+          phase = phase - phase.trunc();
+          F p = phase * 128.0f;
+          int32x4_t ii = vcvtq_s32_f32(p.v);
+          F index(vcvtq_f32_s32(ii)), f = p - index;
+          if (!settled || (!reuse && !j)) {
+            x = x + dx;
+            y = y + dy;
+            z = z + dz;
+            lx = lx + lp * (x - lx);
+            ly = ly + lp * (y - ly);
+            lz = lz + lp * (z - lz);
+            F ix = lx.trunc(), iy = ly.trunc(), iz = lz.trunc();
+            fx = lx - ix;
+            fy = ly - iy;
+            fz = lz - iz;
+            bool changed = !have_corners;
+            if (!changed) {
+              uint32x4_t eq = vceqq_f32(ix.v, last_ix.v);
+              eq = vandq_u32(eq, vceqq_f32(iy.v, last_iy.v));
+              eq = vandq_u32(eq, vceqq_f32(iz.v, last_iz.v));
+              uint64x2_t both = vreinterpretq_u64_u32(eq);
+              changed = (vgetq_lane_u64(both, 0) & vgetq_lane_u64(both, 1)) != UINT64_MAX;
             }
-            same &= a == b;
+            if (changed) {
+              last_ix = ix;
+              last_iy = iy;
+              last_iz = iz;
+              have_corners = true;
+              same = true;
+              for (int k = 0; k < count; ++k) {
+                int bank = int(iz[k]);
+                int a = bank < 4 ? bank : 7 - bank;
+                int b = bank < 3 ? bank + 1 : std::max(0, 6 - bank);
+                const int across = ix[k] < 7 ? 1 : 0;
+                const int down = iy[k] < 7 ? 8 : 0;
+                const auto* map = engine[k]->wave_map_ + int(ix[k]) + 8 * int(iy[k]);
+                for (int plane = 0; plane < 2; ++plane) {
+                  const auto* cell = map + 64 * (plane ? b : a);
+                  corners[plane * 4][k] = cell[0];
+                  corners[plane * 4 + 1][k] = cell[across];
+                  corners[plane * 4 + 2][k] = cell[down];
+                  corners[plane * 4 + 3][k] = cell[across + down];
+                }
+                same &= a == b;
+              }
+            }
           }
+          F mix;
+          if constexpr (count == 3) {
+            const int i0 = vgetq_lane_s32(ii, 0);
+            const int i1 = vgetq_lane_s32(ii, 1);
+            const int i2 = vgetq_lane_s32(ii, 2);
+            mix = render_plane3<Factory>(corners, 0, i0, i1, i2, fx, fy, f);
+            if (!same) {
+              mix = mix + (render_plane3<Factory>(corners, 4, i0, i1, i2, fx, fy, f) - mix) * fz;
+            }
+          } else {
+            auto plane = [&](int offset) {
+              auto wave = [&](int n) {
+                auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
+                if (factory) return twill::neon::cubic<false, true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
+                                                                    vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
+                return twill::neon::cubic<false>(vld1_s16(ptr(0)), vld1_s16(ptr(1)), vld1_s16(ptr(2)),
+                                                 vld1_s16(ptr(last)), f);
+              };
+              F a = wave(0), b = wave(1), c = wave(2), d = wave(3);
+              F u = a + (b - a) * fx, v = c + (d - c) * fx;
+              return u + (v - u) * fy;
+            };
+            mix = plane(0);
+            if (!same) mix = mix + (plane(4) - mix) * fz;
+          }
+          if (!steady) {
+            wave_gain = gains();
+            cutoff = cutoffs();
+          }
+          diff = diff + cutoff * ((mix - prev) - diff);
+          prev = mix;
+          samples[j] = diff * wave_gain;
         }
-        auto plane = [&](int offset) {
-          auto wave = [&](int n) {
-            auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
-            if (factory) return twill::neon::cubic<false, true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
-                                                                vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
-            return twill::neon::cubic<false>(vld1_s16(ptr(0)), vld1_s16(ptr(1)), vld1_s16(ptr(2)),
-                                             vld1_s16(ptr(last)), f);
-          };
-          F a = wave(0), b = wave(1), c = wave(2), d = wave(3);
-          F u = a + (b - a) * fx, v = c + (d - c) * fx;
-          return u + (v - u) * fy;
-        };
-        F mix = plane(0);
-        if (!same) mix = mix + (plane(4) - mix) * fz;
-        if (!steady) {
-          wave_gain = gains();
-          cutoff = cutoffs();
-        }
-        diff = diff + cutoff * ((mix - prev) - diff);
-        prev = mix;
-        samples[j] = diff * wave_gain;
-      }
+      };
+      if (factory) general(std::true_type{});
+      else general(std::false_type{});
     }
     auto filter = [&](LowPassGate** gates) {
       return Filter{gather([&](int i) { return gates[i]->filter_.band_state(); }),

@@ -18,6 +18,11 @@
     "pluck_song_expected": "tests/perf/fixtures/02/pluck-song-expected.txt",
     "subdivision_tape": "tests/perf/fixtures/01/subdivision-tape.txt",
     "subdivision_expected": "tests/perf/fixtures/01/subdivision-expected.txt",
+    "chords_tape": "tests/perf/fixtures/04/chords-tape.bin",
+    "chords_expected": "tests/perf/fixtures/04/chords-expected.txt",
+    "chords_adapter": "tests/perf/guest/chords.cpp",
+    "chords_tape_header": "tests/perf/ChordsTape.h",
+    "chords_demo_expected": "tests/perf/fixtures/04/chords-demo-expected.txt",
     "audio_equiv_tape": "tests/perf/fixtures/18/equiv-tape.bin",
     "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt"
   },
@@ -188,6 +193,36 @@
       ]
     },
     {
+      "rank": "04",
+      "issue": 17,
+      "cases": [
+        {
+          "id": "chords",
+          "description": "Demo Chords held and changing chords, automation off and on, with table reads, state updates, stereo conversion and continuation.",
+          "fixtures": [
+            "chords_tape",
+            "chords_expected",
+            "chords_adapter",
+            "chords_tape_header"
+          ],
+          "improvement": {
+            "held": 80,
+            "changing": 80,
+            "held_auto": 80,
+            "changing_auto": 80,
+            "total": 70
+          }
+        },
+        {
+          "id": "chords-demo",
+          "description": "Complete eight-bar Demo loop and following block master output at 48 kHz stereo.",
+          "fixtures": [
+            "chords_demo_expected"
+          ]
+        }
+      ]
+    },
+    {
       "rank": "18",
       "issue": 12,
       "cases": [
@@ -203,10 +238,6 @@
     }
   ],
   "pending": [
-    {
-      "rank": "04",
-      "issue": null
-    },
     {
       "rank": "05",
       "issue": null

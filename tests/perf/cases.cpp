@@ -1998,6 +1998,96 @@ void run_pad(const std::string& output_path, const std::string& guest_path) {
   print_measurement("pad", units, counts, {}, output.bytes);
 }
 
+void run_chords(const std::string& output_path, const std::string& guest_path, const std::string& expected_path,
+                const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample") fail("chords: unknown injection %s", inject.c_str());
+  std::string text;
+  std::vector<Count> counts;
+  std::vector<Unit> units;
+  uint64_t total = 0;
+  for (const char* name : {"held", "changing", "held_auto", "changing_auto"}) {
+    const auto path = guest_path + "/" + name + ".txt";
+    if (!read_manifest(path).stop) infra("chords: missing measurement boundary for %s", name);
+    std::string digest, detail;
+    const auto count = run_guest(path, digest, &detail, true);
+    if (!count || digest.empty()) fail("chords: %s comparison failed: %s", name, detail.c_str());
+    if (inject == "altered-sample" && std::string(name) == "held") digest[0] = digest[0] == '0' ? '1' : '0';
+    counts.push_back({name, count});
+    units.push_back({name, "guest_arm_instruction"});
+    text += std::string(name) + "=" + digest + "\n";
+    total += count;
+  }
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("chords: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && text != expected) fail("chords: the output does not match the expected output");
+  Output output(output_path);
+  output.text(text);
+  output.close();
+  counts.push_back({"total", total});
+  units.push_back({"total", "guest_arm_instruction"});
+  print_measurement("chords", units, counts, {}, output.bytes);
+}
+
+void run_chords_demo(const std::string& output_path, const std::string& expected_path, const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample") fail("chords-demo: unknown injection %s", inject.c_str());
+  DispatchPlatform platform;
+  twill::App app(platform);
+  if (!app.start()) fail("chords-demo: the demo app did not start");
+  twill::Engine& engine = app.engine();
+  engine.start_workers(0, nullptr, nullptr, true);
+  const twill::Project project = app.project();
+  const double ticks_per_bar = double(project.bar_ticks());
+  const int loop_frames = int(double(8) * ticks_per_bar * 60.0 * double(twill::Engine::kSampleRate) /
+                                 (double(project.tempo) * double(twill::kTicksPerQuarter)) +
+                             0.5);
+  constexpr int kFollowingFrames = 1024;
+  if (loop_frames <= 0) fail("chords-demo: the demo song length is invalid");
+  const int frames = loop_frames + kFollowingFrames;
+  engine.locate(0);
+  engine.play();
+  std::vector<float> audio(size_t(frames) * 2);
+  const int block = 1024;
+  for (int pos = 0; pos < frames; pos += block) {
+    const int n = std::min(block, frames - pos);
+    engine.render(&audio[size_t(pos) * 2], n);
+  }
+  app.stop();
+  const uint64_t digest = fnv1a(1469598103934665603ull, audio.data(), audio.size() * sizeof(float));
+  std::string header = "twill-perf/chords-demo/1\n";
+  header += "frames=" + std::to_string(frames) + "\n";
+  header += "loop_frames=" + std::to_string(loop_frames) + "\n";
+  header += "following_frames=" + std::to_string(kFollowingFrames) + "\n";
+  header += "channels=2\n";
+  header += "sample_rate=" + std::to_string(twill::Engine::kSampleRate) + "\n";
+  header += "digest=fnv1a64:" + hex64(digest) + "\n";
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("chords-demo: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && header != expected) fail("chords-demo: the Demo output does not match the expected output");
+  if (inject == "altered-sample") {
+    uint32_t bits;
+    std::memcpy(&bits, &audio[101], sizeof bits);
+    bits ^= 1u;
+    std::memcpy(&audio[101], &bits, sizeof bits);
+  }
+  Output output(output_path);
+  output.text(header);
+  output.write(audio.data(), audio.size() * sizeof(float));
+  output.close();
+  const std::vector<Count> counts = {
+      {"audio_frames", uint64_t(frames)},
+      {"loop_frames", uint64_t(loop_frames)},
+      {"following_frames", uint64_t(kFollowingFrames)},
+  };
+  const std::vector<Unit> units = {
+      {"audio_frames", "frame"},
+      {"loop_frames", "frame"},
+      {"following_frames", "frame"},
+  };
+  print_measurement("chords-demo", units, counts, {}, output.bytes);
+}
+
 void run_pluck_master(const std::string& output_path, const std::string& expected_path, const std::string& inject) {
   if (!inject.empty() && inject != "altered-sample") fail("pluck-master: unknown injection %s", inject.c_str());
   DispatchPlatform platform;
@@ -2548,7 +2638,7 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|audio-equivalence> --output PATH "
+               "subdivision|pad|chords|chords-demo|audio-equivalence> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
@@ -2587,6 +2677,8 @@ int main(int argc, char** argv) {
   else if (name == "audio-kernel") run_audio_kernel(output, pcm, guest, inject);
   else if (name == "pluck") run_pluck(output, tape, expected, guest, inject);
   else if (name == "pad") run_pad(output, guest);
+  else if (name == "chords") run_chords(output, guest, expected, inject);
+  else if (name == "chords-demo") run_chords_demo(output, expected, inject);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);
   else if (name == "pluck-song") run_pluck_song(output, project_path, expected, inject);
   else if (name == "audio-equivalence")
