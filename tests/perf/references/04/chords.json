@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "rank": "04",
+  "case": "chords",
+  "seed": 20260100,
+  "units": {
+    "changing": "guest_arm_instruction",
+    "changing_auto": "guest_arm_instruction",
+    "held": "guest_arm_instruction",
+    "held_auto": "guest_arm_instruction",
+    "total": "guest_arm_instruction"
+  },
+  "inputs": {
+    "chords_adapter": "sha256:161a96efd765f2fa822c18ef6ef7c5e0cae3bcd3410089dc2bf8931f896bdfda",
+    "chords_expected": "sha256:bf79d10fa4b4686564d7d06c3871f594df1845c30365e771fc3b0872b659efef",
+    "chords_tape": "sha256:525623486fd0b6fb350a945242d328b53f6730b3736b572b3ad49a3cb3f1ff02",
+    "chords_tape_header": "sha256:383c1431a7c7b7df382c56727befca7262152c4798da4291d7b86429e8045c85"
+  },
+  "limits": {
+    "changing": 36375653,
+    "changing_auto": 65847765,
+    "held": 36131736,
+    "held_auto": 65817687,
+    "total": 204172841
+  },
+  "improvement": {
+    "changing": 80,
+    "changing_auto": 80,
+    "held": 80,
+    "held_auto": 80,
+    "total": 70
+  },
+  "output_digest": "sha256:bf79d10fa4b4686564d7d06c3871f594df1845c30365e771fc3b0872b659efef",
+  "provenance": {
+    "revision": "70d255954b1db7a42ff9cf39635d29a07e5e9865",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

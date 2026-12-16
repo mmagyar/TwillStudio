@@ -1,0 +1,7 @@
+twill-perf/chords-demo/1
+frames=922624
+loop_frames=921600
+following_frames=1024
+channels=2
+sample_rate=48000
+digest=fnv1a64:7d4ec0e6513be4e1

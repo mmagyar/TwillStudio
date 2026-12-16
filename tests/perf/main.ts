@@ -453,6 +453,23 @@ function build(cpus: string | null) {
     ], `build Pad ${name}`, { cpus });
     writeKernelManifest(`pad/${name}`, `pad/${name}`, cpus);
   }
+  const chords = `${guestDir}/chords`;
+  mkdirSync(hostPath(chords), { recursive: true });
+  const chordsTape = registry.fixtures.chords_tape;
+  mustDocker([
+    "arm-linux-gnueabihf-objcopy", "-I", "binary", "-O", "elf32-littlearm", "-B", "arm",
+    "--redefine-sym", "_binary_chords_tape_bin_start=perf_chords_start",
+    "--redefine-sym", "_binary_chords_tape_bin_end=perf_chords_end",
+    basename(chordsTape), containerPath(`${chords}/tape.o`),
+  ], "embed Chords tape", { cpus, workdir: containerPath(dirname(chordsTape)) });
+  mustDocker(
+    ["sh", "tests/perf/guest/build-chords.sh", chords, `${guestDir}/pluck`, ...lock.guest_flags],
+    "build Chords guest",
+    { cpus },
+  );
+  for (const name of ["held", "changing", "held_auto", "changing_auto"]) {
+    writeKernelManifest(`chords/${name}`, `chords/${name}`, cpus);
+  }
 
   const equiv = `${guestDir}/audio-equivalence`;
   mkdirSync(hostPath(equiv), { recursive: true });
@@ -487,11 +504,12 @@ function writeKernelManifest(kernel: string, manifest: string, cpus: string | nu
     const parts = line.trim().split(/\s+/);
     if (parts.length === 3 && parts[2] === "__perf_kernel_start") start = parts[0];
     if (parts.length === 3 && parts[2] === "__perf_kernel_end") end = parts[0];
-    if (parts.length === 3 && parts[2] === "pad_measured") stop = parts[0];
+    if (parts.length === 3 && (parts[2] === "pad_measured" || parts[2] === "chords_measured")) stop = parts[0];
   }
   const startAddress = parseInt(start, 16);
   const endAddress = parseInt(end, 16);
-  if (!(endAddress > startAddress) || (kernel.startsWith("pad/") && !stop))
+  const needsStop = kernel.startsWith("pad/") || kernel.startsWith("chords/");
+  if (!(endAddress > startAddress) || (needsStop && !stop))
     throw new Infra(`${kernel}: missing or invalid kernel measurement boundaries`);
   const disassembly = mustDocker(
     ["arm-linux-gnueabihf-objdump", "-d", "--section=.perf_kernel", elf],
@@ -543,6 +561,13 @@ function fixtureHashes(caseDef: CaseDef, overrides: Record<string, string>): { i
 function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): string[] {
   const args: string[] = [];
   if (caseDef.id === "pad") args.push("--guest", containerPath(`${guestDir}/pad`));
+  if (caseDef.id === "chords") {
+    args.push("--guest", containerPath(`${guestDir}/chords`));
+    args.push("--expected", containerPath(overrides.chords_expected ?? registry.fixtures.chords_expected));
+  }
+  if (caseDef.id === "chords-demo") {
+    args.push("--expected", containerPath(overrides.chords_demo_expected ?? registry.fixtures.chords_demo_expected));
+  }
   if (caseDef.id === "queue") {
     args.push("--tape", containerPath(overrides.queue_tape ?? registry.fixtures.queue_tape));
     args.push("--project", containerPath(overrides.queue_project ?? registry.fixtures.queue_project));
@@ -612,9 +637,12 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
   else {
     const reported = new Set(reference.reported ?? []);
     const improvement = reference.improvement ?? {};
-    if (measurement.case === "pad") {
+    if (measurement.case === "pad" || measurement.case === "chords") {
       if (reported.size) fail("reported", "none", [...reported].join(","));
-      for (const name of ["held", "sweep", "chord", "total"]) {
+      const names = measurement.case === "pad"
+        ? ["held", "sweep", "chord", "total"]
+        : ["held", "changing", "held_auto", "changing_auto", "total"];
+      for (const name of names) {
         const percent = name === "total" ? 70 : 80;
         if (improvement[name] !== percent) fail(`improvement.${name}`, percent, improvement[name] ?? "missing");
         const limit = reference.limits[name];
@@ -756,7 +784,7 @@ function runCase(
   const inputs = sortedStrings(mergeInputs(fixtures.inputs, measurement.inputs));
   const failures = compare(reference.reference, measurement, inputs, digest, output.length);
   const resultObject = canonicalResult(reference.reference, reference.hash, measurement, inputs, digest, failures);
-  if (caseDef.id === "pad") {
+  if (caseDef.id === "pad" || caseDef.id === "chords") {
     resultObject.audio_fnv1a64 = Object.fromEntries(output.toString().trim().split("\n").map(line => line.split("=")));
   }
   const text = JSON.stringify(resultObject, null, 2) + "\n";
@@ -927,8 +955,42 @@ function checkPadLimits() {
   }
 }
 
+function checkChordsLimits() {
+  const { reference } = loadReference("04", "chords");
+  if (!reference) throw new Infra("missing Chords reference");
+  const names = ["held", "changing", "held_auto", "changing_auto", "total"];
+  const limits: Record<string, number> = {};
+  for (const name of names) {
+    const percent = name === "total" ? 70 : 80;
+    if (reference.improvement?.[name] !== percent)
+      throw new Infra(`Chords reference has an invalid ${name} improvement`);
+    const baseline = reference.limits[name];
+    if (!Number.isSafeInteger(baseline) || baseline <= 0)
+      throw new Infra(`Chords reference has an invalid ${name} limit`);
+    limits[name] = Math.floor((baseline * percent) / 100);
+  }
+  const check = (counters: Record<string, number>, baseline = reference) =>
+    compare(baseline, { ...reference, counters, output_bytes: 0 }, reference.inputs, reference.output_digest, 0);
+  if (check(limits).length) throw new Infra("Chords rejected the largest allowed counts");
+  for (const [name, limit] of Object.entries(limits)) {
+    const excess = { ...limits, [name]: limit + 1 };
+    const malformed = structuredClone(reference);
+    Object.assign(malformed.limits, { [name]: "missing" });
+    if (!hasExpected(check(excess, malformed), { field: `limits.${name}`, actual: "missing" }))
+      throw new Infra(`Chords accepted a malformed ${name} budget`);
+    const bypass = check(excess, { ...reference, reported: [name] });
+    if (!hasExpected(bypass, { field: "reported", expected: "none", actual: name }))
+      throw new Infra(`Chords accepted a report-only ${name} budget`);
+    const failures = check(excess);
+    if (failures.length !== 1 || !hasExpected(failures, { field: `counters.${name}`, expected: limit, actual: limit + 1 }))
+      throw new Infra(`Chords ${name} failed its one-instruction control`);
+    log("DIFF " + JSON.stringify(failures[0]));
+  }
+}
+
 async function commandSelfcheck(cpus: string | null) {
   checkPadLimits();
+  checkChordsLimits();
   prepare(cpus);
   const controls: Control[] = [
     {
@@ -1260,6 +1322,47 @@ async function commandSelfcheck(cpus: string | null) {
       caseId: "pluck-song",
       inject: "altered-sample",
       expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "altered-chords-sample",
+      rank: "04",
+      caseId: "chords",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "missing-chords-expected",
+      rank: "04",
+      caseId: "chords",
+      overrides: { chords_expected: "tests/perf/fixtures/04/missing-chords-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.chords_expected", expected: reference.inputs.chords_expected, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-chords-tape",
+      rank: "04",
+      caseId: "chords",
+      overrides: { chords_tape: "tests/perf/fixtures/04/missing-chords-tape.bin" },
+      expected: (reference) => [
+        { field: "inputs.chords_tape", expected: reference.inputs.chords_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "altered-chords-demo-sample",
+      rank: "04",
+      caseId: "chords-demo",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "missing-chords-demo-expected",
+      rank: "04",
+      caseId: "chords-demo",
+      overrides: { chords_demo_expected: "tests/perf/fixtures/04/missing-chords-demo-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.chords_demo_expected", expected: reference.inputs.chords_demo_expected, actual: "missing" },
+      ],
     },
     {
       name: "missing-pluck-song",
@@ -1603,7 +1706,7 @@ async function commandSelfcheck(cpus: string | null) {
     }
     log(`SELFCHECK ${control.name}: accepted`);
   }
-  for (const rank of ["00", "01", "16", "02", "03", "17", "18"]) {
+  for (const rank of ["00", "01", "16", "02", "03", "04", "17", "18"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);
