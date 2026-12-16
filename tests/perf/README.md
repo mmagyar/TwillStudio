@@ -272,8 +272,11 @@ from the audit matrix; snapshot deletes are read after teardown to check that ea
 initial snapshot were deleted, and worker and producer joins complete cleanly.
 
 Diagnostic builds enable `TWILL_PERF_COUNTERS` and the global allocation/free hooks in `src/perf/RealtimeAudit.cpp`.
-Events record the thread role, operation and call site. Forbidden callback operations must be zero in both direct
-and Safe modes. Every nonzero producer or helper event is listed by call site:
+On Linux, `twill_perf` also links wrappers around `pthread_mutex_lock`, condition waits, sleep calls, `sem_wait`
+and POSIX/stdio I/O in `src/perf/AuditWrappers.cpp`, so real callback operations are attributed to the active
+thread role. The negative controls invoke those actual operations. Events record the thread role, operation and
+call site. Forbidden callback operations must be zero in both direct and Safe modes. Every nonzero producer or
+helper event is listed by call site:
 
 | Scenario | Role | Operation | Call site | Classification |
 | --- | --- | --- | --- | --- |

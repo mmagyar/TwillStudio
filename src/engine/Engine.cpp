@@ -19,6 +19,7 @@
 #if defined(__linux__) && !defined(TWILL_PERF_GUEST)
 #include <climits>
 #include <linux/futex.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
@@ -150,13 +151,13 @@ Engine::~Engine() {
     quit_workers_.store(true, std::memory_order_release);
     wake_sleepers();
     for (std::thread& w : workers_) w.join();
-#ifdef __vita__
-    for (int& flag : wake_flags_) {
-      if (flag >= 0) sceKernelDeleteEventFlag(flag);
-      flag = -1;
-    }
-#endif
   }
+#ifdef __vita__
+  for (int& flag : wake_flags_) {
+    if (flag >= 0) sceKernelDeleteEventFlag(flag);
+    flag = -1;
+  }
+#endif
   if (Snapshot* s = incoming_.exchange(nullptr, std::memory_order_acq_rel)) {
     perf::add(perf::kEngineSnapshotsDeleted);
     delete s;
@@ -1145,7 +1146,10 @@ bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& act
     wake_sleepers();
     run_mix_tiles();
     mix_arrived_.fetch_add(1, std::memory_order_acq_rel);
-    while (mix_arrived_.load(std::memory_order_acquire) < lanes) cpu_relax();
+    while (mix_arrived_.load(std::memory_order_acquire) < lanes) {
+      if (quit_workers_.load(std::memory_order_relaxed)) break;
+      cpu_relax();
+    }
     for (int tile = 0; tile < mix_tile_count_; ++tile) {
       const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
       for (int t = 0; t < kMaxTracks; ++t) peaks[t] = std::max(peaks[t], tp[t]);
@@ -1515,6 +1519,16 @@ void Engine::render_span_chunk(int k, int n, bool grid_start, bool grid_end, flo
 void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow,
                            bool batch_voices) {
 #ifndef __EMSCRIPTEN__
+#ifndef TWILL_PERF_GUEST
+  if (count > 0 && set_priority) {
+    unsigned cpus = std::thread::hardware_concurrency();
+#if defined(__linux__) && !defined(__vita__)
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof mask, &mask) == 0) cpus = unsigned(CPU_COUNT(&mask));
+#endif
+    if (cpus < 2) count = 0;
+  }
+#endif
 #ifdef __vita__
   try {
 #endif
@@ -1904,7 +1918,10 @@ void Engine::render_jobs() {
   run_voice_chunks();
   chunk_arrived_.fetch_add(1, std::memory_order_acq_rel);
   const int lanes = 1 + int(workers_.size());
-  while (chunk_arrived_.load(std::memory_order_acquire) < lanes) cpu_relax();
+  while (chunk_arrived_.load(std::memory_order_acquire) < lanes) {
+    if (quit_workers_.load(std::memory_order_relaxed)) break;
+    cpu_relax();
+  }
 #else
   job_done_.store(0, std::memory_order_relaxed);
   const uint64_t block = (job_state_.load(std::memory_order_relaxed) >> 32) + 1;
@@ -1912,7 +1929,10 @@ void Engine::render_jobs() {
   job_state_.store(block << 32 | uint64_t(tasks) << 16, std::memory_order_release);
   wake_sleepers();
   claim_jobs();
-  while (job_done_.load(std::memory_order_acquire) < tasks) cpu_relax();
+  while (job_done_.load(std::memory_order_acquire) < tasks) {
+    if (quit_workers_.load(std::memory_order_relaxed)) break;
+    cpu_relax();
+  }
 #endif
 }
 
@@ -2580,7 +2600,10 @@ void Engine::finish_plugin_task() {
     run_plugin_task();
   } else {
     // A helper is playing it: as render_jobs waits for a voice.
-    while (plugin_task_state_.load(std::memory_order_acquire) != 3) cpu_relax();
+    while (plugin_task_state_.load(std::memory_order_acquire) != 3) {
+      if (quit_workers_.load(std::memory_order_relaxed)) break;
+      cpu_relax();
+    }
   }
   plugin_task_state_.store(0, std::memory_order_release);
 }

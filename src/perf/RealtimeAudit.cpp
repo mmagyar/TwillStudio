@@ -90,10 +90,7 @@ const char* audit_op_name(AuditOp op) {
 const char* audit_site_name(AuditSite site) {
   switch (site) {
     case AuditSite::Heap: return "heap";
-    case AuditSite::WakeMutex: return "wake_mutex";
     case AuditSite::HelperIdleWait: return "helper_idle_wait";
-    case AuditSite::HelperBarrierWait: return "helper_barrier_wait";
-    case AuditSite::CallbackWorkerWait: return "callback_worker_wait";
     case AuditSite::SafeProducerSpaceWait: return "safe_producer_space_wait";
     case AuditSite::SafeDeviceEmptyPoll: return "safe_device_empty_poll";
     case AuditSite::SafeDeviceSizeMismatch: return "safe_device_size_mismatch";
@@ -101,9 +98,11 @@ const char* audit_site_name(AuditSite site) {
     case AuditSite::SnapshotOutgoingPoll: return "snapshot_outgoing_poll";
     case AuditSite::CommandPoll: return "command_poll";
     case AuditSite::MidiOutPoll: return "midi_out_poll";
-    case AuditSite::ControlLock: return "control_lock";
-    case AuditSite::ControlWait: return "control_wait";
-    case AuditSite::ControlIo: return "control_io";
+    case AuditSite::MutexLock: return "mutex_lock";
+    case AuditSite::CondWait: return "cond_wait";
+    case AuditSite::SleepWait: return "sleep_wait";
+    case AuditSite::SemaphoreWait: return "semaphore_wait";
+    case AuditSite::LibcIo: return "libc_io";
     case AuditSite::Count: return "count";
   }
   return "unknown";

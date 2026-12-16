@@ -1249,6 +1249,9 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
       SDL_SemPost(self->render_space_);
       std::memset(stream, 0, len);
       ++self->render_empty_;
+#ifdef TWILL_VITA_DEV
+      ++dev::empty;
+#endif
       return;
     }
     const float* samples = self->render_pcm_.get() + slot * frames * 2;

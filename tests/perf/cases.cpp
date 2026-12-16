@@ -2739,12 +2739,14 @@ void print_realtime_diagnostics(const char* label, const twill::perf::AuditMatri
 }
 
 bool realtime_site_allowed(twill::perf::AuditRole role, twill::perf::AuditOp op, twill::perf::AuditSite site) {
-  if (op == twill::perf::AuditOp::PollFail) return true;
   if (role == twill::perf::AuditRole::Helper && op == twill::perf::AuditOp::BlockingWait &&
       site == twill::perf::AuditSite::HelperIdleWait)
     return true;
   if (role == twill::perf::AuditRole::SafeProducer && op == twill::perf::AuditOp::BlockingWait &&
       site == twill::perf::AuditSite::SafeProducerSpaceWait)
+    return true;
+  if (role == twill::perf::AuditRole::SafeProducer && op == twill::perf::AuditOp::PollFail &&
+      (site == twill::perf::AuditSite::SnapshotIncomingPoll || site == twill::perf::AuditSite::CommandPoll))
     return true;
   return false;
 }
@@ -2797,14 +2799,11 @@ struct RealtimeControls {
       ::operator delete(allocated);
       allocated = nullptr;
     } else if (inject == "control-lock") {
-      twill::perf::record(twill::perf::AuditOp::BlockingLock, twill::perf::AuditSite::ControlLock);
       lock.lock();
       lock.unlock();
     } else if (inject == "control-wait") {
-      twill::perf::record(twill::perf::AuditOp::BlockingWait, twill::perf::AuditSite::ControlWait);
       std::this_thread::sleep_for(std::chrono::microseconds(1));
     } else if (inject == "control-io") {
-      twill::perf::record(twill::perf::AuditOp::Io, twill::perf::AuditSite::ControlIo);
       char byte = 0;
       const ssize_t got = ::read(fd, &byte, 1);
       if (got < 0) fail("realtime-audio: the I/O control read failed");
@@ -2910,11 +2909,10 @@ struct SafeProducerArgs {
 };
 
 void realtime_safe_producer(SafeProducerArgs* args) {
-  twill::perf::AuditRoleScope role(twill::perf::AuditRole::SafeProducer);
   sem_post(args->thread_ready);
   sem_wait(args->start);
+  twill::perf::AuditRoleScope role(twill::perf::AuditRole::SafeProducer);
   for (int block = 0; block < args->callbacks; ++block) {
-    twill::perf::record(twill::perf::AuditOp::BlockingWait, twill::perf::AuditSite::SafeProducerSpaceWait);
     if (sem_wait(args->space) != 0) fail("realtime-audio: safe producer space wait failed");
     if (block == args->swap_block) {
       twill::perf::AuditRoleScope producer(twill::perf::AuditRole::Producer);

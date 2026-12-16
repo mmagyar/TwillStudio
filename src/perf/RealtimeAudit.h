@@ -26,10 +26,7 @@ enum class AuditOp : uint8_t {
 
 enum class AuditSite : uint8_t {
   Heap = 0,
-  WakeMutex,
   HelperIdleWait,
-  HelperBarrierWait,
-  CallbackWorkerWait,
   SafeProducerSpaceWait,
   SafeDeviceEmptyPoll,
   SafeDeviceSizeMismatch,
@@ -37,9 +34,11 @@ enum class AuditSite : uint8_t {
   SnapshotOutgoingPoll,
   CommandPoll,
   MidiOutPoll,
-  ControlLock,
-  ControlWait,
-  ControlIo,
+  MutexLock,
+  CondWait,
+  SleepWait,
+  SemaphoreWait,
+  LibcIo,
   Count,
 };
 

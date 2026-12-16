@@ -104,6 +104,7 @@ add_library(twill_core STATIC
   src/gfx/Canvas.cpp
   src/gfx/Font.cpp
   src/gfx/gen/fonts.cpp
+  src/perf/AuditWrappers.cpp
   src/perf/Counters.cpp
   src/perf/RealtimeAudit.cpp
   src/perf/RenderTrace.cpp
@@ -238,6 +239,24 @@ if(NOT EMSCRIPTEN AND NOT VITA)
   if(TWILL_PERF)
     add_executable(twill_perf tests/perf/cases.cpp)
     target_link_libraries(twill_perf PRIVATE twill_core)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      target_link_options(twill_perf PRIVATE
+        -Wl,--wrap=pthread_mutex_lock
+        -Wl,--wrap=pthread_cond_wait
+        -Wl,--wrap=pthread_cond_timedwait
+        -Wl,--wrap=nanosleep
+        -Wl,--wrap=sleep
+        -Wl,--wrap=usleep
+        -Wl,--wrap=sem_wait
+        -Wl,--wrap=read
+        -Wl,--wrap=write
+        -Wl,--wrap=open
+        -Wl,--wrap=close
+        -Wl,--wrap=fopen
+        -Wl,--wrap=fread
+        -Wl,--wrap=fwrite
+        -Wl,--wrap=fclose)
+    endif()
   endif()
 
   # Macro-oscillator lab: renders every engine to WAV and benchmarks them (milestone M1).
