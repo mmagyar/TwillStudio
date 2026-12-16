@@ -599,6 +599,7 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck.json` | `2dfda6d2ce14db0efa266d6d6b629e9d99ec3469a030f41125bf16b000a63524` |
 | `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
 | `references/02/pluck-song.json` | `0fa58bd14ee12f2ef029e0113ce71d375f13b5e64742ce9bdeccba12199b8fa9` |
+| `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 
 ## Runner profiles
