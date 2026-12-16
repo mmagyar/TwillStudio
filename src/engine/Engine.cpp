@@ -45,6 +45,20 @@ inline void cpu_relax() {
 #endif
 }
 
+inline void wait_for_workers(int& spins) {
+#if defined(__vita__)
+  if (spins < 4000) {
+    ++spins;
+    cpu_relax();
+  } else {
+    std::this_thread::sleep_for(std::chrono::microseconds(20));
+  }
+#else
+  (void)spins;
+  cpu_relax();
+#endif
+}
+
 inline int64_t engine_time_us() {
 #ifdef __vita__
   return int64_t(sceKernelGetProcessTimeWide());
@@ -1146,9 +1160,10 @@ bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& act
     wake_sleepers();
     run_mix_tiles();
     mix_arrived_.fetch_add(1, std::memory_order_acq_rel);
+    int spins = 0;
     while (mix_arrived_.load(std::memory_order_acquire) < lanes) {
       if (quit_workers_.load(std::memory_order_relaxed)) break;
-      cpu_relax();
+      wait_for_workers(spins);
     }
     for (int tile = 0; tile < mix_tile_count_; ++tile) {
       const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
@@ -1594,10 +1609,12 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
       if (predicate()) return;
       perf::record(perf::AuditOp::BlockingWait, site);
 #if defined(TWILL_PERF_GUEST)
+      (void)seen;
       cpu_relax();
 #elif defined(__linux__)
       ::syscall(SYS_futex, reinterpret_cast<const uint32_t*>(&wake_epoch_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
 #elif defined(__vita__)
+      (void)seen;
       unsigned int bits = 0;
       if (wake_flags_[lane] >= 0)
         sceKernelWaitEventFlag(wake_flags_[lane], 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR, &bits, nullptr);
@@ -1838,17 +1855,19 @@ void Engine::render_subdivision_jobs(int n, bool grid_start, bool grid_end, floa
   for (const SubdivisionTask& task : plan_voice_lanes_[0])
     render_task(task.task, n, grid_start, grid_end, glide_step);
   plan_phase0_done_.fetch_add(1, std::memory_order_acq_rel);
+  int spins = 0;
   while (plan_phase0_done_.load(std::memory_order_acquire) < lanes) {
     if (quit_workers_.load(std::memory_order_relaxed)) break;
-    cpu_relax();
+    wait_for_workers(spins);
   }
   plan_phase1_ready_.store(generation, std::memory_order_release);
   for (const SubdivisionTask& task : plan_mix_lanes_[0])
     render_parallel_mix_tile(task.block_start, task.block_count);
   plan_phase1_done_.fetch_add(1, std::memory_order_acq_rel);
+  spins = 0;
   while (plan_phase1_done_.load(std::memory_order_acquire) < lanes) {
     if (quit_workers_.load(std::memory_order_relaxed)) break;
-    cpu_relax();
+    wait_for_workers(spins);
   }
 }
 
@@ -1862,9 +1881,10 @@ void Engine::run_subdivision_helper(int lane, uint64_t generation) {
     render_task(task.task, n, gs, ge, glide);
   }
   plan_phase0_done_.fetch_add(1, std::memory_order_acq_rel);
+  int spins = 0;
   while (plan_phase1_ready_.load(std::memory_order_acquire) != generation) {
     if (quit_workers_.load(std::memory_order_relaxed)) return;
-    cpu_relax();
+    wait_for_workers(spins);
   }
   for (const SubdivisionTask& task : plan_mix_lanes_[lane])
     render_parallel_mix_tile(task.block_start, task.block_count);
@@ -1921,9 +1941,10 @@ void Engine::render_jobs() {
   run_voice_chunks();
   chunk_arrived_.fetch_add(1, std::memory_order_acq_rel);
   const int lanes = 1 + int(workers_.size());
+  int spins = 0;
   while (chunk_arrived_.load(std::memory_order_acquire) < lanes) {
     if (quit_workers_.load(std::memory_order_relaxed)) break;
-    cpu_relax();
+    wait_for_workers(spins);
   }
 #else
   job_done_.store(0, std::memory_order_relaxed);
@@ -1932,9 +1953,10 @@ void Engine::render_jobs() {
   job_state_.store(block << 32 | uint64_t(tasks) << 16, std::memory_order_release);
   wake_sleepers();
   claim_jobs();
+  int spins = 0;
   while (job_done_.load(std::memory_order_acquire) < tasks) {
     if (quit_workers_.load(std::memory_order_relaxed)) break;
-    cpu_relax();
+    wait_for_workers(spins);
   }
 #endif
 }
@@ -2603,9 +2625,10 @@ void Engine::finish_plugin_task() {
     run_plugin_task();
   } else {
     // A helper is playing it: as render_jobs waits for a voice.
+    int spins = 0;
     while (plugin_task_state_.load(std::memory_order_acquire) != 3) {
       if (quit_workers_.load(std::memory_order_relaxed)) break;
-      cpu_relax();
+      wait_for_workers(spins);
     }
   }
   plugin_task_state_.store(0, std::memory_order_release);
