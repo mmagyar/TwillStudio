@@ -278,11 +278,11 @@ The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a0
 
 | Workload | Reference instructions | Allowed instructions | Candidate instructions | Guest digest |
 | --- | ---: | ---: | ---: | ---: |
-| `held` | 36,131,736 | 28,905,388 | 24,806,581 | `4fa2236a84b8b815` |
-| `changing` | 36,375,653 | 29,100,522 | 25,088,728 | `f883ab9432fc11e9` |
-| `held_auto` | 65,817,687 | 52,654,149 | 44,305,851 | `c598e55faeeca1e2` |
-| `changing_auto` | 65,847,765 | 52,678,212 | 44,338,545 | `84121cc2b57e4511` |
-| `total` | 204,172,841 | 142,920,988 | 138,539,705 | frozen file `sha256:bf79d10fa4b4686564d7d06c3871f594df1845c30365e771fc3b0872b659efef` |
+| `held` | 36,131,736 | 28,905,388 | 24,858,581 | `4fa2236a84b8b815` |
+| `changing` | 36,375,653 | 29,100,522 | 25,140,728 | `f883ab9432fc11e9` |
+| `held_auto` | 65,817,687 | 52,654,149 | 44,357,851 | `c598e55faeeca1e2` |
+| `changing_auto` | 65,847,765 | 52,678,212 | 44,390,545 | `84121cc2b57e4511` |
+| `total` | 204,172,841 | 142,920,988 | 138,747,705 | frozen file `sha256:bf79d10fa4b4686564d7d06c3871f594df1845c30365e771fc3b0872b659efef` |
 
 `held`, `changing`, `held_auto` and `changing_auto` each allow 80% of the reference instruction count.
 `total` allows 70% of their sum, computed with exact integer arithmetic.
