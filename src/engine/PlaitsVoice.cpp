@@ -9,6 +9,7 @@
 #include "engine/WaveGroup.h"
 #include "engine/Neon.h"
 #endif
+#include "perf/Counters.h"
 #include "stmlib/utils/buffer_allocator.h"
 #include "stmlib/utils/random.h"
 
@@ -86,6 +87,7 @@ void PlaitsVoice::render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, M
     voices[i]->render_span(*params[i], nullptr, &pending[i], repeat);
     active[i] = voices[i]->voice_;
   }
+  perf::add(perf::kVectorWavetableVoiceBlocks, uint64_t(count));
   if (count == 4) waves.render<4>(active, pending, gl, gr, left, right, peak);
   else if (count == 3) waves.render<3>(active, pending, gl, gr, left, right, peak);
   else if (count == 2) waves.render<2>(active, pending, gl, gr, left, right, peak);

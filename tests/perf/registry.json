@@ -17,7 +17,9 @@
     "pluck_song": "tests/perf/fixtures/02/pluck-song.twill",
     "pluck_song_expected": "tests/perf/fixtures/02/pluck-song-expected.txt",
     "subdivision_tape": "tests/perf/fixtures/01/subdivision-tape.txt",
-    "subdivision_expected": "tests/perf/fixtures/01/subdivision-expected.txt"
+    "subdivision_expected": "tests/perf/fixtures/01/subdivision-expected.txt",
+    "audio_equiv_tape": "tests/perf/fixtures/18/equiv-tape.bin",
+    "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt"
   },
   "ranks": [
     {
@@ -184,6 +186,20 @@
           ]
         }
       ]
+    },
+    {
+      "rank": "18",
+      "issue": 12,
+      "cases": [
+        {
+          "id": "audio-equivalence",
+          "description": "Six fixed stereo fixtures rendered by pinned scalar and NEON guests for 4,096 plus 1,024 continuation frames, with bit-exact channel comparison, vector coverage and scalar tail checks.",
+          "fixtures": [
+            "audio_equiv_tape",
+            "audio_equiv_expected"
+          ]
+        }
+      ]
     }
   ],
   "pending": [
@@ -238,10 +254,6 @@
     {
       "rank": "17",
       "issue": null
-    },
-    {
-      "rank": "18",
-      "issue": 12
     },
     {
       "rank": "19",
