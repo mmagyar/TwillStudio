@@ -4127,6 +4127,33 @@ void test_performance_benchmark() {
   CHECK(complete == 1 && interrupted == 1);
 }
 
+std::map<std::string, std::string> single_benchmark_report(const UiDriver& ui) {
+  std::string report;
+  int reports = 0;
+  for (const auto& file : ui.platform.files) {
+    const auto& name = file.first;
+    if (name.find("benchmarks/run-") != 0 || name.substr(name.size() - 4) != ".txt") continue;
+    ++reports;
+    report.assign(file.second.begin(), file.second.end());
+  }
+  CHECK(reports == 1);
+  CHECK(std::count(report.begin(), report.end(), '\n') == 1);
+  return benchmark_fields(report);
+}
+
+void test_benchmark_remote_stop() {
+  UiDriver ui;
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  CHECK(ui.app.benchmarking());
+  ui.app.stop_benchmark();
+  ui.step(0);
+  CHECK(!ui.app.benchmarking());
+  CHECK(ui.app.notice_open());
+  CHECK(single_benchmark_report(ui)["status"] == "incomplete");
+}
+
 void test_benchmark_controls() {
   UiDriver ui;
   ui.platform.quits_on_select_start = true;
@@ -4159,8 +4186,7 @@ void test_benchmark_stall() {
   ui.step(0);
   CHECK(!ui.app.benchmarking());
   CHECK(ui.app.notice_open());
-  auto& report = ui.platform.files.at("benchmarks/run-1.txt");
-  auto fields = benchmark_fields(std::string(report.begin(), report.end()));
+  auto fields = single_benchmark_report(ui);
   CHECK(fields["status"] == "incomplete");
   CHECK(fields["actions"] == "0");
 }
@@ -7259,6 +7285,7 @@ int main(int argc, char** argv) {
       {"benchmark_calibration", test_benchmark_calibration},
       {"benchmark_stall", test_benchmark_stall},
       {"benchmark_controls", test_benchmark_controls},
+      {"benchmark_remote_stop", test_benchmark_remote_stop},
 #ifndef __EMSCRIPTEN__
       {"benchmark_both", test_benchmark_both},
 #endif

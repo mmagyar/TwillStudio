@@ -18,8 +18,6 @@
 namespace twill {
 namespace {
 
-constexpr int passage = 393216;
-constexpr int action_interval = 12288;
 constexpr int rate = Engine::kSampleRate;
 
 void scroll_and_pan(App& app, int step) {
@@ -135,7 +133,6 @@ void Benchmark::begin_pass() {
   rendered_ = actions_ = 0;
   stop_ = false;
   cancel_ = false;
-  missed_edit_ = false;
   elapsed_us_ = 0;
   audio_ = {rate, safe_ ? 1024 : 512, 0};
 #ifdef __vita__
@@ -171,7 +168,6 @@ void Benchmark::prepare_editor(int level) {
   editor_->theme_ = owner_.theme_;
   editor_->init_engine();
   presets[preset_].build(*editor_, level);
-  window_revision_ = editor_->snapshot_counter_;
   editor_->init_views();
   editor_->engine().locate(0);
   editor_->engine().play();
@@ -186,7 +182,7 @@ void Benchmark::prepare_editor(int level) {
     }, this);
     audio_ = platform_.audio_info();
     if (!ok) return finish_pass("Audio failed. Retry.");
-    if (audio_.sample_rate != rate || audio_.block_frames <= 0 || passage % audio_.block_frames ||
+    if (audio_.sample_rate != rate || audio_.block_frames <= 0 || action_interval % audio_.block_frames ||
         safe_ != (audio_.queued_frames > 0) || (safe_ && audio_.block_frames != 1024))
       return finish_pass("Buffer unavailable. Switch mode.");
   } else {
@@ -211,28 +207,27 @@ void Benchmark::render(float* out, int frames) {
 #ifdef TWILL_VITA_DEV
   dev::record(begin, frames, editor_->engine().playing());
 #endif
-  if (live_ && (rendered_ + frames) % action_interval == 0) {
-    const auto revision = editor_->engine().playing_revision();
-    if (revision <= window_revision_) missed_edit_ = true;
-    window_revision_ = revision;
-  }
-  rendered_ += frames;
+  const int end = rendered_ + frames;
+  if (live_ && end % action_interval == 0)
+    applied_revision_[end / action_interval - 1] = editor_->engine().playing_revision();
+  rendered_ = end;
 }
 
 void Benchmark::frame(Canvas& canvas, bool cancel) {
   if (cancel || cancel_) return interrupt();
   if (platform_.micros() - started_us_ > 120000000) return finish_pass("Timed out. Retry.");
   const int frames = rendered_.load();
-  if (missed_edit_) return finish_pass("Missed edit. Retry.");
   auto& app = *editor_;
   if (app.size_.w != canvas.width() || app.size_.h != canvas.height()) app.layout(canvas);
   if (live_) {
+    if (actions_ && frames >= actions_ * action_interval && applied_revision_[actions_ - 1] != app.snapshot_counter_)
+      return finish_pass("Missed edit. Retry.");
     if (frames > actions_ * action_interval) {
       const int deadline = (actions_ + 1) * action_interval;
       if (frames >= deadline) return finish_pass("Missed edit. Retry.");
       presets[preset_].act(app, actions_++);
-      app.sync_engine();
       if (rendered_ >= deadline) return finish_pass("Missed edit. Retry.");
+      app.sync_engine();
     }
     app.engine().collect_garbage();
     app.arrangement().tick();

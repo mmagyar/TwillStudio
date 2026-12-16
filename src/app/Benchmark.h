@@ -62,8 +62,9 @@ class Benchmark {
   bool safe_, live_ = false;
   AudioInfo audio_;
   bool cancel_ = false;
-  uint64_t window_revision_ = 0;
-  std::atomic<bool> missed_edit_{false};
+  static constexpr int passage = 393216;
+  static constexpr int action_interval = 12288;
+  uint64_t applied_revision_[passage / action_interval]{};
   std::atomic<int> rendered_{0};
   std::atomic<bool> stop_{false};
   std::thread worker_;
