@@ -6,6 +6,7 @@
 
 #include "engine/Interpolation.h"
 #include "model/Project.h"
+#include "perf/Counters.h"
 #include "stmlib/dsp/filter.h"
 
 namespace twill {
@@ -107,6 +108,54 @@ inline float fast_tanh(float x) {
   return std::max(-1.0f, std::min(1.0f, v));
 }
 
+struct SvfCoefficients {
+  float g = 0;
+  float r = 0;
+  float h = 0;
+};
+
+struct ToneFilterCoefficients {
+  FilterType filter = FilterType::Off;
+  float cutoff = 0;
+  float resonance = 0;
+  float hp_cutoff = 0;
+  float sample_rate = 0;
+  SvfCoefficients svf;
+  SvfCoefficients hp;
+
+  bool matches(const ToneSettings& t, float sr) const {
+    return filter == t.filter && cutoff == t.cutoff && resonance == t.resonance &&
+           hp_cutoff == t.hp_cutoff && sample_rate == sr;
+  }
+};
+
+inline ToneFilterCoefficients compute_tone_filter(const ToneSettings& t, float sample_rate) {
+  ToneFilterCoefficients c;
+  c.filter = t.filter;
+  c.cutoff = t.cutoff;
+  c.resonance = t.resonance;
+  c.hp_cutoff = t.hp_cutoff;
+  c.sample_rate = sample_rate;
+  if (t.filter == FilterType::Off) return c;
+  perf::add(perf::kFilterCoefficientEvaluations);
+  const float f = std::min(0.45f, cutoff_hz(t.cutoff) / sample_rate);
+  if (t.filter == FilterType::LowHighPass) {
+    const float hf = std::min(0.45f, cutoff_hz(t.hp_cutoff) / sample_rate);
+    stmlib::Svf low;
+    low.set_f_q<stmlib::FREQUENCY_FAST>(f, 0.7071f);
+    c.svf = SvfCoefficients{low.g(), low.r(), low.h()};
+    stmlib::Svf high;
+    high.set_f_q<stmlib::FREQUENCY_FAST>(hf, 0.7071f);
+    c.hp = SvfCoefficients{high.g(), high.r(), high.h()};
+    return c;
+  }
+  const float q = 0.5f * std::pow(40.0f, t.resonance);
+  stmlib::Svf low;
+  low.set_f_q<stmlib::FREQUENCY_FAST>(f, q);
+  c.svf = SvfCoefficients{low.g(), low.r(), low.h()};
+  return c;
+}
+
 // Filter (state-variable, 12 dB/octave) and drive, on a stereo pair. Low + high-pass runs a second
 // pair of filters after the first, both at a Q of 0.707 (no resonance), so a cutoff left at its end
 // leaves its side flat.
@@ -116,19 +165,16 @@ class ToneStage {
     for (auto& f : svf_) f.Init();
     for (auto& f : hp_) f.Init();
   }
-  void set(const ToneSettings& t, float sample_rate) {
+  void apply(const ToneFilterCoefficients& c, const ToneSettings& t) {
     type_ = t.filter;
     drive_ = t.drive;
     if (type_ == FilterType::Off) return;
-    const float f = std::min(0.45f, cutoff_hz(t.cutoff) / sample_rate);
-    if (type_ == FilterType::LowHighPass) {
-      const float hf = std::min(0.45f, cutoff_hz(t.hp_cutoff) / sample_rate);
-      for (auto& s : svf_) s.set_f_q<stmlib::FREQUENCY_FAST>(f, 0.7071f);
-      for (auto& s : hp_) s.set_f_q<stmlib::FREQUENCY_FAST>(hf, 0.7071f);
-      return;
-    }
-    const float q = 0.5f * std::pow(40.0f, t.resonance);  // 0.5 to 20
-    for (auto& s : svf_) s.set_f_q<stmlib::FREQUENCY_FAST>(f, q);
+    for (auto& s : svf_) s.set_g_r_h(c.svf.g, c.svf.r, c.svf.h);
+    if (type_ == FilterType::LowHighPass)
+      for (auto& s : hp_) s.set_g_r_h(c.hp.g, c.hp.r, c.hp.h);
+  }
+  void set(const ToneSettings& t, float sample_rate) {
+    apply(compute_tone_filter(t, sample_rate), t);
   }
   void process(float* l, float* r, int n) {
     if (type_ != FilterType::Off) {

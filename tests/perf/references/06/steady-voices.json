@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "rank": "06",
+  "case": "steady-voices",
+  "seed": 20260100,
+  "units": {
+    "automated_filter_evaluations": "evaluation",
+    "automated_macro_param_evaluations": "evaluation",
+    "automated_notes_started": "note",
+    "automated_parameter_evaluations": "evaluation",
+    "automated_updates": "update",
+    "changed_filter_evaluations": "evaluation",
+    "changed_macro_param_evaluations": "evaluation",
+    "changed_parameter_evaluations": "evaluation",
+    "changed_updates": "update",
+    "constant_filter_evaluations": "evaluation",
+    "constant_macro_param_evaluations": "evaluation",
+    "constant_parameter_evaluations": "evaluation",
+    "constant_updates": "update"
+  },
+  "inputs": {
+    "steady_expected": "sha256:4932a46b71a44f156595597dfbdc5a529a6c63c55b0c0677521ba530f2bef0fc",
+    "steady_tape": "sha256:e714148c099495ae7c9d0577fc55ea144a8585d45c7be6f44d0187072f47fa8d"
+  },
+  "limits": {
+    "automated_filter_evaluations": 1110,
+    "automated_macro_param_evaluations": 1110,
+    "automated_notes_started": 19,
+    "automated_parameter_evaluations": 1110,
+    "automated_updates": 1024,
+    "changed_filter_evaluations": 1024,
+    "changed_macro_param_evaluations": 1024,
+    "changed_parameter_evaluations": 1024,
+    "changed_updates": 1024,
+    "constant_filter_evaluations": 1024,
+    "constant_macro_param_evaluations": 1024,
+    "constant_parameter_evaluations": 1024,
+    "constant_updates": 1024
+  },
+  "reported": [
+    "changed_filter_evaluations",
+    "changed_macro_param_evaluations",
+    "changed_parameter_evaluations",
+    "constant_filter_evaluations",
+    "constant_macro_param_evaluations",
+    "constant_parameter_evaluations"
+  ],
+  "output_digest": "sha256:fef1965aa60b7b49c62a19a43d6d8e687874beba72118aef40a6b082117f1302",
+  "provenance": {
+    "revision": "91c47b6cce0c1e6465a9e5764adf8739c76938f8",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

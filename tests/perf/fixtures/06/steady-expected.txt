@@ -1,0 +1,5 @@
+twill-perf/steady-voices/1
+constant updates=1024 frames=12288 digest=fnv1a64:39fe74aaf04c5c78
+changed updates=1024 frames=12288 digest=fnv1a64:5a26e889903515b4 change_256=left=0x3e7e00a8 right=0x3e7e00a change_512=left=0x3f0a8532 right=0x3f0a852 change_768=left=0x3d889589 right=0x3d88958
+automated updates=1024 frames=12288 digest=fnv1a64:27e9f5c3b0f15f61
+automated_notes=19

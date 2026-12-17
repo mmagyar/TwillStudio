@@ -860,6 +860,43 @@ void test_low_high_pass_filter() {
     CHECK_MSG(std::fabs(gain(1, 0, hz) - 1) < 0.05, "open at %.0f Hz: %.3f", hz, gain(1, 0, hz));
 }
 
+void test_filter_coefficients_apply() {
+  twill::ToneSettings a;
+  a.filter = twill::FilterType::LowPass;
+  a.cutoff = 0.35f;
+  a.resonance = 0.25f;
+  a.drive = 0.2f;
+  twill::ToneSettings b = a;
+  b.cutoff = 0.7f;
+  b.resonance = 0.6f;
+  twill::ToneStage direct, cached;
+  direct.reset();
+  cached.reset();
+  auto fill = [](std::vector<float>& l, std::vector<float>& r) {
+    for (size_t i = 0; i < l.size(); ++i) l[i] = r[i] = float(std::sin(0.07 * double(i) + 0.3));
+  };
+  auto process = [&](const twill::ToneSettings& t) {
+    direct.set(t, 48000);
+    cached.apply(twill::compute_tone_filter(t, 48000), t);
+    std::vector<float> dl(48), dr(48), cl(48), cr(48);
+    fill(dl, dr);
+    cl = dl;
+    cr = dr;
+    direct.process(dl.data(), dr.data(), 48);
+    cached.process(cl.data(), cr.data(), 48);
+    CHECK(dl == cl);
+    CHECK(dr == cr);
+  };
+  process(a);
+  process(b);
+  a.filter = twill::FilterType::LowHighPass;
+  a.hp_cutoff = 0.45f;
+  process(a);
+  b = a;
+  b.hp_cutoff = 0.8f;
+  process(b);
+}
+
 void test_legato_keeps_modulators() {
   // An envelope modulator opening the filter: it restarts with every struck note, but a legato
   // note carries it on, like the amp envelope.
@@ -7390,6 +7427,7 @@ int main(int argc, char** argv) {
       {"sound_is_produced", test_sound_is_produced},
       {"file_round_trip", test_file_round_trip},
       {"low_high_pass_filter", test_low_high_pass_filter},
+      {"filter_coefficients_apply", test_filter_coefficients_apply},
       {"cut_notes_fade", test_cut_notes_fade},
       {"sound_preset_file", test_sound_preset_file},
       {"ui_sound_presets", test_ui_sound_presets},

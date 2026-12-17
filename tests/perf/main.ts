@@ -245,6 +245,8 @@ function readRegistry(): Registry {
   }
   if (!registry.ranks.some(rank => rank.rank === "05" && rank.cases.some(entry => entry.id === "worker-waits")))
     throw new Infra("required case 05/worker-waits is missing");
+  if (!registry.ranks.some(rank => rank.rank === "06" && rank.cases.some(entry => entry.id === "steady-voices")))
+    throw new Infra("required case 06/steady-voices is missing");
   return registry;
 }
 
@@ -620,6 +622,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--tape", containerPath(overrides.realtime_tape ?? registry.fixtures.realtime_tape));
     args.push("--expected", containerPath(overrides.realtime_expected ?? registry.fixtures.realtime_expected));
   }
+  if (caseDef.id === "steady-voices") {
+    args.push("--tape", containerPath(overrides.steady_tape ?? registry.fixtures.steady_tape));
+    args.push("--expected", containerPath(overrides.steady_expected ?? registry.fixtures.steady_expected));
+  }
   return args;
 }
 
@@ -660,6 +666,24 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
       const c = measurement.counters;
       if (c.transitions > 200) fail("counters.transitions", 200, c.transitions);
       if (c.idle_polls !== 0) fail("counters.idle_polls", 0, c.idle_polls);
+    }
+    if (measurement.case === "steady-voices") {
+      const fixedNames = [
+        "constant_parameter_evaluations",
+        "constant_macro_param_evaluations",
+        "constant_filter_evaluations",
+        "changed_parameter_evaluations",
+        "changed_macro_param_evaluations",
+        "changed_filter_evaluations",
+      ];
+      if ([...reported].sort().join(",") !== [...fixedNames].sort().join(","))
+        fail("reported", fixedNames.join(","), [...reported].join(","));
+      const caps: Record<string, number> = {};
+      for (const name of fixedNames) caps[name] = name.startsWith("constant_") ? 1 : 4;
+      for (const [name, cap] of Object.entries(caps)) {
+        const count = measurement.counters[name];
+        if (!Number.isSafeInteger(count) || count > cap) fail(`counters.${name}`, cap, count ?? "missing");
+      }
     }
     if (measurement.case === "pad" || measurement.case === "chords") {
       if (reported.size) fail("reported", "none", [...reported].join(","));
@@ -1692,6 +1716,38 @@ async function commandSelfcheck(cpus: string | null) {
         { field: "inputs.realtime_expected", expected: reference.inputs.realtime_expected, actual: "missing" },
       ],
     },
+    {
+      name: "missing-steady-tape",
+      rank: "06",
+      caseId: "steady-voices",
+      overrides: { steady_tape: "tests/perf/fixtures/06/missing-steady-voices.txt" },
+      expected: (reference) => [
+        { field: "inputs.steady_tape", expected: reference.inputs.steady_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-steady-expected",
+      rank: "06",
+      caseId: "steady-voices",
+      overrides: { steady_expected: "tests/perf/fixtures/06/missing-steady-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.steady_expected", expected: reference.inputs.steady_expected, actual: "missing" },
+      ],
+    },
+    {
+      name: "altered-steady-sample",
+      rank: "06",
+      caseId: "steady-voices",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "steady-excess-evaluation",
+      rank: "06",
+      caseId: "steady-voices",
+      inject: "excess-evaluation",
+      expected: () => [{ field: "counters.constant_filter_evaluations", expected: 1, actual: 2 }],
+    },
   ];
   let rejected = 0;
   for (const control of controls) {
@@ -1752,7 +1808,7 @@ async function commandSelfcheck(cpus: string | null) {
     }
     log(`SELFCHECK ${control.name}: accepted`);
   }
-  for (const rank of ["00", "01", "16", "02", "03", "04", "05", "17", "18"]) {
+  for (const rank of ["00", "01", "16", "02", "03", "04", "05", "06", "17", "18"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);

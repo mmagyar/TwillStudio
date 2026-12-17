@@ -40,6 +40,9 @@ enum Counter : int {
   kVectorPadFrames,
   kVectorWavetableVoiceBlocks,
   kScalarTailFrames,
+  kParameterSetupEvaluations,
+  kMacroParamEvaluations,
+  kFilterCoefficientEvaluations,
   kCounterCount,
 };
 
