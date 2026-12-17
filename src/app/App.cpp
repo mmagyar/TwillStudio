@@ -2322,10 +2322,13 @@ void App::draw_top_bar(Canvas& c) {
     std::snprintf(tempo_text, sizeof tempo_text, "%.0f BPM", project_.tempo);
   const bool full = voices_full_until_us_ != 0;
   const float gap = u(12), icon = u(10);
-  float x_right = r.right() - u(10) - fb.measure(tempo_text);
-  c.text(fb, x_right, base, tempo_text, theme_.text);
-  x_right -= gap + fb.measure(pos_text);
-  c.text(fb, x_right, base, pos_text, theme_.text);
+  const float right = r.right() - u(10);
+  const float tempo_slot = tempo_override_ > 0 ? fb.measure("EXT 999.9 BPM") : fb.measure("999 BPM");
+  const float pos_slot = fb.measure("88.8");
+  float x_right = right - tempo_slot;
+  c.text(fb, right - fb.measure(tempo_text), base, tempo_text, theme_.text);
+  x_right -= gap + pos_slot;
+  c.text(fb, x_right + pos_slot - fb.measure(pos_text), base, pos_text, theme_.text);
   if (full) {
     x_right -= u(8) + fb.measure("VOICES FULL");
     c.text(fb, x_right, base, "VOICES FULL", theme_.warning);
@@ -2349,28 +2352,31 @@ void App::draw_top_bar(Canvas& c) {
   float name_gap = gap;  // between the track name and what's right of it
   float tabs_end = r.x + u(6);
   for (View v : kTabViews) tabs_end += fb.measure(tab_name(v)) + u(16);
+  const int bolt_h = fb.cap_height(), bolt_w = int(bolt_h * 0.65f + 0.5f);
+  const float battery_slot = bolt_w + u(2) + fb.measure("100%");
+  const float load_slot = fs.measure("999%/99ms");
+  const float beside = u(8);
   const std::string battery = recording_ || sampling_ ? std::string() : battery_text();
   if (!battery.empty()) {
-    // While charging, a bolt just before the figure.
-    const int bolt_h = fb.cap_height(), bolt_w = int(bolt_h * 0.65f + 0.5f);
-    const float bolt = battery_.charging ? bolt_w + u(2) : 0;
-    const float w = bolt + fb.measure(battery.c_str());
-    const float beside = u(8);
-    if (x_right - beside - w > tabs_end + gap) {
-      x_right -= beside + w;
+    const bool room_for_battery = x_right - beside - battery_slot > tabs_end + gap;
+    const bool room_for_load = x_right - beside - load_slot > tabs_end + gap;
+    const bool room_for_both = x_right - 2 * beside - battery_slot - load_slot > tabs_end + gap;
+    if (room_for_both || (room_for_battery && !room_for_load)) {
+      // While charging, a bolt just before the figure.
+      x_right -= beside + battery_slot;
       name_gap = beside;
       const bool low = !battery_.charging && battery_.percent <= kBatteryLow;
       // Quiet grey as a rule; the ink (with its bolt) while charging; orange when it's nearly flat.
       const Color ink = low ? theme_.warning : battery_.charging ? theme_.text : theme_.text_secondary;
       if (battery_.charging) draw_bolt(c, int(x_right), base - bolt_h, bolt_w, bolt_h, ink);
-      c.text(fb, x_right + bolt, base, battery.c_str(), ink);
+      c.text(fb, x_right + battery_slot - fb.measure(battery.c_str()), base, battery.c_str(), ink);
     }
   }
   const std::string load = top_bar_load_text();
-  if (const float w = fs.measure(load.c_str()); x_right - u(8) - w > tabs_end + gap) {
-    x_right -= u(8) + w;
-    name_gap = u(8);
-    c.text(fs, x_right, base, load.c_str(), theme_.text_secondary);
+  if (x_right - beside - load_slot > tabs_end + gap) {
+    x_right -= beside + load_slot;
+    name_gap = beside;
+    c.text(fs, x_right + load_slot - fs.measure(load.c_str()), base, load.c_str(), theme_.text_secondary);
   }
   if (recording_ || sampling_) {
     x_right -= gap + fb.measure("REC");

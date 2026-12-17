@@ -4651,6 +4651,23 @@ void test_ui_battery() {
 }
 
 // A settings value too long for its row is cut short with "...", never past the room it has.
+void test_top_bar_stability() {
+  UiDriver ui;
+  const twill::Rect transport = ui.app.transport_rect();
+  ui.app.project().tempo = 80;
+  ui.app.invalidate_all();
+  ui.step(0);
+  const twill::Rect after_tempo = ui.app.transport_rect();
+  CHECK(after_tempo.x == transport.x && after_tempo.w == transport.w);
+  std::vector<float> buf(2 * 256);
+  ui.app.engine().locate(9 * 4 * twill::kTicksPerQuarter);
+  ui.app.engine().render(buf.data(), 256);
+  ui.app.invalidate_all();
+  ui.step(0);
+  const twill::Rect after_position = ui.app.transport_rect();
+  CHECK(after_position.x == transport.x && after_position.w == transport.w);
+}
+
 void test_fit_text() {
   const twill::Font& f = twill::Font::get(twill::FontFace::CondensedBold, 16);
   CHECK(twill::fit_text(f, "Short", 500) == "Short");
@@ -7339,6 +7356,7 @@ int main(int argc, char** argv) {
       {"battery_hook", test_battery_hook},
       {"battery_label", test_battery_label},
       {"ui_battery", test_ui_battery},
+      {"top_bar_stability", test_top_bar_stability},
       {"fit_text", test_fit_text},
       {"ui_pick_multisample", test_ui_pick_multisample},
       {"sfz_reader", test_sfz_reader},
