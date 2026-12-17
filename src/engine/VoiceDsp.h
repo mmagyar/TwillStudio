@@ -66,7 +66,11 @@ class Adsr {
         }
         break;
       case kAttack: {
-        level_ += dt / std::max(1e-4f, env_seconds(t.attack));
+        if (t.attack != attack_input_) {
+          attack_input_ = t.attack;
+          attack_seconds_ = env_seconds(t.attack);
+        }
+        level_ += dt / std::max(1e-4f, attack_seconds_);
         if (level_ >= 1) {
           level_ = 1;
           stage_ = kDecay;
@@ -75,13 +79,35 @@ class Adsr {
       }
       case kDecay: {
         // Towards the sustain level, about 99% of the way in the decay time.
-        const float k = std::exp(-4.6f * dt / env_seconds(t.decay));
-        level_ = t.sustain + (level_ - t.sustain) * k;
+        if (t.decay != decay_input_) {
+          decay_input_ = t.decay;
+          decay_seconds_ = env_seconds(t.decay);
+        }
+        if (decay_seconds_ != decay_exp_seconds_ || dt != decay_exp_dt_) {
+          decay_exp_seconds_ = decay_seconds_;
+          decay_exp_dt_ = dt;
+          decay_k_ = std::exp(-4.6f * dt / decay_seconds_);
+        }
+        level_ = t.sustain + (level_ - t.sustain) * decay_k_;
         break;
       }
       case kRelease: {
-        const float seconds = force_release_ > 0 ? force_release_ : env_seconds(t.release);
-        level_ *= std::exp(-4.6f * dt / seconds);
+        float seconds;
+        if (force_release_ > 0) {
+          seconds = force_release_;
+        } else {
+          if (t.release != release_input_) {
+            release_input_ = t.release;
+            release_seconds_ = env_seconds(t.release);
+          }
+          seconds = release_seconds_;
+        }
+        if (seconds != release_exp_seconds_ || dt != release_exp_dt_) {
+          release_exp_seconds_ = seconds;
+          release_exp_dt_ = dt;
+          release_k_ = std::exp(-4.6f * dt / seconds);
+        }
+        level_ *= release_k_;
         if (level_ < 1e-4f) {
           level_ = 0;
           stage_ = kIdle;
@@ -97,6 +123,9 @@ class Adsr {
   Stage stage_ = kIdle;
   float level_ = 0;
   float force_release_ = 0;
+  float attack_input_ = -1, attack_seconds_ = 0;
+  float decay_input_ = -1, decay_seconds_ = 0, decay_exp_seconds_ = 0, decay_exp_dt_ = 0, decay_k_ = 0;
+  float release_input_ = -1, release_seconds_ = 0, release_exp_seconds_ = 0, release_exp_dt_ = 0, release_k_ = 0;
 };
 
 // tanh, within 0.0001 of it (a [7/6] Pade approximant, which reaches 1 at about 4.97): std::tanh
@@ -167,7 +196,14 @@ class ToneStage {
   }
   void apply(const ToneFilterCoefficients& c, const ToneSettings& t) {
     type_ = t.filter;
-    drive_ = t.drive;
+    if (!drive_ready_ || drive_ != t.drive) {
+      drive_ = t.drive;
+      drive_ready_ = true;
+      if (drive_ > 0.001f) {
+        drive_g_ = 1 + drive_ * 9;
+        drive_makeup_ = 1.0f / std::tanh(drive_g_);
+      }
+    }
     if (type_ == FilterType::Off) return;
     for (auto& s : svf_) s.set_g_r_h(c.svf.g, c.svf.r, c.svf.h);
     if (type_ == FilterType::LowHighPass)
@@ -214,8 +250,8 @@ class ToneStage {
     }
     if (drive_ > 0.001f) {
       // Soft clipping, gain-compensated so the level stays about the same as drive goes up.
-      const float g = 1 + drive_ * 9;
-      const float makeup = 1.0f / std::tanh(g);
+      const float g = drive_g_;
+      const float makeup = drive_makeup_;
       for (int i = 0; i < n; ++i) {
         l[i] = fast_tanh(l[i] * g) * makeup;
         r[i] = fast_tanh(r[i] * g) * makeup;
@@ -239,6 +275,8 @@ class ToneStage {
   stmlib::Svf hp_[2];  // low + high-pass: the high-pass half
   FilterType type_ = FilterType::Off;
   float drive_ = 0;
+  float drive_g_ = 0, drive_makeup_ = 0;
+  bool drive_ready_ = false;
 };
 
 }  // namespace twill

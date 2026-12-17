@@ -175,6 +175,8 @@ class Engine {
     InstrumentType instrument = InstrumentType::Macro;
     Note note;                 // the note playing (pitch, velocity, parameter locks)
     float gain = 1;
+    float pan_cache_arg = 0, pan_cache_cos = 0, pan_cache_sin = 0;
+    bool pan_cache_valid = false;
     int64_t gate = 0;          // samples until note off; 0 once released
     uint64_t started = 0;      // sample clock at note on, for stealing the oldest
     uint64_t released = 0;     // sample clock at note off, to tell a note that ends where the next begins
@@ -302,6 +304,7 @@ class Engine {
   };
   struct ControlCacheEntry {
     bool valid = false;
+    uint32_t hash = 0;
     MacroSettings base_macro;
     ToneSettings base_tone;
     int lane_count = 0;
@@ -313,10 +316,12 @@ class Engine {
   };
   struct FilterCacheEntry {
     bool valid = false;
+    uint32_t hash = 0;
     ToneFilterCoefficients coeff;
   };
   struct MacroCacheEntry {
     bool valid = false;
+    uint32_t hash = 0;
     MacroSettings macro;
     int amp_mode = 0;
     float note = 0;

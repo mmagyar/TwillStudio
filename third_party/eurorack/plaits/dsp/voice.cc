@@ -185,13 +185,20 @@ void Voice::Render(
     p.trigger = TRIGGER_UNPATCHED;
   }
   
-  const float short_decay = (200.0f * kBlockSize) / kSampleRate *
-      SemitonesToRatio(-96.0f * patch.decay);
-
+  if (patch.decay != short_decay_input_) {
+    short_decay_input_ = patch.decay;
+    short_decay_ = (200.0f * kBlockSize) / kSampleRate *
+        SemitonesToRatio(-96.0f * patch.decay);
+  }
+  const float short_decay = short_decay_;
   decay_envelope_.Process(short_decay * 2.0f);
 
-  float compressed_level = 1.3f * modulations.level / (0.3f + fabsf(modulations.level));
-  CONSTRAIN(compressed_level, 0.0f, 1.0f);
+  if (modulations.level != compressed_level_input_) {
+    compressed_level_input_ = modulations.level;
+    compressed_level_ = 1.3f * modulations.level / (0.3f + fabsf(modulations.level));
+    CONSTRAIN(compressed_level_, 0.0f, 1.0f);
+  }
+  const float compressed_level = compressed_level_;
   p.accent = modulations.level_patched ? compressed_level : 0.8f;
 
   bool use_internal_envelope = modulations.trigger_patched;
@@ -269,8 +276,13 @@ void Voice::Render(
   // Compute LPG parameters.
   if (!lpg_bypass) {
     const float hf = patch.lpg_colour;
-    const float decay_tail = (20.0f * kBlockSize) / kSampleRate *
-        SemitonesToRatio(-72.0f * patch.decay + 12.0f * hf) - short_decay;
+    if (patch.decay != decay_tail_decay_input_ || hf != decay_tail_hf_input_) {
+      decay_tail_decay_input_ = patch.decay;
+      decay_tail_hf_input_ = hf;
+      decay_tail_ = (20.0f * kBlockSize) / kSampleRate *
+          SemitonesToRatio(-72.0f * patch.decay + 12.0f * hf) - short_decay;
+    }
+    const float decay_tail = decay_tail_;
     
     if (modulations.level_patched) {
       lpg_envelope_.ProcessLP(compressed_level, short_decay, decay_tail, hf);
@@ -294,25 +306,30 @@ void Voice::Render(
         out_buffer_, aux_buffer_, &frames->out, size);
     return;
   }
-  out_post_processor_.Process(
+  if (direct && engine_index == 19) {
+    out_post_processor_.Process(
+        pp_s.out_gain,
+        lpg_bypass,
+        lpg_envelope_.gain(),
+        lpg_envelope_.frequency(),
+        lpg_envelope_.hf_bleed(),
+        out_buffer_,
+        &frames->out,
+        size,
+        2);
+    return;
+  }
+  out_post_processor_.ProcessPair(
+      aux_post_processor_,
       pp_s.out_gain,
-      lpg_bypass,
-      lpg_envelope_.gain(),
-      lpg_envelope_.frequency(),
-      lpg_envelope_.hf_bleed(),
-      out_buffer_,
-      &frames->out,
-      size,
-      2);
-
-  if (direct && engine_index == 19) return;
-  aux_post_processor_.Process(
       pp_s.aux_gain,
       lpg_bypass,
       lpg_envelope_.gain(),
       lpg_envelope_.frequency(),
       lpg_envelope_.hf_bleed(),
+      out_buffer_,
       aux_buffer_,
+      &frames->out,
       &frames->aux,
       size,
       2);

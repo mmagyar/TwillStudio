@@ -45,6 +45,7 @@ class LowPassGate {
   
   void Init() {
     previous_gain_ = 0.0f;
+    filter_frequency_ = -1.0f;
     filter_.Init();
   }
   
@@ -55,7 +56,7 @@ class LowPassGate {
       float* in_out,
       size_t size) {
     stmlib::ParameterInterpolator gain_modulation(&previous_gain_, gain, size);
-    filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
+    SetFilter(frequency);
     while (size--) {
       const float s = *in_out * gain_modulation.Next();
       const float lp = filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(s);
@@ -67,8 +68,8 @@ class LowPassGate {
                    const float* in, const float* aux, short* out, size_t size) {
     stmlib::ParameterInterpolator a(&previous_gain_, gain, size);
     stmlib::ParameterInterpolator b(&other.previous_gain_, aux_gain, size);
-    filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
-    other.filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
+    SetFilter(frequency);
+    other.SetFilter(frequency);
 #ifdef TWILL_VITA_NEON
     stmlib::SvfPair filters(filter_, other.filter_);
     for (size_t i = 0; i < size; ++i) {
@@ -88,6 +89,34 @@ class LowPassGate {
 #endif
   }
 
+  void ProcessPair(
+      LowPassGate& other,
+      float gain,
+      float aux_gain,
+      float frequency,
+      float hf_bleed,
+      float* in,
+      float* aux_in,
+      short* out,
+      short* aux_out,
+      size_t size,
+      size_t stride) {
+    stmlib::ParameterInterpolator a(&previous_gain_, gain, size);
+    stmlib::ParameterInterpolator b(&other.previous_gain_, aux_gain, size);
+    SetFilter(frequency);
+    other.SetFilter(frequency);
+    while (size--) {
+      const float s = *in++ * a.Next();
+      const float t = *aux_in++ * b.Next();
+      const float lp = filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(s);
+      const float lp_aux = other.filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(t);
+      *out = stmlib::Clip16(1 + static_cast<int32_t>(lp + (s - lp) * hf_bleed));
+      *aux_out = stmlib::Clip16(1 + static_cast<int32_t>(lp_aux + (t - lp_aux) * hf_bleed));
+      out += stride;
+      aux_out += stride;
+    }
+  }
+
   void Process(
       float gain,
       float frequency,
@@ -97,7 +126,7 @@ class LowPassGate {
       size_t size,
       size_t stride) {
     stmlib::ParameterInterpolator gain_modulation(&previous_gain_, gain, size);
-    filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
+    SetFilter(frequency);
     while (size--) {
       const float s = *in++ * gain_modulation.Next();
       const float lp = filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(s);
@@ -107,7 +136,14 @@ class LowPassGate {
   }
   
  private:
+  void SetFilter(float frequency) {
+    if (frequency == filter_frequency_) return;
+    filter_frequency_ = frequency;
+    filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(frequency, 0.4f);
+  }
+
   float previous_gain_;
+  float filter_frequency_;
   stmlib::Svf filter_;
   
   DISALLOW_COPY_AND_ASSIGN(LowPassGate);

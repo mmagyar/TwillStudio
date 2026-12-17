@@ -72,13 +72,57 @@ class VariableSawOscillator {
     } else {
       CONSTRAIN(pw, frequency * 2.0f, 1.0f - 2.0f * frequency);
     }
-
     stmlib::ParameterInterpolator fm(&frequency_, frequency, size);
     stmlib::ParameterInterpolator pwm(&pw_, pw, size);
     stmlib::ParameterInterpolator waveshape_modulation(
         &waveshape_, waveshape, size);
+    if (size && fm.IsConstant() && pwm.IsConstant() && waveshape_modulation.IsConstant()) {
+      const float frequency = fm.Value();
+      const float pw = pwm.Value();
+      const float waveshape = waveshape_modulation.Value();
+      const float triangle_amount = waveshape;
+      const float notch_amount = 1.0f - waveshape;
+      const float slope_up = 1.0f / (pw);
+      const float slope_down = 1.0f / (1.0f - pw);
+      float next_sample = next_sample_;
+      while (size--) {
+        float this_sample = next_sample;
+        next_sample = 0.0f;
+        phase_ += frequency;
+        if (!high_ && phase_ >= pw) {
+          const float triangle_step = (slope_up + slope_down) * frequency * triangle_amount;
+          const float notch = (kVariableSawNotchDepth + 1.0f - pw) * notch_amount;
+          const float t = (phase_ - pw) / (previous_pw_ - pw + frequency);
+          this_sample += notch * stmlib::ThisBlepSample(t);
+          next_sample += notch * stmlib::NextBlepSample(t);
+          this_sample -= triangle_step * stmlib::ThisIntegratedBlepSample(t);
+          next_sample -= triangle_step * stmlib::NextIntegratedBlepSample(t);
+          high_ = true;
+        } else if (phase_ >= 1.0f) {
+          phase_ -= 1.0f;
+          const float triangle_step = (slope_up + slope_down) * frequency * triangle_amount;
+          const float notch = (kVariableSawNotchDepth + 1.0f) * notch_amount;
+          const float t = phase_ / frequency;
+          this_sample -= notch * stmlib::ThisBlepSample(t);
+          next_sample -= notch * stmlib::NextBlepSample(t);
+          this_sample += triangle_step * stmlib::ThisIntegratedBlepSample(t);
+          next_sample += triangle_step * stmlib::NextIntegratedBlepSample(t);
+          high_ = false;
+        }
+        next_sample += ComputeNaiveSample(
+            phase_, pw, slope_up, slope_down,
+            triangle_amount, notch_amount);
+        previous_pw_ = pw;
+        *out++ = (2.0f * this_sample - 1.0f) / (1.0f + kVariableSawNotchDepth);
+      }
+      next_sample_ = next_sample;
+      return;
+    }
 
     float next_sample = next_sample_;
+    float slope_pw = -1.0f;
+    float slope_up = 0.0f;
+    float slope_down = 0.0f;
     
     while (size--) {
       float this_sample = next_sample;
@@ -89,8 +133,11 @@ class VariableSawOscillator {
       const float waveshape = waveshape_modulation.Next();
       const float triangle_amount = waveshape;
       const float notch_amount = 1.0f - waveshape;
-      const float slope_up = 1.0f / (pw);
-      const float slope_down = 1.0f / (1.0f - pw);
+      if (pw != slope_pw) {
+        slope_pw = pw;
+        slope_up = 1.0f / (pw);
+        slope_down = 1.0f / (1.0f - pw);
+      }
 
       phase_ += frequency;
       

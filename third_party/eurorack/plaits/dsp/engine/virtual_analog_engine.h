@@ -63,6 +63,16 @@ class VirtualAnalogEngine : public Engine {
   float auxiliary_amount_;
   float xmod_amount_;
   float* temp_buffer_;
+  struct Cached {
+    float note = 0, harmonics = 0, timbre = 0, morph = 0;
+    float sync_amount = 0, auxiliary_detune = 0;
+    float primary_f = 0, auxiliary_f = 0, primary_sync_f = 0, auxiliary_sync_f = 0;
+    float shape = 0, pw = 0, square_pw = 0, square_sync_ratio = 0, square_gain = 0;
+    float saw_pw = 0, saw_shape = 0, saw_gain = 0, square_sync_f = 0;
+    float square_gain_scaled = 0, saw_gain_scaled = 0;
+    bool valid = false;
+  };
+  Cached cache_;
   
   DISALLOW_COPY_AND_ASSIGN(VirtualAnalogEngine);
 };
