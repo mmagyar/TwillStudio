@@ -37,6 +37,47 @@ constexpr float kGlideSeconds = 0.06f;
 constexpr float kChokeSeconds = 0.005f;
 constexpr float kAudibleTail = 0.03f;  // -30 dB
 
+inline uint32_t hash_u32(uint32_t h, uint32_t v) {
+  h ^= v;
+  h *= 16777619u;
+  return h;
+}
+
+inline uint32_t hash_f32(uint32_t h, float v) {
+  uint32_t bits;
+  std::memcpy(&bits, &v, sizeof bits);
+  return hash_u32(h, bits);
+}
+
+uint32_t hash_macro(uint32_t h, const MacroSettings& m) {
+  h = hash_u32(h, uint32_t(m.engine));
+  h = hash_f32(h, m.harmonics);
+  h = hash_f32(h, m.timbre);
+  h = hash_f32(h, m.morph);
+  h = hash_f32(h, m.decay);
+  h = hash_f32(h, m.lpg_colour);
+  h = hash_f32(h, m.fm_amount);
+  h = hash_f32(h, m.timbre_amount);
+  h = hash_f32(h, m.morph_amount);
+  h = hash_u32(h, uint32_t(m.output));
+  h = hash_u32(h, uint32_t(m.arp_rate));
+  return h;
+}
+
+uint32_t hash_tone(uint32_t h, const ToneSettings& t) {
+  h = hash_u32(h, uint32_t(t.filter));
+  h = hash_f32(h, t.cutoff);
+  h = hash_f32(h, t.resonance);
+  h = hash_f32(h, t.hp_cutoff);
+  h = hash_f32(h, t.drive);
+  h = hash_f32(h, t.attack);
+  h = hash_f32(h, t.decay);
+  h = hash_f32(h, t.sustain);
+  h = hash_f32(h, t.release);
+  h = hash_u32(h, uint32_t(t.amp_mode));
+  return h;
+}
+
 #ifdef TWILL_VITA_NEON
 inline void wait_for_batch_event() {
   asm volatile("wfe" ::: "memory");
@@ -1316,8 +1357,15 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   // the kit slot's own pan.
   float gl, gr;
   if (v.instrument == InstrumentType::Macro) {
-    gl = std::cos((track_pan + 1) * 0.785398f);
-    gr = std::sin((track_pan + 1) * 0.785398f);
+    const float pan_arg = (track_pan + 1) * 0.785398f;
+    if (!v.pan_cache_valid || pan_arg != v.pan_cache_arg) {
+      v.pan_cache_arg = pan_arg;
+      v.pan_cache_cos = std::cos(pan_arg);
+      v.pan_cache_sin = std::sin(pan_arg);
+      v.pan_cache_valid = true;
+    }
+    gl = v.pan_cache_cos;
+    gr = v.pan_cache_sin;
   } else {
     const float pan = std::max(-1.0f, std::min(1.0f, track_pan + v.pan));
     gl = pan > 0 ? 1 - pan : 1;
@@ -2031,11 +2079,24 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
   };
   ControlCacheEntry& control = control_cache_[size_t(vi)];
   if (!same_control(control)) {
+    uint32_t h = 2166136261u;
+    h = hash_macro(h, t.macro);
+    h = hash_tone(h, t.tone);
+    h = hash_u32(h, uint32_t(lane_count));
+    for (int i = 0; i < lane_count; ++i) {
+      h = hash_u32(h, uint32_t(lanes[i].id));
+      h = hash_f32(h, lanes[i].value);
+    }
+    h = hash_u32(h, uint32_t(v.note.num_locks));
+    for (int i = 0; i < v.note.num_locks; ++i) {
+      h = hash_u32(h, uint32_t(v.note.locks[i].id));
+      h = hash_f32(h, v.note.locks[i].value);
+    }
     bool found = false;
     for (size_t j = 0; j < control_cache_.size(); ++j) {
       if (int(j) == vi) continue;
       const ControlCacheEntry& other = control_cache_[j];
-      if (!same_control(other)) continue;
+      if (!other.valid || other.hash != h || !same_control(other)) continue;
       control = other;
       found = true;
       break;
@@ -2043,6 +2104,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
     if (!found) {
       perf::add(perf::kParameterSetupEvaluations);
       control.valid = true;
+      control.hash = h;
       control.base_macro = t.macro;
       control.base_tone = t.tone;
       control.lane_count = lane_count;
@@ -2088,17 +2150,24 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
     auto same_filter = [&](const FilterCacheEntry& e) { return e.valid && e.coeff.matches(p.tone, sr); };
     FilterCacheEntry& filter = filter_cache_[size_t(vi)];
     if (!same_filter(filter)) {
+      uint32_t h = 2166136261u;
+      h = hash_u32(h, uint32_t(p.tone.filter));
+      h = hash_f32(h, p.tone.cutoff);
+      h = hash_f32(h, p.tone.resonance);
+      h = hash_f32(h, p.tone.hp_cutoff);
+      h = hash_f32(h, sr);
       bool found = false;
       for (size_t j = 0; j < filter_cache_.size(); ++j) {
         if (int(j) == vi) continue;
         const FilterCacheEntry& other = filter_cache_[j];
-        if (!same_filter(other)) continue;
+        if (!other.valid || other.hash != h || !same_filter(other)) continue;
         filter = other;
         found = true;
         break;
       }
       if (!found) {
         filter.valid = true;
+        filter.hash = h;
         filter.coeff = compute_tone_filter(p.tone, sr);
       }
     }
@@ -2113,11 +2182,15 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
   };
   MacroCacheEntry& macro = macro_cache_[size_t(vi)];
   if (!same_macro(macro)) {
+    uint32_t h = 2166136261u;
+    h = hash_macro(h, p.macro);
+    h = hash_u32(h, uint32_t(p.tone.amp_mode));
+    h = hash_f32(h, note);
     bool found = false;
     for (size_t j = 0; j < macro_cache_.size(); ++j) {
       if (int(j) == vi) continue;
       const MacroCacheEntry& other = macro_cache_[j];
-      if (!same_macro(other)) continue;
+      if (!other.valid || other.hash != h || !same_macro(other)) continue;
       macro = other;
       found = true;
       break;
@@ -2125,6 +2198,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
     if (!found) {
       perf::add(perf::kMacroParamEvaluations);
       macro.valid = true;
+      macro.hash = h;
       macro.macro = p.macro;
       macro.amp_mode = p.tone.amp_mode;
       macro.note = note;

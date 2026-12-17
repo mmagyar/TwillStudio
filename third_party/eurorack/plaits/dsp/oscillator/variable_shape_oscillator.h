@@ -109,7 +109,6 @@ class VariableShapeOscillator {
     } else {
       CONSTRAIN(pw, frequency * 2.0f, 1.0f - 2.0f * frequency);
     }
-    
     stmlib::ParameterInterpolator master_fm(
         &master_frequency_, master_frequency, size);
     stmlib::ParameterInterpolator fm(&slave_frequency_, frequency, size);
@@ -118,8 +117,92 @@ class VariableShapeOscillator {
         &waveshape_, waveshape, size);
     stmlib::ParameterInterpolator phase_modulation(
         &phase_modulation_, phase_modulation_amount, size);
+    if (!output_phase && size && master_fm.IsConstant() && fm.IsConstant() &&
+        pwm.IsConstant() && waveshape_modulation.IsConstant()) {
+      const float master_frequency = master_fm.Value();
+      const float slave_frequency = fm.Value();
+      const float pw = pwm.Value();
+      const float waveshape = waveshape_modulation.Value();
+      const float square_amount = std::max(waveshape - 0.5f, 0.0f) * 2.0f;
+      const float triangle_amount = std::max(1.0f - waveshape * 2.0f, 0.0f);
+      const float slope_up = 1.0f / (pw);
+      const float slope_down = 1.0f / (1.0f - pw);
+      float next_sample = next_sample_;
+      while (size--) {
+        bool reset = false;
+        bool transition_during_reset = false;
+        float reset_time = 0.0f;
+        float this_sample = next_sample;
+        next_sample = 0.0f;
+        if (enable_sync) {
+          master_phase_ += master_frequency;
+          if (master_phase_ >= 1.0f) {
+            master_phase_ -= 1.0f;
+            reset_time = master_phase_ / master_frequency;
+            float slave_phase_at_reset = slave_phase_ + (1.0f - reset_time) * slave_frequency;
+            reset = true;
+            if (slave_phase_at_reset >= 1.0f) {
+              slave_phase_at_reset -= 1.0f;
+              transition_during_reset = true;
+            }
+            if (!high_ && slave_phase_at_reset >= pw) {
+              transition_during_reset = true;
+            }
+            float value = ComputeNaiveSample(
+                slave_phase_at_reset, pw, slope_up, slope_down,
+                triangle_amount, square_amount);
+            this_sample -= value * stmlib::ThisBlepSample(reset_time);
+            next_sample -= value * stmlib::NextBlepSample(reset_time);
+          }
+        }
+        slave_phase_ += slave_frequency;
+        while (transition_during_reset || !reset) {
+          if (!high_) {
+            if (slave_phase_ < pw) {
+              break;
+            }
+            float t = (slave_phase_ - pw) / (previous_pw_ - pw + slave_frequency);
+            float triangle_step = (slope_up + slope_down) * slave_frequency;
+            triangle_step *= triangle_amount;
+            this_sample += square_amount * stmlib::ThisBlepSample(t);
+            next_sample += square_amount * stmlib::NextBlepSample(t);
+            this_sample -= triangle_step * stmlib::ThisIntegratedBlepSample(t);
+            next_sample -= triangle_step * stmlib::NextIntegratedBlepSample(t);
+            high_ = true;
+          }
+          if (high_) {
+            if (slave_phase_ < 1.0f) {
+              break;
+            }
+            slave_phase_ -= 1.0f;
+            float t = slave_phase_ / slave_frequency;
+            float triangle_step = (slope_up + slope_down) * slave_frequency;
+            triangle_step *= triangle_amount;
+            this_sample -= (1.0f - triangle_amount) * stmlib::ThisBlepSample(t);
+            next_sample -= (1.0f - triangle_amount) * stmlib::NextBlepSample(t);
+            this_sample += triangle_step * stmlib::ThisIntegratedBlepSample(t);
+            next_sample += triangle_step * stmlib::NextIntegratedBlepSample(t);
+            high_ = false;
+          }
+        }
+        if (enable_sync && reset) {
+          slave_phase_ = reset_time * slave_frequency;
+          high_ = false;
+        }
+        next_sample += ComputeNaiveSample(
+            slave_phase_, pw, slope_up, slope_down,
+            triangle_amount, square_amount);
+        previous_pw_ = pw;
+        *out++ = (2.0f * this_sample - 1.0f);
+      }
+      next_sample_ = next_sample;
+      return;
+    }
 
     float next_sample = next_sample_;
+    float slope_pw = -1.0f;
+    float slope_up = 0.0f;
+    float slope_down = 0.0f;
     
     while (size--) {
       bool reset = false;
@@ -137,8 +220,11 @@ class VariableShapeOscillator {
       const float square_amount = std::max(waveshape - 0.5f, 0.0f) * 2.0f;
       const float triangle_amount = std::max(1.0f - waveshape * 2.0f, 0.0f);
       
-      const float slope_up = 1.0f / (pw);
-      const float slope_down = 1.0f / (1.0f - pw);
+      if (pw != slope_pw) {
+        slope_pw = pw;
+        slope_up = 1.0f / (pw);
+        slope_down = 1.0f / (1.0f - pw);
+      }
 
       if (enable_sync) {
         master_phase_ += master_frequency;

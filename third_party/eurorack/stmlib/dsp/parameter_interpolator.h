@@ -53,11 +53,19 @@ class ParameterInterpolator {
   inline void Init(float* state, float new_value, size_t size) {
     state_ = state;
     value_ = *state;
-    increment_ = (new_value - *state) / static_cast<float>(size);
+    increment_ = new_value == *state ? 0.0f : (new_value - *state) / static_cast<float>(size);
   }
 
   inline float Next() {
     value_ += increment_;
+    return value_;
+  }
+
+  inline bool IsConstant() const {
+    return value_ + increment_ == value_;
+  }
+
+  inline float Value() const {
     return value_;
   }
 

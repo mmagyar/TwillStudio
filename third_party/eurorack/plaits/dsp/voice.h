@@ -97,6 +97,37 @@ class ChannelPostProcessor {
                      frequency, bleed, in, aux, out, size);
   }
 
+  void ProcessPair(
+      ChannelPostProcessor& other,
+      float gain,
+      float aux_gain,
+      bool bypass_lpg,
+      float low_pass_gate_gain,
+      float low_pass_gate_frequency,
+      float low_pass_gate_hf_bleed,
+      float* in,
+      float* aux_in,
+      short* out,
+      short* aux_out,
+      size_t size,
+      size_t stride) {
+    if (gain < 0.0f) limiter_.Process(-gain, in, size);
+    if (aux_gain < 0.0f) other.limiter_.Process(-aux_gain, aux_in, size);
+    const float post_gain = (gain < 0.0f ? 1.0f : gain) * -32767.0f;
+    const float aux_post_gain = (aux_gain < 0.0f ? 1.0f : aux_gain) * -32767.0f;
+    if (!bypass_lpg) {
+      lpg_.ProcessPair(other.lpg_, post_gain * low_pass_gate_gain, aux_post_gain * low_pass_gate_gain,
+                       low_pass_gate_frequency, low_pass_gate_hf_bleed, in, aux_in, out, aux_out, size, stride);
+    } else {
+      while (size--) {
+        *out = stmlib::Clip16(1 + static_cast<int32_t>(*in++ * post_gain));
+        *aux_out = stmlib::Clip16(1 + static_cast<int32_t>(*aux_in++ * aux_post_gain));
+        out += stride;
+        aux_out += stride;
+      }
+    }
+  }
+
   void Process(
       float gain,
       bool bypass_lpg,
@@ -278,6 +309,9 @@ class Voice {
   
   float previous_note_;
   bool trigger_state_;
+  float short_decay_input_ = -1, short_decay_ = 0;
+  float decay_tail_decay_input_ = -1, decay_tail_hf_input_ = -1, decay_tail_ = 0;
+  float compressed_level_input_ = -1, compressed_level_ = 0;
   
   DecayEnvelope decay_envelope_;
   LPGEnvelope lpg_envelope_;

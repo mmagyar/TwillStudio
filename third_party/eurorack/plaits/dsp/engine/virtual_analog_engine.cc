@@ -172,22 +172,63 @@ void VirtualAnalogEngine::Render(
   // 2 = variable saw controlled by MORPH.
   // OUT = 1 + 2.
   // AUX = dual variable waveshape controlled by MORPH, self sync by TIMBRE.
-  
-  const float sync_amount = parameters.timbre * parameters.timbre;
-  const float auxiliary_detune = ComputeDetuning(parameters.harmonics);
-  const float primary_f = NoteToFrequency(parameters.note);
-  const float auxiliary_f = NoteToFrequency(parameters.note + auxiliary_detune);
-  const float primary_sync_f = NoteToFrequency(
-      parameters.note + sync_amount * 48.0f);
-  const float auxiliary_sync_f = NoteToFrequency(
-      parameters.note + auxiliary_detune + sync_amount * 48.0f);
+  const bool cached = cache_.valid && cache_.note == parameters.note &&
+      cache_.harmonics == parameters.harmonics && cache_.timbre == parameters.timbre &&
+      cache_.morph == parameters.morph;
+  if (!cached) {
+    cache_.note = parameters.note;
+    cache_.harmonics = parameters.harmonics;
+    cache_.timbre = parameters.timbre;
+    cache_.morph = parameters.morph;
+    cache_.sync_amount = parameters.timbre * parameters.timbre;
+    cache_.auxiliary_detune = ComputeDetuning(parameters.harmonics);
+    cache_.primary_f = NoteToFrequency(parameters.note);
+    cache_.auxiliary_f = NoteToFrequency(parameters.note + cache_.auxiliary_detune);
+    cache_.primary_sync_f = NoteToFrequency(
+        parameters.note + cache_.sync_amount * 48.0f);
+    cache_.auxiliary_sync_f = NoteToFrequency(
+        parameters.note + cache_.auxiliary_detune + cache_.sync_amount * 48.0f);
+    float shape = parameters.morph * 1.5f;
+    CONSTRAIN(shape, 0.0f, 1.0f);
+    cache_.shape = shape;
+    float pw = 0.5f + (parameters.morph - 0.66f) * 1.46f;
+    CONSTRAIN(pw, 0.5f, 0.995f);
+    cache_.pw = pw;
+    float square_pw = 1.3f * parameters.timbre - 0.15f;
+    CONSTRAIN(square_pw, 0.005f, 0.5f);
+    cache_.square_pw = square_pw;
+    cache_.square_sync_ratio = parameters.timbre < 0.5f
+        ? 0.0f
+        : (parameters.timbre - 0.5f) * (parameters.timbre - 0.5f) * 4.0f * 48.0f;
+    const float square_gain = min(parameters.timbre * 8.0f, 1.0f);
+    cache_.square_gain = square_gain;
+    float saw_pw = parameters.morph < 0.5f
+        ? parameters.morph + 0.5f
+        : 1.0f - (parameters.morph - 0.5f) * 2.0f;
+    saw_pw *= 1.1f;
+    CONSTRAIN(saw_pw, 0.005f, 1.0f);
+    cache_.saw_pw = saw_pw;
+    float saw_shape = 10.0f - 21.0f * parameters.morph;
+    CONSTRAIN(saw_shape, 0.0f, 1.0f);
+    cache_.saw_shape = saw_shape;
+    float saw_gain = 8.0f * (1.0f - parameters.morph);
+    CONSTRAIN(saw_gain, 0.02f, 1.0f);
+    cache_.saw_gain = saw_gain;
+    cache_.square_sync_f = NoteToFrequency(
+        parameters.note + cache_.square_sync_ratio);
+    const float norm = 1.0f / (std::max(square_gain, saw_gain));
+    cache_.square_gain_scaled = square_gain * 0.3f * norm;
+    cache_.saw_gain_scaled = saw_gain * 0.5f * norm;
+    cache_.valid = true;
+  }
+  const float auxiliary_detune = cache_.auxiliary_detune;
+  const float primary_f = cache_.primary_f;
+  const float auxiliary_f = cache_.auxiliary_f;
+  const float primary_sync_f = cache_.primary_sync_f;
+  const float auxiliary_sync_f = cache_.auxiliary_sync_f;
+  const float shape = cache_.shape;
+  const float pw = cache_.pw;
 
-  float shape = parameters.morph * 1.5f;
-  CONSTRAIN(shape, 0.0f, 1.0f);
-
-  float pw = 0.5f + (parameters.morph - 0.66f) * 1.46f;
-  CONSTRAIN(pw, 0.5f, 0.995f);
-  
   // Render monster sync to AUX.
   primary_.Render(primary_f, primary_sync_f, pw, shape, out, size);
   auxiliary_.Render(auxiliary_f, auxiliary_sync_f, pw, shape, aux, size);
@@ -199,48 +240,27 @@ void VirtualAnalogEngine::Render(
   }
 #endif
   for (; i < size; ++i) aux[i] = (aux[i] - out[i]) * 0.5f;
-  
+
   // Render double varishape to OUT.
-  float square_pw = 1.3f * parameters.timbre - 0.15f;
-  CONSTRAIN(square_pw, 0.005f, 0.5f);
-  
-  const float square_sync_ratio = parameters.timbre < 0.5f
-      ? 0.0f
-      : (parameters.timbre - 0.5f) * (parameters.timbre - 0.5f) * 4.0f * 48.0f;
-  
-  const float square_gain = min(parameters.timbre * 8.0f, 1.0f);
-  
-  float saw_pw = parameters.morph < 0.5f
-      ? parameters.morph + 0.5f
-      : 1.0f - (parameters.morph - 0.5f) * 2.0f;
-  saw_pw *= 1.1f;
-  CONSTRAIN(saw_pw, 0.005f, 1.0f);
-    
-  float saw_shape = 10.0f - 21.0f * parameters.morph;
-  CONSTRAIN(saw_shape, 0.0f, 1.0f);
-  
-  float saw_gain = 8.0f * (1.0f - parameters.morph);
-  CONSTRAIN(saw_gain, 0.02f, 1.0f);
-  
-  const float square_sync_f = NoteToFrequency(
-      parameters.note + square_sync_ratio);
-  
+  const float square_pw = cache_.square_pw;
+  const float square_sync_f = cache_.square_sync_f;
+  const float saw_pw = cache_.saw_pw;
+  const float saw_shape = cache_.saw_shape;
+
   sync_.Render(
       primary_f, square_sync_f, square_pw, 1.0f, temp_buffer_, size);
   variable_saw_.Render(auxiliary_f, saw_pw, saw_shape, out, size);
-  
-  float norm = 1.0f / (std::max(square_gain, saw_gain));
-  
+
   ParameterInterpolator square_gain_modulation(
       &auxiliary_amount_,
-      square_gain * 0.3f * norm,
+      cache_.square_gain_scaled,
       size);
 
   ParameterInterpolator saw_gain_modulation(
       &xmod_amount_,
-      saw_gain * 0.5f * norm,
+      cache_.saw_gain_scaled,
       size);
-  
+
   i = 0;
 #ifdef TWILL_VITA_NEON
   for (; i + 4 <= size; i += 4) {
@@ -254,7 +274,7 @@ void VirtualAnalogEngine::Render(
   }
 #endif
   for (; i < size; ++i) {
-    out[i] = out[i] * saw_gain_modulation.Next() + \
+    out[i] = out[i] * saw_gain_modulation.Next() +
         square_gain_modulation.Next() * temp_buffer_[i];
   }
 
