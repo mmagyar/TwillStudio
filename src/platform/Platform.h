@@ -95,10 +95,11 @@ class Platform {
       delivered = empty = 0;
       limit = blocks;
     }
-    void record(bool filled) {
-      if (delivered.load(std::memory_order_relaxed) >= limit) return;
+    bool record(bool filled) {
+      if (delivered.load(std::memory_order_relaxed) >= limit) return false;
       if (filled) delivered.fetch_add(1, std::memory_order_relaxed);
       else ++empty;
+      return true;
     }
   } queued_output;
   virtual void audio_close() = 0;

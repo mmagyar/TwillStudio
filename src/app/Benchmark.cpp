@@ -85,6 +85,7 @@ void Benchmark::menu() {
   action("Run both", Run::Both);
   action("Calibrate stress", Run::Calibrate);
   owner_.open_inspector("Performance benchmark", std::move(rows), button_labels("B stops a run"));
+  owner_.inspector_coarse_ = false;
 }
 
 bool Benchmark::save(const std::string& tail) {
@@ -177,15 +178,16 @@ void Benchmark::prepare_editor(int level) {
   started_us_ = platform_.micros();
   if (live_) {
     platform_.queued_output.reset(passage / audio_.block_frames);
-    const bool ok = platform_.audio_open(rate, audio_.block_frames, [](void* user, float* buffer, int n) {
+    editor_->audio_ok_ = platform_.audio_open(rate, audio_.block_frames, [](void* user, float* buffer, int n) {
       static_cast<Benchmark*>(user)->render(buffer, n);
     }, this);
     audio_ = platform_.audio_info();
-    if (!ok) return finish_pass("Audio failed. Retry.");
+    if (!editor_->audio_ok_) return finish_pass("Audio failed. Retry.");
     if (audio_.sample_rate != rate || audio_.block_frames <= 0 || action_interval % audio_.block_frames ||
         safe_ != (audio_.queued_frames > 0) || (safe_ && audio_.block_frames != 1024))
       return finish_pass("Buffer unavailable. Switch mode.");
   } else {
+    editor_->audio_ok_ = false;
     worker_ = std::thread([this] {
       float buffer[2048];
       const auto begin = std::chrono::steady_clock::now();

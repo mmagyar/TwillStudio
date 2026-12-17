@@ -4141,6 +4141,25 @@ std::map<std::string, std::string> single_benchmark_report(const UiDriver& ui) {
   return benchmark_fields(report);
 }
 
+void test_benchmark_start_stop() {
+  UiDriver ui(true);
+  CHECK(!ui.app.audio_ok());
+  ui.platform.audio_fails = false;
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  CHECK(ui.app.benchmarking());
+  CHECK(ui.app.audio_ok());
+  ui.platform.audio_fails = true;
+  twill::InputState stop{};
+  stop.held = twill::kStart;
+  CHECK(ui.app.frame(stop, ui.canvas));
+  CHECK(!ui.app.benchmarking());
+  CHECK(ui.app.notice_open());
+  CHECK(!ui.app.audio_ok());
+  CHECK(single_benchmark_report(ui)["status"] == "incomplete");
+}
+
 void test_benchmark_remote_stop() {
   UiDriver ui;
   ui.app.open_benchmark();
@@ -4264,12 +4283,12 @@ void test_benchmark_both() {
     if (i % 12 == 0) app.frame({}, screen);
   }
   const unsigned empty = 7;
-  for (unsigned i = 0; i < empty; ++i) device.queued_output.record(false);
+  for (unsigned i = 0; i < empty; ++i) CHECK(device.queued_output.record(false));
   for (unsigned i = 1; i < expected; ++i) device.queued_output.record(true);
   app.frame({}, screen);
   CHECK(app.benchmarking());
-  device.queued_output.record(true);
-  device.queued_output.record(false);
+  CHECK(device.queued_output.record(true));
+  CHECK(!device.queued_output.record(false));
   screen.take_dirty();
   app.frame({}, screen);
   CHECK(!screen.take_dirty().empty());
@@ -7286,6 +7305,7 @@ int main(int argc, char** argv) {
       {"benchmark_stall", test_benchmark_stall},
       {"benchmark_controls", test_benchmark_controls},
       {"benchmark_remote_stop", test_benchmark_remote_stop},
+      {"benchmark_start_stop", test_benchmark_start_stop},
 #ifndef __EMSCRIPTEN__
       {"benchmark_both", test_benchmark_both},
 #endif

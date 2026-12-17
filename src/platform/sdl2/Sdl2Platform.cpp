@@ -1223,34 +1223,26 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
   int frames = len / int(2 * sizeof(float));
 #ifdef __vita__
   if (self->render_thread_.joinable()) {
-    if (frames != self->audio_info_.block_frames) {
-      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceSizeMismatch);
+    auto silence = [&] {
       std::memset(stream, 0, len);
-      self->queued_output.record(false);
+      if (!self->queued_output.record(false)) return;
 #ifdef TWILL_VITA_DEV
       ++dev::empty;
 #endif
-      return;
+    };
+    if (frames != self->audio_info_.block_frames) {
+      perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceSizeMismatch);
+      return silence();
     }
     if (SDL_SemTryWait(self->render_ready_) != 0) {
       perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceEmptyPoll);
-      std::memset(stream, 0, len);
-      self->queued_output.record(false);
-#ifdef TWILL_VITA_DEV
-      ++dev::empty;
-#endif
-      return;
+      return silence();
     }
     size_t slot = 0;
     if (!self->render_queue_.try_acquire_read(slot)) {
       perf::record(perf::AuditOp::PollFail, perf::AuditSite::SafeDeviceEmptyPoll);
       SDL_SemPost(self->render_space_);
-      std::memset(stream, 0, len);
-      self->queued_output.record(false);
-#ifdef TWILL_VITA_DEV
-      ++dev::empty;
-#endif
-      return;
+      return silence();
     }
     const float* samples = self->render_pcm_.get() + slot * frames * 2;
     std::memcpy(stream, samples, len);

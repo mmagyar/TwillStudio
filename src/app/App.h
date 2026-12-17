@@ -210,7 +210,7 @@ class App {
   void ask_quit();  // the main menu's Quit Twill: on a second press
   void message(const std::string& text, int seconds = 2);  // shown briefly in the hint bar
   const std::string& message_text() const { return message_; }  // the last, for tests
-  bool audio_ok() const { return audio_ok_; }
+  bool audio_ok() const;
 #ifdef TWILL_VITA_DEV
   App& dev_session();
   bool dev_idle() const;
@@ -477,6 +477,7 @@ class App {
   // Layout and drawing.
   Size size_;
   Rect top_bar_, content_, hint_bar_, inspector_rect_;
+  bool inspector_coarse_ = true;
   bool inspector_live_ = false;  // its values change by themselves (the About panel's audio load)
   uint64_t live_redraw_us_ = 0;
   uint64_t last_midi_in_us_ = 0;  // when a MIDI keyboard last sent anything

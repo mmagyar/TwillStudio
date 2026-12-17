@@ -104,6 +104,10 @@ bool App::benchmarking() const {
   return benchmark_ && benchmark_->active();
 }
 
+bool App::audio_ok() const {
+  return benchmarking() ? benchmark_->editor().audio_ok_ : audio_ok_;
+}
+
 void App::stop_benchmark() {
   if (benchmarking()) benchmark_->request_stop();
 }
@@ -1715,6 +1719,7 @@ void App::open_inspector(std::string title, std::vector<InspectorField> fields, 
   inspector_title_ = std::move(title);
   inspector_note_ = std::move(note);
   inspector_fields_ = std::move(fields);
+  inspector_coarse_ = true;
   inspector_live_ = false;
   inspector_sel_ = 0;
   inspector_scroll_ = 0;
@@ -2424,7 +2429,7 @@ void App::draw_hint_bar(Canvas& c) {
     hints = {{"Up/Down", adjusts || presses ? "choose" : "scroll"}};
     if (adjusts) hints.push_back({"Left/Right", "change"});
     if (presses) hints.push_back({"A", "do"});
-    if (adjusts) hints.push_back({"R+", "bigger steps"});
+    if (adjusts && inspector_coarse_) hints.push_back({"R+", "bigger steps"});
     hints.push_back({"X/B", "close"});
   } else {
     hints = view_ == View::Arrangement ? arrangement_->hints()
