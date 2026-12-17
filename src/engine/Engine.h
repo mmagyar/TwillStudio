@@ -241,7 +241,9 @@ class Engine {
   bool* note_probe_ = nullptr;
   int span_length(int frames, bool playing, double tps);
   static constexpr int kCutReserve = 2;
-  void prepare_voices(bool grid_start);
+  void prepare_voices(bool grid_start, float glide_step);
+  void prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_start, float glide_step);
+  MacroParams prepared_macro_params(int vi, float note);
   void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
 #ifdef TWILL_VITA_NEON
   static constexpr int kGroupSlots = 64 + kCutReserve;
@@ -287,6 +289,42 @@ class Engine {
 #ifdef TWILL_PERF_COUNTERS
   void record_dispatch(int tasks);
 #endif
+  struct PreparedVoice {
+    MacroSettings macro;
+    ToneSettings tone;
+    float pitch_offset = 0;
+    MacroParams macro_params;
+    float macro_note = 0;
+    ToneFilterCoefficients filter;
+    bool macro_valid = false;
+    bool filter_valid = false;
+  };
+  struct ControlCacheEntry {
+    bool valid = false;
+    MacroSettings base_macro;
+    ToneSettings base_tone;
+    int lane_count = 0;
+    LaneValue lanes[kMaxLanesPerClip];
+    uint8_t lock_count = 0;
+    ParamLock locks[kMaxLocksPerNote];
+    MacroSettings macro;
+    ToneSettings tone;
+  };
+  struct FilterCacheEntry {
+    bool valid = false;
+    ToneFilterCoefficients coeff;
+  };
+  struct MacroCacheEntry {
+    bool valid = false;
+    MacroSettings macro;
+    int amp_mode = 0;
+    float note = 0;
+    MacroParams params;
+  };
+  std::vector<PreparedVoice> prepared_;
+  std::vector<ControlCacheEntry> control_cache_;
+  std::vector<FilterCacheEntry> filter_cache_;
+  std::vector<MacroCacheEntry> macro_cache_;
   // The voices sounding in the grid block being rendered (indices into voices_) and their output.
   std::vector<int> jobs_;
   std::vector<VoiceOut> job_out_;

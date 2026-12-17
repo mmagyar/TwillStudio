@@ -103,24 +103,6 @@ Settings locked(const SnapTrack& t, const Note& n, const LaneValue* lanes = null
   return s;
 }
 
-float get_param(const Settings& s, ParamId id) {
-  if (id >= 40 && id < 60) return s.tone.get(id);
-  if (id >= 20 && id < 40) {
-    switch (id) {  // SnapSampler has no getter; these are the modulatable ones
-      case kParamSampleStart: return s.sampler.start;
-      case kParamFineTune: return s.sampler.fine;
-      default: return 0;
-    }
-  }
-  return s.macro.get(id);
-}
-
-void set_param(Settings& s, ParamId id, float v) {
-  if (id >= 40 && id < 60) s.tone.set(id, v);
-  else if (id >= 20 && id < 40) s.sampler.set(id, v);
-  else s.macro.set(id, v);
-}
-
 MacroParams macro_params_for(const MacroSettings& s, const ToneSettings& tone, float note) {
   MacroParams p;
   p.engine = s.engine;
@@ -149,6 +131,10 @@ Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique
     voices_.push_back(std::make_unique<Voice>());
     voices_.back()->tone.reset();
   }
+  prepared_.resize(voices_.size());
+  control_cache_.resize(voices_.size());
+  filter_cache_.resize(voices_.size());
+  macro_cache_.resize(voices_.size());
   jobs_.resize(voices_.size());
   job_out_.resize(voices_.size());
   task_costs_.resize(voices_.size());
@@ -1232,18 +1218,20 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
   MacroParams* params[4];
   float gl[4], gr[4], peak[4], *left[4], *right[4];
   for (int i = 0; i < group.count; ++i) {
-    auto& v = *voices_[jobs_[group.first[i]]];
+    const int job = group.first[i];
+    const int vi = jobs_[job];
+    auto& v = *voices_[size_t(vi)];
+    const PreparedVoice& pc = prepared_[size_t(vi)];
     active[i] = &v;
     synth[i] = &v.synth;
     params[i] = &v.params;
     const auto& t = snap_->tracks[v.track];
-    perf::add(perf::kParameterSetupEvaluations);
-    v.tone.set(t.tone, float(kSampleRate));
-    perf::add(perf::kMacroParamEvaluations);
-    v.params = macro_params_for(t.macro, t.tone, v.glide_note);
+    if (pc.filter_valid) v.tone.apply(pc.filter, pc.tone);
+    else v.tone.set(t.tone, float(kSampleRate));
+    v.params = prepared_macro_params(vi, v.glide_note + pc.pitch_offset);
     v.params.level = v.params.envelope = 1;
     waves.unmodulated &= v.params.fm_amount == 0 && v.params.timbre_amount == 0 && v.params.morph_amount == 0;
-    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(t.macro.arp_rate)));
+    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(pc.macro.arp_rate)));
     gl[i] = std::cos((t.pan + 1) * 0.785398f) * (t.level * v.gain);
     gr[i] = std::sin((t.pan + 1) * 0.785398f) * (t.level * v.gain);
   }
@@ -1296,7 +1284,8 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
 
 void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start) {
   const int limit = batch_size_;
-  Voice& v = *voices_[size_t(jobs_[k])];
+  const int vi = jobs_[k];
+  Voice& v = *voices_[size_t(vi)];
   if (v.track < 0) {
     for (int j = start; j < limit; ++j) job_out_[k * batch_size_ + j].tl = -1;
     return;
@@ -1304,8 +1293,10 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   float main[kSubBlock], aux[kSubBlock], vl[kSubBlock], vr[kSubBlock];
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const int tl = v.track < kMaxTracks ? v.track : 0;
-  Settings set = locked(t, v.note, lane_values_[tl], v.track < kMaxTracks ? lane_counts_[tl] : 0);
-  perf::add(perf::kParameterSetupEvaluations);
+  const PreparedVoice& pc = prepared_[size_t(vi)];
+  const MacroSettings& macro = pc.macro;
+  const ToneSettings& tone = pc.tone;
+  const float pitch_offset = pc.pitch_offset;
   // Mixer automation: level and pan.
   float track_level = t.level, track_pan = t.pan;
   float send_c = t.send_chorus, send_d = t.send_delay, send_r = t.send_reverb;
@@ -1321,17 +1312,6 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   send_c = std::min(1.0f, send_c + v.send_add[0]);
   send_d = std::min(1.0f, send_d + v.send_add[1]);
   send_r = std::min(1.0f, send_r + v.send_add[2]);
-  float pitch_offset = 0;
-  for (int m = 0; m < kModulators; ++m) {
-    const Modulator& mod = t.mods[m];
-    if (mod.type == ModType::Off || mod.dest == kParamNone) continue;
-    const float amount = mod.depth * v.mod_out[m];
-    if (mod.dest == kParamPitch) {
-      pitch_offset += amount * 24;
-    } else if (const ParamInfo* info = param_info(mod.dest)) {
-      set_param(set, mod.dest, get_param(set, mod.dest) + amount * (info->max - info->min));
-    }
-  }
   // Mix. The macro oscillator is mono: equal-power pan. Samples are stereo: balance, plus
   // the kit slot's own pan.
   float gl, gr;
@@ -1345,18 +1325,18 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   }
   gl *= track_level * v.gain;
   gr *= track_level * v.gain;
-  const int model = set.macro.engine;
+  const int model = macro.engine;
   if (grid_start && grid_end && v.instrument == InstrumentType::Macro && v.synth.aligned() &&
-      set.macro.output == MacroOutput::Main && set.tone.amp_mode == 0 &&
-      set.tone.filter == FilterType::Off && set.tone.drive <= 0.001f &&
+      macro.output == MacroOutput::Main && tone.amp_mode == 0 &&
+      tone.filter == FilterType::Off && tone.drive <= 0.001f &&
       !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
       (model == 6 || model == 8 || model == 11 || model == 13 || model == 19)) {
-    v.tone.set(set.tone, float(kSampleRate));
-    perf::add(perf::kMacroParamEvaluations);
-    v.params = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
+    if (pc.filter_valid) v.tone.apply(pc.filter, tone);
+    else v.tone.set(tone, float(kSampleRate));
+    v.params = prepared_macro_params(vi, v.glide_note + pitch_offset);
     v.params.level = 1;
     v.params.envelope = 1;
-    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
+    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(macro.arp_rate)));
     PluckSpanBatch batch;
     if (v.track < 0) {
       for (int j = start; j < limit; ++j) job_out_[k * batch_size_ + j].tl = -1;
@@ -1406,11 +1386,14 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       continue;
     }
     const uint64_t voice_clock = clock_ + uint64_t(j * n);
-    if (grid_start) v.tone.set(set.tone, float(kSampleRate));
+    if (grid_start) {
+      if (pc.filter_valid) v.tone.apply(pc.filter, tone);
+      else v.tone.set(tone, float(kSampleRate));
+    }
     float env_from = 1, env_to = 1;
-    const bool use_adsr = v.instrument == InstrumentType::Sampler || set.tone.amp_mode == 1;
+    const bool use_adsr = v.instrument == InstrumentType::Sampler || tone.amp_mode == 1;
     if (use_adsr && grid_start) {
-      env_from = v.env.advance(set.tone, kSubBlock, float(kSampleRate));
+      env_from = v.env.advance(tone, kSubBlock, float(kSampleRate));
       env_to = v.env.level();
     } else if (use_adsr) {
       env_from = env_to = v.env.level();
@@ -1424,14 +1407,13 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
 
     if (v.instrument == InstrumentType::Macro) {
       if (grid_start) v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
-      perf::add(perf::kMacroParamEvaluations);
-      MacroParams p = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
+      MacroParams p = prepared_macro_params(vi, v.glide_note + pitch_offset);
       // With the ADSR in charge the low-pass gate stays open and the envelope is applied here, as
       // a plain amplifier: the gate's own slow closing would otherwise smooth the envelope away
       // (a retriggered note's attack, for one, would be inaudible).
       p.level = 1;
       p.envelope = env_to;  // what the FM, timbre and morph amounts follow
-      p.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(set.macro.arp_rate)));
+      p.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(macro.arp_rate)));
       v.params = p;
       v.synth.render(p, main, aux, n);
 #ifdef TWILL_VITA_NEON
@@ -1439,9 +1421,9 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         PluckGridBatch::record_scalar_unsupported();
 #endif
       for (int i = 0; i < n; ++i) {
-        const float x = set.macro.output == MacroOutput::Main ? main[i]
-                        : set.macro.output == MacroOutput::Aux ? aux[i]
-                                                               : 0.5f * (main[i] + aux[i]);
+        const float x = macro.output == MacroOutput::Main ? main[i]
+                        : macro.output == MacroOutput::Aux ? aux[i]
+                                                            : 0.5f * (main[i] + aux[i]);
         const float e = use_adsr ? env_from + (env_to - env_from) * float(i + 1) / float(n) : 1.0f;
         vl[i] = vr[i] = x * e;
       }
@@ -2006,7 +1988,7 @@ int Engine::span_length(int frames, bool playing, double tps) {
   return grids;
 }
 
-void Engine::prepare_voices(bool grid_start) {
+void Engine::prepare_voices(bool grid_start, float glide_step) {
   // The voices that sound in this grid block, in order. Their modulators are updated here, one
   // after another: the random LFOs share one generator.
   n_jobs_ = 0;
@@ -2027,8 +2009,136 @@ void Engine::prepare_voices(bool grid_start) {
     // Track settings can change while a note sounds; the note keeps its pitch and locks.
     // Modulators go on top.
     if (grid_start) update_modulators(v, t);
+    prepare_controls(int(vi), v, t, grid_start, glide_step);
     jobs_[n_jobs_++] = int(vi);
   }
+}
+
+void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_start, float glide_step) {
+  const int tl = v.track < kMaxTracks ? v.track : 0;
+  const LaneValue* lanes = lane_values_[tl];
+  const int lane_count = v.track < kMaxTracks ? lane_counts_[tl] : 0;
+  auto same_control = [&](const ControlCacheEntry& e) {
+    if (!e.valid || e.lane_count != lane_count || e.lock_count != v.note.num_locks) return false;
+    if (!(e.base_macro == t.macro) || !(e.base_tone == t.tone)) return false;
+    for (int i = 0; i < lane_count; ++i)
+      if (e.lanes[i].id != lanes[i].id || e.lanes[i].value != lanes[i].value) return false;
+    for (int i = 0; i < v.note.num_locks; ++i)
+      if (e.locks[i].id != v.note.locks[i].id || e.locks[i].value != v.note.locks[i].value) return false;
+    return true;
+  };
+  ControlCacheEntry& control = control_cache_[size_t(vi)];
+  if (!same_control(control)) {
+    bool found = false;
+    for (size_t j = 0; j < control_cache_.size(); ++j) {
+      if (int(j) == vi) continue;
+      const ControlCacheEntry& other = control_cache_[j];
+      if (!same_control(other)) continue;
+      control = other;
+      found = true;
+      break;
+    }
+    if (!found) {
+      perf::add(perf::kParameterSetupEvaluations);
+      control.valid = true;
+      control.base_macro = t.macro;
+      control.base_tone = t.tone;
+      control.lane_count = lane_count;
+      for (int i = 0; i < lane_count; ++i) control.lanes[i] = lanes[i];
+      control.lock_count = v.note.num_locks;
+      for (int i = 0; i < v.note.num_locks; ++i) control.locks[i] = v.note.locks[i];
+      MacroSettings m = t.macro;
+      ToneSettings tn = t.tone;
+      for (int i = 0; i < lane_count; ++i) {
+        const ParamId id = lanes[i].id;
+        if (id < 20) m.set(id, lanes[i].value);
+        else if (id >= 40 && id < 60) tn.set(id, lanes[i].value);
+      }
+      for (int i = 0; i < v.note.num_locks; ++i) {
+        const ParamId id = v.note.locks[i].id;
+        if (id < 20) m.set(id, v.note.locks[i].value);
+        else if (id >= 40 && id < 60) tn.set(id, v.note.locks[i].value);
+      }
+      control.macro = m;
+      control.tone = tn;
+    }
+  }
+  PreparedVoice& p = prepared_[size_t(vi)];
+  p.macro = control.macro;
+  p.tone = control.tone;
+  p.pitch_offset = 0;
+  for (int m = 0; m < kModulators; ++m) {
+    const Modulator& mod = t.mods[m];
+    if (mod.type == ModType::Off || mod.dest == kParamNone) continue;
+    const float amount = mod.depth * v.mod_out[m];
+    if (mod.dest == kParamPitch) {
+      p.pitch_offset += amount * 24;
+    } else if (const ParamInfo* info = param_info(mod.dest)) {
+      if (mod.dest < 20)
+        p.macro.set(mod.dest, p.macro.get(mod.dest) + amount * (info->max - info->min));
+      else if (mod.dest >= 40 && mod.dest < 60)
+        p.tone.set(mod.dest, p.tone.get(mod.dest) + amount * (info->max - info->min));
+    }
+  }
+  p.filter_valid = false;
+  if (grid_start) {
+    const float sr = float(kSampleRate);
+    auto same_filter = [&](const FilterCacheEntry& e) { return e.valid && e.coeff.matches(p.tone, sr); };
+    FilterCacheEntry& filter = filter_cache_[size_t(vi)];
+    if (!same_filter(filter)) {
+      bool found = false;
+      for (size_t j = 0; j < filter_cache_.size(); ++j) {
+        if (int(j) == vi) continue;
+        const FilterCacheEntry& other = filter_cache_[j];
+        if (!same_filter(other)) continue;
+        filter = other;
+        found = true;
+        break;
+      }
+      if (!found) {
+        filter.valid = true;
+        filter.coeff = compute_tone_filter(p.tone, sr);
+      }
+    }
+    p.filter = filter.coeff;
+    p.filter_valid = true;
+  }
+  float note = v.glide_note;
+  if (grid_start) note += (v.pitch_target - note) * glide_step;
+  note += p.pitch_offset;
+  auto same_macro = [&](const MacroCacheEntry& e) {
+    return e.valid && e.amp_mode == p.tone.amp_mode && e.note == note && e.macro == p.macro;
+  };
+  MacroCacheEntry& macro = macro_cache_[size_t(vi)];
+  if (!same_macro(macro)) {
+    bool found = false;
+    for (size_t j = 0; j < macro_cache_.size(); ++j) {
+      if (int(j) == vi) continue;
+      const MacroCacheEntry& other = macro_cache_[j];
+      if (!same_macro(other)) continue;
+      macro = other;
+      found = true;
+      break;
+    }
+    if (!found) {
+      perf::add(perf::kMacroParamEvaluations);
+      macro.valid = true;
+      macro.macro = p.macro;
+      macro.amp_mode = p.tone.amp_mode;
+      macro.note = note;
+      macro.params = macro_params_for(p.macro, p.tone, note);
+    }
+  }
+  p.macro_params = macro.params;
+  p.macro_note = note;
+  p.macro_valid = true;
+}
+
+MacroParams Engine::prepared_macro_params(int vi, float note) {
+  const PreparedVoice& p = prepared_[size_t(vi)];
+  if (p.macro_valid && p.macro_note == note) return p.macro_params;
+  perf::add(perf::kMacroParamEvaluations);
+  return macro_params_for(p.macro, p.tone, note);
 }
 
 int Engine::voice_cost(int job) const {
@@ -2283,7 +2393,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     clear_buses();
 #endif
     if (!batch_at) {
-      prepare_voices(grid_start);
+      prepare_voices(grid_start, glide_step);
       batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
       render_voices(n, grid_start, grid_end, glide_step);
 #ifdef TWILL_VITA_NEON

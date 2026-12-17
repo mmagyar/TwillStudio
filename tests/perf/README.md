@@ -24,6 +24,7 @@ The containers run with `--network none`.
 ./tools/perf check 03                    # Pad oscillator instruction budgets and scalar equivalence
 ./tools/perf check 04                    # Chords synthesis instruction budgets, scalar equivalence and Demo master
 ./tools/perf check 05                    # worker wake and wait operations
+./tools/perf check 06                    # steady voice parameter and filter coefficient reuse
 ./tools/perf check 17                    # real-time callback audit in direct and Safe playback
 ./tools/perf check 18                    # scalar and NEON audio equivalence across six fixtures
 ./tools/perf check all                   # every registered rank, in rank order
@@ -34,6 +35,7 @@ The containers run with `--network none`.
 ./tools/perf verify 03
 ./tools/perf verify 04
 ./tools/perf verify 05
+./tools/perf verify 06
 ./tools/perf verify 17
 ./tools/perf verify 18
 ./tools/perf verify all
@@ -287,6 +289,21 @@ The replay checks every burst against the ordered lane and job pairs in `worker-
 It compares every stereo sample with a serial engine and includes the samples in the frozen digest.
 `./tools/perf verify 05` also checks the exact limit, one operation over and a zero reference.
 The virtual turns measure dispatch order. Device wake latency needs hardware testing.
+
+## The rank 06 case
+
+`steady-voices` renders three 1,024-update workloads of 12-frame grid blocks on a sustained macro voice with an active ADSR envelope and a drive LFO.
+The fixture `steady-voices.txt` fixes the constant workload, a changed workload with cutoff changes at updates 256, 512 and 768, and a continuously automated workload whose cutoff and timbre lanes change on every update.
+The automated project has three mono tracks with distinct filter and macro settings; its notes retrigger the first voice and reuse the second voice slot from the third track.
+`steady-expected.txt` freezes the full output digests, the first sample bits after every cutoff change, and the 19 started notes.
+
+Each update counts one full base parameter setup, one full macro parameter setup and one full enabled filter coefficient evaluation when the cache misses.
+Cache population counts as a miss.
+The constant workload allows at most one of each, and the changed workload allows at most four of each, including initialization.
+The automated workload's three counters equal the 1,110 active voice-updates in the frozen reference.
+The case writes every rendered stereo sample for all three workloads, and `verify` requires all six canonical result files to match byte for byte.
+
+The reference was frozen at `91c47b6cce0c1e6465a9e5764adf8739c76938f8`; `tests/perf/references/06/steady-voices.json` has SHA-256 `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44`.
 
 ## The rank 17 case
 
@@ -565,6 +582,11 @@ and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling n
 | `pan_vector_frames` | frame | frames processed by the vector pan path |
 | `scale_vector_frames` | frame | frames processed by the vector gain-ramp path |
 | `scalar_tail_frames` | frame | frames processed by scalar tails after vector chunks |
+| `constant_parameter_evaluations` / `changed_parameter_evaluations` / `automated_parameter_evaluations` | evaluation | cache misses computing base track macro and tone settings with automation and locks |
+| `constant_macro_param_evaluations` / `changed_macro_param_evaluations` / `automated_macro_param_evaluations` | evaluation | cache misses constructing base `MacroParams` values |
+| `constant_filter_evaluations` / `changed_filter_evaluations` / `automated_filter_evaluations` | evaluation | cache misses computing enabled `ToneStage` filter coefficients |
+| `constant_updates` / `changed_updates` / `automated_updates` | update | control updates rendered in each rank 06 workload |
+| `automated_notes_started` | note | notes started in the automated rank 06 workload |
 
 ## Result files
 
@@ -617,7 +639,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs fifty-two mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs fifty-six mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -674,8 +696,12 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Audio equivalence boundary sample flip | One low bit flipped in fixture 0, frame 4096, channel 1 | Case fails naming `fixture=pluck frame=4096 channel=1`, scalar bits `0xbc480cca`, vector bits `0xbc480ccb` and `differences=1` |
 | Audio equivalence final sample flip | One low bit flipped in fixture 0, frame 5119, channel 0 | Case fails naming `fixture=pluck frame=5119 channel=0`, scalar bits `0xba18021b`, vector bits `0xba18021a` and `differences=1` |
 | Audio equivalence vector disabled | Rank 18 vector guest replaced by the scalar guest | Case fails with `missing coverage fixture=pluck path=pluck_grouped actual=0` |
+| Missing steady fixture | Rank 06 interaction tape path absent | `inputs.steady_tape` expected hash, actual `missing` |
+| Missing steady expected | Rank 06 expected output path absent | `inputs.steady_expected` expected hash, actual `missing` |
+| Altered steady sample | One low bit flipped in the rank 06 constant output | `output_digest` differs from the reference |
+| Steady excess evaluation | Rank 06 constant filter evaluation count incremented by one | `counters.constant_filter_evaluations` expected 1, actual 2 |
 
-The command then reruns ranks 00, 01, 16, 02, 03, 04, 17 and 18 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16, 02, 03, 04, 05, 06, 17 and 18 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -693,6 +719,7 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck-song.json` | `0fa58bd14ee12f2ef029e0113ce71d375f13b5e64742ce9bdeccba12199b8fa9` |
 | `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
 | `references/04/chords-demo.json` | `abbf74142482d83d2965c42dda2877a303fc8bef2926bfeadbac4134192bc1d2` |
+| `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 
