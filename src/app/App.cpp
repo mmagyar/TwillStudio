@@ -11,6 +11,7 @@
 #include <set>
 
 #include "app/ArrangementView.h"
+#include "app/Benchmark.h"
 #include "app/DemoSong.h"
 #include "app/FactorySounds.h"
 #include "app/InstrumentView.h"
@@ -62,9 +63,17 @@ bool App::start() {
     if (!error.empty()) p_.log("autosave not loaded: %s", error.c_str());
     project_ = make_demo_song();
   }
-  open_.assign(project_.tracks.size(), Placement{});
-  validate_open_clips();
+  init_engine();
+  init_views();
+  sync_engine();
+  midi_sender_ = std::make_unique<MidiSender>(*engine_, p_.midi());
+  const bool ok = open_audio();
+  if (p_.real_time() && p_.midi()) midi_sender_->start_thread();
+  saved_revision_ = history_.revision();
+  return ok;
+}
 
+void App::init_engine() {
   engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices());
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
 #ifdef __vita__
@@ -75,20 +84,36 @@ bool App::start() {
     p_.log("voices render on %d threads", engine_->workers() + 1);
   }
   engine_->set_output_boost_db(float(boost_db_));
+}
+
+void App::init_views() {
+  open_.assign(project_.tracks.size(), Placement{});
+  validate_open_clips();
   arrangement_ = std::make_unique<ArrangementView>(*this);
   roll_ = std::make_unique<PianoRollView>(*this);
   instrument_ = std::make_unique<InstrumentView>(*this);
   mixer_ = std::make_unique<MixerView>(*this);
-  sync_engine();
+}
 
-  midi_sender_ = std::make_unique<MidiSender>(*engine_, p_.midi());
-  const bool ok = open_audio();
-  if (p_.real_time() && p_.midi()) midi_sender_->start_thread();
-  saved_revision_ = history_.revision();
-  return ok;
+void App::open_benchmark() {
+  if (!benchmark_) benchmark_ = std::make_unique<Benchmark>(*this);
+  benchmark_->menu();
+}
+
+bool App::benchmarking() const {
+  return benchmark_ && benchmark_->active();
+}
+
+bool App::audio_ok() const {
+  return benchmarking() ? benchmark_->editor().audio_ok_ : audio_ok_;
+}
+
+void App::stop_benchmark() {
+  if (benchmarking()) benchmark_->request_stop();
 }
 
 bool App::open_audio() {
+  p_.queued_output.reset();
   // Low asks for 256 frames, which a handheld's platform raises to its 512 minimum.
   // Where the device runs at another rate (sndstation hands over the device's own), the engine's
   // 48 kHz is converted on the way out, so the music keeps its pitch. The rate is looked at each
@@ -132,6 +157,7 @@ bool App::open_audio() {
   // Without an output nothing plays, and Start would seem broken: said on screen, not only in the log.
   audio_ok_ = ok;
   if (!ok) message(kNoSoundMessage, 8);
+  else if (message_ == kNoSoundMessage) message("");
   // MIDI out leaves when the audio around it reaches the speaker: about two blocks after rendering
   // (plus the master limiter's look-ahead).
   output_latency_ = 2 * ai.block_frames + ai.queued_frames + Engine::kOutputDelay;
@@ -184,6 +210,7 @@ std::string App::audio_buffer_text() const {
 }
 
 void App::stop() {
+  if (benchmarking()) benchmark_->interrupt();
   // For anyone reporting dropouts: the log says how close the audio came to its limit.
   p_.log("audio load: highest %.0f%%, %u blocks late", engine_->load_highest() * 100, unsigned(engine_->late_blocks()));
   autosave(true);
@@ -400,12 +427,16 @@ void App::pump_loads() {
 }
 
 #ifdef TWILL_VITA_DEV
+App& App::dev_session() {
+  return benchmarking() ? benchmark_->editor() : *this;
+}
+
 bool App::dev_idle() const {
   const bool retiring = std::any_of(unused_samples_.begin(), unused_samples_.end(), [this](const auto& entry) {
     auto it = samples_.find(entry.first);
     return it != samples_.end() && it->second.use_count() == 1;
   });
-  return !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
+  return !benchmarking() && !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
          loader_->idle() && load_queue_.empty() && pick_.path.empty() &&
          (!audio_ok_ || (!retiring && synced_loads_ == loads_done_ &&
                          engine_->playing_revision() == snapshot_counter_));
@@ -1689,6 +1720,7 @@ void App::open_inspector(std::string title, std::vector<InspectorField> fields, 
   inspector_title_ = std::move(title);
   inspector_note_ = std::move(note);
   inspector_fields_ = std::move(fields);
+  inspector_coarse_ = true;
   inspector_live_ = false;
   inspector_sel_ = 0;
   inspector_scroll_ = 0;
@@ -1881,6 +1913,13 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   const uint64_t now = p_.micros();
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
+  if (benchmarking()) {
+    if (p_.select_start_quits() && input_.held(kSelect) && input_.held(kStart) && input_.pressed(kSelect | kStart))
+      quit_ = true;
+    benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
+    if (!benchmarking()) draw(canvas);
+    return !quit_;
+  }
   if (audio_change_pending_ && !engine_->transport_active() && !quit_) {
     audio_change_pending_ = false;
     p_.audio_close();
@@ -1936,7 +1975,10 @@ bool App::frame(const InputState& state, Canvas& canvas) {
       }
     } else if (!input_.held(kSelect) && !input_.held(kMenu)) {
       if (name_edit_) handle_name_edit();
-      else if (inspector_open()) handle_inspector();
+      else if (inspector_open()) {
+        handle_inspector();
+        if (benchmarking()) return !quit_;
+      }
       else if (view_ == View::Arrangement) arrangement_->handle_input();
       else if (view_ == View::PianoRoll) roll_->handle_input();
       else if (view_ == View::Instrument) instrument_->handle_input();
@@ -1950,6 +1992,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
     for (const Gesture& g : pointer_.gestures()) pointer_quit_menu(g);
   } else if (app_has_buttons) {
     handle_pointer();
+    if (benchmarking()) return !quit_;
   }
 
   if (history_.revision() != last_revision_seen_) {
@@ -2361,7 +2404,9 @@ void App::draw_hint_bar(Canvas& c) {
   const float sp = u(0.4f);
 
   std::vector<Hint> hints;
-  if (render_confirm_) {
+  if (benchmark_pass_) {
+    hints = {{"B", "stop"}, {"Start", "stop"}};
+  } else if (render_confirm_) {
     hints = {{"A", "render"}, {"B", "cancel"}};
   } else if (render_job_) {
     hints = {{"B", "cancel"}};
@@ -2385,7 +2430,7 @@ void App::draw_hint_bar(Canvas& c) {
     hints = {{"Up/Down", adjusts || presses ? "choose" : "scroll"}};
     if (adjusts) hints.push_back({"Left/Right", "change"});
     if (presses) hints.push_back({"A", "do"});
-    if (adjusts) hints.push_back({"R+", "bigger steps"});
+    if (adjusts && inspector_coarse_) hints.push_back({"R+", "bigger steps"});
     hints.push_back({"X/B", "close"});
   } else {
     hints = view_ == View::Arrangement ? arrangement_->hints()

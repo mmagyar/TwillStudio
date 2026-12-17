@@ -30,6 +30,7 @@
 namespace twill {
 
 class ArrangementView;
+class Benchmark;
 class InstrumentView;
 class MixerView;
 class PianoRollView;
@@ -132,6 +133,9 @@ class App {
   static constexpr const char* kMainMenuTitle = "Main menu";
   static std::string build_id();  // "0.7.0 500fa1e"
   void open_main_menu();
+  void open_benchmark();
+  bool benchmarking() const;
+  void stop_benchmark();
   // Menu, or Select + X: the settings of what the screen shows (the main menu in the arrangement
   // and mixer, the clip in the roll, the track in the sound view), or puts them away if open. The
   // clip's and the track's end with a row that opens the main menu.
@@ -206,8 +210,9 @@ class App {
   void ask_quit();  // the main menu's Quit Twill: on a second press
   void message(const std::string& text, int seconds = 2);  // shown briefly in the hint bar
   const std::string& message_text() const { return message_; }  // the last, for tests
-  bool audio_ok() const { return audio_ok_; }
+  bool audio_ok() const;
 #ifdef TWILL_VITA_DEV
+  App& dev_session();
   bool dev_idle() const;
   bool dev_benchmark = false;
 #endif
@@ -297,6 +302,12 @@ class App {
 #endif
 
  private:
+  friend class Benchmark;
+  friend void build_benchmark_project(App&, int);
+  std::unique_ptr<Benchmark> benchmark_;
+  bool benchmark_pass_ = false;
+  void init_engine();
+  void init_views();
   void handle_global();
   // The quit menu, where Menu is for quitting (Platform::menu_quits: sndstation): over whatever
   // shows, a plugin's screen too, until A on an item, B or Menu.
@@ -466,6 +477,7 @@ class App {
   // Layout and drawing.
   Size size_;
   Rect top_bar_, content_, hint_bar_, inspector_rect_;
+  bool inspector_coarse_ = true;
   bool inspector_live_ = false;  // its values change by themselves (the About panel's audio load)
   uint64_t live_redraw_us_ = 0;
   uint64_t last_midi_in_us_ = 0;  // when a MIDI keyboard last sent anything

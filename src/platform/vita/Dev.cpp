@@ -40,6 +40,30 @@ bool private_address(const unsigned char* ip) {
 }
 }
 
+static unsigned saved_frames, saved_us, saved_blocks, saved_last, saved_helper, saved_empty;
+
+void save_counters() {
+  saved_frames = played;
+  saved_us = render_us;
+  saved_blocks = blocks;
+  saved_last = last_us;
+  saved_helper = helper_us;
+  saved_empty = empty;
+}
+
+void restore_counters() {
+  played = saved_frames;
+  render_us = saved_us;
+  blocks = saved_blocks;
+  last_us = saved_last;
+  helper_us = saved_helper;
+  empty = saved_empty;
+}
+
+void reset_counters() {
+  played = render_us = blocks = last_us = helper_us = empty = 0;
+}
+
 void record(unsigned start, int frames, bool playing) {
   unsigned us = now() - start;
   last_us.store(us, std::memory_order_relaxed);
@@ -166,7 +190,8 @@ void Controller::invite() {
 }
 
 void Controller::send_status(const unsigned char* request, bool accepted) {
-  auto& e = app_.engine();
+  auto& session = app_.dev_session();
+  auto& e = session.engine();
   auto audio = app_.platform().audio_info();
   unsigned char packet[512]{};
   packet[0] = 'R';
@@ -176,7 +201,8 @@ void Controller::send_status(const unsigned char* request, bool accepted) {
   int n = std::snprintf(reinterpret_cast<char*>(packet + 26), sizeof packet - 26 - tag,
                         "play=%d bench=%d safe=%d tick=%d voices=%d workers=%d MHz=%d frames=%u blocks=%u "
                         "render_us=%u last_us=%u helper_us=%u late=%u empty=%u preferred_safe=%d queued=%d audio_ok=%d build=%u confirmed=%d offset=%u update=%d",
-                        e.playing(), app_.dev_benchmark, audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
+                        e.playing(), app_.dev_benchmark || app_.benchmarking(),
+                        app_.benchmarking() ? session.safe_audio() : audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
                         scePowerGetArmClockFrequency(), played.load(), blocks.load(), render_us.load(), last_us.load(),
                         helper_us.load(), unsigned(e.late_blocks()), empty.load(), app_.safe_audio(), audio.queued_frames,
                         app_.audio_ok(), build(), confirmed_, update_.offset(), update_.status());
@@ -187,7 +213,7 @@ void Controller::send_status(const unsigned char* request, bool accepted) {
 }
 
 void Controller::send_diagnostic(const unsigned char* request) {
-  if (app_.dev_benchmark || app_.engine().transport_active()) return;
+  if (app_.dev_benchmark || app_.benchmarking() || app_.engine().transport_active()) return;
   unsigned offset;
   std::memcpy(&offset, request + 26, 4);
   unsigned char data[21 + 1024];
@@ -254,6 +280,7 @@ void Controller::receive() {
 bool Controller::apply(unsigned char command) {
   auto& engine = app_.engine();
   if (command == 's') {
+    app_.stop_benchmark();
     app_.dev_benchmark = false;
     if (engine.transport_active()) engine.stop();
     redraw_stop_ = true;

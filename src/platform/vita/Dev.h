@@ -18,6 +18,9 @@ inline unsigned now() {
   return unsigned(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+void save_counters();
+void reset_counters();
+void restore_counters();
 void record(unsigned start, int frames, bool playing);
 
 class Controller {

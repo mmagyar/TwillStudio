@@ -86,6 +86,22 @@ class Platform {
   // Audio.
   virtual bool audio_open(int preferred_rate, int preferred_block, AudioCallback cb, void* user) = 0;
   virtual AudioInfo audio_info() const = 0;
+  struct QueuedOutput {
+    std::atomic<unsigned> delivered{0};
+    unsigned empty = 0;
+    unsigned limit = ~0u;
+
+    void reset(unsigned blocks = ~0u) {
+      delivered = empty = 0;
+      limit = blocks;
+    }
+    bool record(bool filled) {
+      if (delivered.load(std::memory_order_relaxed) >= limit) return false;
+      if (filled) delivered.fetch_add(1, std::memory_order_relaxed);
+      else ++empty;
+      return true;
+    }
+  } queued_output;
   virtual void audio_close() = 0;
 
   // Recording (design §6, "Recording samples"): the system's inputs (a built-in mic, USB mics and

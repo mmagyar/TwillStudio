@@ -83,6 +83,8 @@ add_library(twill_core STATIC
   src/model/SfzPreset.cpp
   src/platform/Midi.cpp
   src/app/App.cpp
+  src/app/Benchmark.cpp
+  src/app/BenchmarkProjects.cpp
   src/app/PresetLoader.cpp
   src/app/MidiSender.cpp
   src/app/ClockFollower.cpp
