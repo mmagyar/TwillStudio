@@ -157,6 +157,7 @@ bool App::open_audio() {
   // Without an output nothing plays, and Start would seem broken: said on screen, not only in the log.
   audio_ok_ = ok;
   if (!ok) message(kNoSoundMessage, 8);
+  else if (message_ == kNoSoundMessage) message("");
   // MIDI out leaves when the audio around it reaches the speaker: about two blocks after rendering
   // (plus the master limiter's look-ahead).
   output_latency_ = 2 * ai.block_frames + ai.queued_frames + Engine::kOutputDelay;

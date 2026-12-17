@@ -4143,6 +4143,7 @@ std::map<std::string, std::string> single_benchmark_report(const UiDriver& ui) {
 
 void test_benchmark_start_stop() {
   UiDriver ui(true);
+  ui.platform.quits_on_select_start = true;
   CHECK(!ui.app.audio_ok());
   ui.platform.audio_fails = false;
   ui.app.open_benchmark();
@@ -4158,6 +4159,16 @@ void test_benchmark_start_stop() {
   CHECK(ui.app.notice_open());
   CHECK(!ui.app.audio_ok());
   CHECK(single_benchmark_report(ui)["status"] == "incomplete");
+  const auto warning = ui.app.message_text();
+  CHECK(!warning.empty());
+  ui.tap(twill::kB);
+  ui.platform.audio_fails = false;
+  ui.tap(twill::kA);
+  CHECK(ui.app.benchmarking());
+  ui.tap(twill::kStart);
+  CHECK(!ui.app.benchmarking());
+  CHECK(ui.app.audio_ok());
+  CHECK(ui.app.message_text() != warning);
 }
 
 void test_benchmark_remote_stop() {
