@@ -3238,10 +3238,524 @@ void run_realtime_audio(const std::string& output_path, const std::string& tape_
   print_measurement("realtime-audio", units, counts, {}, output.bytes);
 }
 
+
+struct SteadyNoteSpec {
+  int track = 0;
+  int start_tick = 0;
+  int length_ticks = 0;
+  int pitch = 60;
+  int velocity = 100;
+  int period = 0;
+  int count = 1;
+};
+
+struct SteadyTrackSpec {
+  int filter = 1;
+  float resonance = 0;
+  float drive = 0;
+  float harmonics = 0;
+  int cutoff_offset = 0;
+  int timbre_offset = 0;
+};
+
+struct SteadyScenarioSpec {
+  int updates = 0;
+  float tempo = 0;
+  int filter = 1;
+  float cutoff = 0;
+  float resonance = 0;
+  float drive = 0;
+  float harmonics = 0;
+  float attack = 0;
+  float decay = 0;
+  float sustain = 0;
+  float release = 0;
+  float lfo_depth = 0;
+  float lfo_rate = 0;
+  float cutoff_min = 0;
+  float cutoff_span = 0;
+  int cutoff_mul = 1;
+  int cutoff_mod = 2;
+  float timbre_min = 0;
+  float timbre_span = 0;
+  int timbre_mul = 1;
+  int timbre_mod = 2;
+  std::vector<std::pair<int, float>> changes;
+};
+
+struct SteadyFixture {
+  SteadyScenarioSpec constant;
+  SteadyScenarioSpec changed;
+  SteadyScenarioSpec automated;
+  SteadyTrackSpec tracks[3];
+  bool has_track[3] = {};
+  std::vector<SteadyNoteSpec> notes;
+};
+
+bool parse_float(const std::string& text, float& out) {
+  if (text.empty()) return false;
+  errno = 0;
+  char* end = nullptr;
+  const float value = std::strtof(text.c_str(), &end);
+  if (errno != 0 || end != text.c_str() + text.size() || !std::isfinite(value)) return false;
+  out = value;
+  return true;
+}
+
+std::pair<std::string, std::string> steady_key_value(const std::string& token, const std::string& line) {
+  const size_t at = token.find('=');
+  if (at == std::string::npos || at == 0 || at + 1 == token.size())
+    fail("steady-voices: bad fixture token: %s", line.c_str());
+  return {token.substr(0, at), token.substr(at + 1)};
+}
+
+void steady_scenario_value(SteadyScenarioSpec& s, const std::string& key, const std::string& value,
+                           const std::string& line) {
+  if (key == "updates") {
+    if (!parse_int(value, s.updates) || s.updates <= 0) fail("steady-voices: bad updates: %s", line.c_str());
+  } else if (key == "tempo") {
+    if (!parse_float(value, s.tempo) || s.tempo <= 0) fail("steady-voices: bad tempo: %s", line.c_str());
+  } else if (key == "filter") {
+    if (!parse_int(value, s.filter) || s.filter < 0 || s.filter > 4) fail("steady-voices: bad filter: %s", line.c_str());
+  } else if (key == "cutoff") {
+    if (!parse_float(value, s.cutoff) || s.cutoff < 0 || s.cutoff > 1) fail("steady-voices: bad cutoff: %s", line.c_str());
+  } else if (key == "resonance") {
+    if (!parse_float(value, s.resonance) || s.resonance < 0 || s.resonance > 1)
+      fail("steady-voices: bad resonance: %s", line.c_str());
+  } else if (key == "drive") {
+    if (!parse_float(value, s.drive) || s.drive < 0 || s.drive > 1) fail("steady-voices: bad drive: %s", line.c_str());
+  } else if (key == "harmonics") {
+    if (!parse_float(value, s.harmonics) || s.harmonics < 0 || s.harmonics > 1)
+      fail("steady-voices: bad harmonics: %s", line.c_str());
+  } else if (key == "attack") {
+    if (!parse_float(value, s.attack) || s.attack < 0 || s.attack > 1) fail("steady-voices: bad attack: %s", line.c_str());
+  } else if (key == "decay") {
+    if (!parse_float(value, s.decay) || s.decay < 0 || s.decay > 1) fail("steady-voices: bad decay: %s", line.c_str());
+  } else if (key == "sustain") {
+    if (!parse_float(value, s.sustain) || s.sustain < 0 || s.sustain > 1) fail("steady-voices: bad sustain: %s", line.c_str());
+  } else if (key == "release") {
+    if (!parse_float(value, s.release) || s.release < 0 || s.release > 1) fail("steady-voices: bad release: %s", line.c_str());
+  } else if (key == "lfo_depth") {
+    if (!parse_float(value, s.lfo_depth) || s.lfo_depth < -1 || s.lfo_depth > 1)
+      fail("steady-voices: bad lfo depth: %s", line.c_str());
+  } else if (key == "lfo_rate") {
+    if (!parse_float(value, s.lfo_rate) || s.lfo_rate < 0 || s.lfo_rate > 1) fail("steady-voices: bad lfo rate: %s", line.c_str());
+  } else if (key == "cutoff_min") {
+    if (!parse_float(value, s.cutoff_min) || s.cutoff_min < 0 || s.cutoff_min > 1)
+      fail("steady-voices: bad cutoff minimum: %s", line.c_str());
+  } else if (key == "cutoff_span") {
+    if (!parse_float(value, s.cutoff_span) || s.cutoff_span < 0 || s.cutoff_span > 1)
+      fail("steady-voices: bad cutoff span: %s", line.c_str());
+  } else if (key == "cutoff_mul") {
+    if (!parse_int(value, s.cutoff_mul) || s.cutoff_mul <= 0) fail("steady-voices: bad cutoff multiplier: %s", line.c_str());
+  } else if (key == "cutoff_mod") {
+    if (!parse_int(value, s.cutoff_mod) || s.cutoff_mod < 2) fail("steady-voices: bad cutoff modulus: %s", line.c_str());
+  } else if (key == "timbre_min") {
+    if (!parse_float(value, s.timbre_min) || s.timbre_min < 0 || s.timbre_min > 1)
+      fail("steady-voices: bad timbre minimum: %s", line.c_str());
+  } else if (key == "timbre_span") {
+    if (!parse_float(value, s.timbre_span) || s.timbre_span < 0 || s.timbre_span > 1)
+      fail("steady-voices: bad timbre span: %s", line.c_str());
+  } else if (key == "timbre_mul") {
+    if (!parse_int(value, s.timbre_mul) || s.timbre_mul <= 0) fail("steady-voices: bad timbre multiplier: %s", line.c_str());
+  } else if (key == "timbre_mod") {
+    if (!parse_int(value, s.timbre_mod) || s.timbre_mod < 2) fail("steady-voices: bad timbre modulus: %s", line.c_str());
+  } else {
+    fail("steady-voices: unknown scenario key %s in: %s", key.c_str(), line.c_str());
+  }
+}
+
+void steady_track_value(SteadyTrackSpec& t, const std::string& key, const std::string& value,
+                        const std::string& line) {
+  if (key == "filter") {
+    if (!parse_int(value, t.filter) || t.filter < 0 || t.filter > 4) fail("steady-voices: bad track filter: %s", line.c_str());
+  } else if (key == "resonance") {
+    if (!parse_float(value, t.resonance) || t.resonance < 0 || t.resonance > 1)
+      fail("steady-voices: bad track resonance: %s", line.c_str());
+  } else if (key == "drive") {
+    if (!parse_float(value, t.drive) || t.drive < 0 || t.drive > 1) fail("steady-voices: bad track drive: %s", line.c_str());
+  } else if (key == "harmonics") {
+    if (!parse_float(value, t.harmonics) || t.harmonics < 0 || t.harmonics > 1)
+      fail("steady-voices: bad track harmonics: %s", line.c_str());
+  } else if (key == "cutoff_offset") {
+    if (!parse_int(value, t.cutoff_offset)) fail("steady-voices: bad track cutoff offset: %s", line.c_str());
+  } else if (key == "timbre_offset") {
+    if (!parse_int(value, t.timbre_offset)) fail("steady-voices: bad track timbre offset: %s", line.c_str());
+  } else {
+    fail("steady-voices: unknown track key %s in: %s", key.c_str(), line.c_str());
+  }
+}
+
+SteadyFixture read_steady_fixture(const std::string& path) {
+  bool ok = false;
+  const std::string text = read_text(path, ok);
+  if (!ok) fail("steady-voices: the fixture %s is missing or unreadable", path.c_str());
+  SteadyFixture fixture;
+  bool header = false, got_constant = false, got_changed = false, got_automated = false;
+  for (const std::string& line : split_lines(text)) {
+    if (line.empty() || line[0] == '#') continue;
+    const std::vector<std::string> parts = words(line);
+    if (parts.empty()) continue;
+    if (!header) {
+      if (line != "twill-perf/steady-voices/1") fail("steady-voices: bad fixture header: %s", line.c_str());
+      header = true;
+      continue;
+    }
+    const std::string& kind = parts[0];
+    if (kind == "constant") {
+      if (got_constant) fail("steady-voices: duplicate constant section");
+      got_constant = true;
+      for (size_t i = 1; i < parts.size(); ++i) {
+        const auto kv = steady_key_value(parts[i], line);
+        steady_scenario_value(fixture.constant, kv.first, kv.second, line);
+      }
+    } else if (kind == "changed") {
+      if (got_changed) fail("steady-voices: duplicate changed section");
+      got_changed = true;
+      for (size_t i = 1; i < parts.size(); ++i) {
+        const auto kv = steady_key_value(parts[i], line);
+        steady_scenario_value(fixture.changed, kv.first, kv.second, line);
+      }
+    } else if (kind == "automated") {
+      if (got_automated) fail("steady-voices: duplicate automated section");
+      got_automated = true;
+      for (size_t i = 1; i < parts.size(); ++i) {
+        const auto kv = steady_key_value(parts[i], line);
+        steady_scenario_value(fixture.automated, kv.first, kv.second, line);
+      }
+    } else if (kind == "change") {
+      int update = -1;
+      bool has_update = false;
+      float cutoff = 0;
+      bool has_cutoff = false;
+      for (size_t i = 1; i < parts.size(); ++i) {
+        const auto kv = steady_key_value(parts[i], line);
+        if (kv.first == "update") {
+          if (!parse_int(kv.second, update) || update < 0) fail("steady-voices: bad change update: %s", line.c_str());
+          has_update = true;
+        } else if (kv.first == "cutoff") {
+          if (!parse_float(kv.second, cutoff) || cutoff < 0 || cutoff > 1)
+            fail("steady-voices: bad change cutoff: %s", line.c_str());
+          has_cutoff = true;
+        } else {
+          fail("steady-voices: unknown change key %s in: %s", kv.first.c_str(), line.c_str());
+        }
+      }
+      if (!has_update || !has_cutoff) fail("steady-voices: incomplete change line: %s", line.c_str());
+      fixture.changed.changes.push_back({update, cutoff});
+    } else if (kind == "track") {
+      int index = -1;
+      bool has_index = false;
+      SteadyTrackSpec spec;
+      for (size_t i = 1; i < parts.size(); ++i) {
+        const auto kv = steady_key_value(parts[i], line);
+        if (kv.first == "index") {
+          if (!parse_int(kv.second, index) || index < 0 || index >= 3) fail("steady-voices: bad track index: %s", line.c_str());
+          has_index = true;
+        } else {
+          steady_track_value(spec, kv.first, kv.second, line);
+        }
+      }
+      if (!has_index || fixture.has_track[index]) fail("steady-voices: bad or duplicate track line: %s", line.c_str());
+      fixture.tracks[index] = spec;
+      fixture.has_track[index] = true;
+    } else if (kind == "note") {
+      SteadyNoteSpec spec;
+      bool has_track = false, has_start = false, has_length = false;
+      for (size_t i = 1; i < parts.size(); ++i) {
+        const auto kv = steady_key_value(parts[i], line);
+        if (kv.first == "track") {
+          if (!parse_int(kv.second, spec.track) || spec.track < 0 || spec.track >= 3) fail("steady-voices: bad note track: %s", line.c_str());
+          has_track = true;
+        } else if (kv.first == "start_tick") {
+          if (!parse_int(kv.second, spec.start_tick) || spec.start_tick < 0) fail("steady-voices: bad note start: %s", line.c_str());
+          has_start = true;
+        } else if (kv.first == "length_ticks") {
+          if (!parse_int(kv.second, spec.length_ticks) || spec.length_ticks <= 0) fail("steady-voices: bad note length: %s", line.c_str());
+          has_length = true;
+        } else if (kv.first == "pitch") {
+          if (!parse_int(kv.second, spec.pitch) || spec.pitch < 0 || spec.pitch > 127) fail("steady-voices: bad note pitch: %s", line.c_str());
+        } else if (kv.first == "velocity") {
+          if (!parse_int(kv.second, spec.velocity) || spec.velocity < 1 || spec.velocity > 127) fail("steady-voices: bad note velocity: %s", line.c_str());
+        } else if (kv.first == "period") {
+          if (!parse_int(kv.second, spec.period) || spec.period <= 0) fail("steady-voices: bad note period: %s", line.c_str());
+        } else if (kv.first == "count") {
+          if (!parse_int(kv.second, spec.count) || spec.count <= 0) fail("steady-voices: bad note count: %s", line.c_str());
+        } else {
+          fail("steady-voices: unknown note key %s in: %s", kv.first.c_str(), line.c_str());
+        }
+      }
+      if (!has_track || !has_start || !has_length) fail("steady-voices: incomplete note line: %s", line.c_str());
+      if (spec.count > 1 && spec.period <= 0) fail("steady-voices: repeated note without period: %s", line.c_str());
+      fixture.notes.push_back(spec);
+    } else {
+      fail("steady-voices: unknown fixture line: %s", line.c_str());
+    }
+  }
+  if (!header || !got_constant || !got_changed || !got_automated)
+    fail("steady-voices: fixture is missing a workload section");
+  if (fixture.constant.changes.size() || fixture.constant.lfo_depth == 0)
+    fail("steady-voices: constant workload must have active modulation and no changes");
+  std::sort(fixture.changed.changes.begin(), fixture.changed.changes.end());
+  if (fixture.changed.changes.size() != 3) fail("steady-voices: changed workload needs three changes");
+  for (size_t i = 0; i < fixture.changed.changes.size(); ++i) {
+    const auto& c = fixture.changed.changes[i];
+    if (c.first < 0 || c.first >= fixture.changed.updates) fail("steady-voices: change update outside workload");
+    if (i && c.first <= fixture.changed.changes[i - 1].first) fail("steady-voices: changes must be strictly ordered");
+  }
+  for (int i = 0; i < 3; ++i)
+    if (!fixture.has_track[i]) fail("steady-voices: missing automated track %d", i);
+  if (fixture.notes.empty()) fail("steady-voices: automated workload has no notes");
+  return fixture;
+}
+
+twill::Project steady_fixed_project(const SteadyScenarioSpec& s) {
+  twill::Project p;
+  p.tempo = s.tempo;
+  p.loop = false;
+  p.tracks.emplace_back();
+  twill::Track& t = p.tracks[0];
+  t.instrument = twill::InstrumentType::Macro;
+  t.voices = 1;
+  t.level = 1;
+  t.macro.engine = 8;
+  t.macro.harmonics = s.harmonics;
+  t.tone.filter = twill::FilterType(s.filter);
+  t.tone.cutoff = s.cutoff;
+  t.tone.resonance = s.resonance;
+  t.tone.drive = s.drive;
+  t.tone.amp_mode = 1;
+  t.tone.attack = s.attack;
+  t.tone.decay = s.decay;
+  t.tone.sustain = s.sustain;
+  t.tone.release = s.release;
+  twill::Modulator& mod = t.mods[0];
+  mod.type = twill::ModType::Lfo;
+  mod.dest = twill::kParamDrive;
+  mod.depth = s.lfo_depth;
+  mod.shape = twill::LfoShape::Sine;
+  mod.rate = s.lfo_rate;
+  mod.retrigger = true;
+  const twill::Tick length = 4 * twill::kTicksPerQuarter;
+  twill::Clip& c = p.add_clip(0, length);
+  twill::Note n;
+  n.id = c.next_note_id++;
+  n.start = 0;
+  n.length = length;
+  n.pitch = 60;
+  n.velocity = 110;
+  c.notes.push_back(n);
+  t.arrangement.push_back(twill::Placement{0, c.id, 0, length});
+  return p;
+}
+
+struct SteadyRun {
+  std::vector<float> audio;
+  int frames = 0;
+  uint64_t digest = 0;
+  uint64_t parameter = 0;
+  uint64_t macro = 0;
+  uint64_t filter = 0;
+  uint64_t notes = 0;
+};
+
+SteadyRun run_steady_fixed(const SteadyScenarioSpec& spec) {
+  twill::Project project = steady_fixed_project(spec);
+  twill::Engine engine(8);
+  engine.submit(twill::build_snapshot(project, 8, 1));
+  engine.play();
+  twill::perf::reset();
+  constexpr int block = twill::Engine::kSubBlock;
+  const int frames = spec.updates * block;
+  SteadyRun run;
+  run.frames = frames;
+  run.audio.assign(size_t(frames) * 2, 0.0f);
+  size_t ci = 0;
+  for (int u = 0; u < spec.updates; ++u) {
+    if (ci < spec.changes.size() && spec.changes[ci].first == u) {
+      project.tracks[0].tone.cutoff = spec.changes[ci].second;
+      engine.submit(twill::build_snapshot(project, 8, uint64_t(u) + 2));
+      ++ci;
+    }
+    engine.render(&run.audio[size_t(u) * block * 2], block);
+  }
+  if (ci != spec.changes.size()) fail("steady-voices: a change update was not reached");
+  run.digest = fnv1a(1469598103934665603ull, run.audio.data(), run.audio.size() * sizeof(float));
+  run.parameter = twill::perf::read(twill::perf::kParameterSetupEvaluations);
+  run.macro = twill::perf::read(twill::perf::kMacroParamEvaluations);
+  run.filter = twill::perf::read(twill::perf::kFilterCoefficientEvaluations);
+  return run;
+}
+
+float steady_curve(float low, float span, int mul, int offset, int mod, int tick) {
+  int m = (tick * mul + offset) % mod;
+  if (m < 0) m += mod;
+  const float frac = float(m) / float(mod - 1);
+  return std::max(0.0f, std::min(1.0f, low + span * frac));
+}
+
+SteadyRun run_steady_automated(const SteadyFixture& fixture) {
+  const SteadyScenarioSpec& s = fixture.automated;
+  twill::Project project;
+  project.tempo = s.tempo;
+  project.loop = false;
+  project.tracks.resize(3);
+  const double end_tick = double(s.updates) * double(s.tempo) / 250.0;
+  const int lane_ticks = int(std::ceil(end_tick)) + 2;
+  for (int ti = 0; ti < 3; ++ti) {
+    const SteadyTrackSpec& tr = fixture.tracks[ti];
+    twill::Track& t = project.tracks[size_t(ti)];
+    t.instrument = twill::InstrumentType::Macro;
+    t.voices = 1;
+    t.level = 1;
+    t.macro.engine = 8;
+    t.macro.harmonics = tr.harmonics;
+    t.tone.filter = twill::FilterType(tr.filter);
+    t.tone.cutoff = steady_curve(s.cutoff_min, s.cutoff_span, s.cutoff_mul, tr.cutoff_offset, s.cutoff_mod, 0);
+    t.tone.resonance = tr.resonance;
+    t.tone.drive = tr.drive;
+    t.tone.amp_mode = 1;
+    t.tone.attack = s.attack;
+    t.tone.decay = s.decay;
+    t.tone.sustain = s.sustain;
+    t.tone.release = s.release;
+    const twill::Tick length = 4 * twill::kTicksPerQuarter;
+    twill::Clip& c = project.add_clip(ti, length);
+    twill::Lane cutoff;
+    cutoff.param = twill::kParamCutoff;
+    twill::Lane timbre;
+    timbre.param = twill::kParamTimbre;
+    for (int tick = 0; tick <= lane_ticks; ++tick) {
+      cutoff.points.push_back({twill::Tick(tick),
+                               steady_curve(s.cutoff_min, s.cutoff_span, s.cutoff_mul, tr.cutoff_offset,
+                                            s.cutoff_mod, tick)});
+      timbre.points.push_back({twill::Tick(tick),
+                               steady_curve(s.timbre_min, s.timbre_span, s.timbre_mul, tr.timbre_offset,
+                                            s.timbre_mod, tick)});
+    }
+    c.lanes.push_back(std::move(cutoff));
+    c.lanes.push_back(std::move(timbre));
+    for (const SteadyNoteSpec& ns : fixture.notes) {
+      if (ns.track != ti) continue;
+      for (int i = 0; i < ns.count; ++i) {
+        twill::Note n;
+        n.id = c.next_note_id++;
+        n.start = twill::Tick(ns.start_tick + i * ns.period);
+        n.length = twill::Tick(ns.length_ticks);
+        n.pitch = uint8_t(ns.pitch);
+        n.velocity = uint8_t(ns.velocity);
+        c.notes.push_back(n);
+      }
+    }
+    c.sort();
+    t.arrangement.push_back(twill::Placement{0, c.id, 0, length});
+  }
+  twill::Engine engine(2);
+  engine.submit(twill::build_snapshot(project, 8, 1));
+  engine.play();
+  twill::perf::reset();
+  constexpr int block = twill::Engine::kSubBlock;
+  const int frames = s.updates * block;
+  SteadyRun run;
+  run.frames = frames;
+  run.audio.assign(size_t(frames) * 2, 0.0f);
+  for (int u = 0; u < s.updates; ++u) engine.render(&run.audio[size_t(u) * block * 2], block);
+  run.digest = fnv1a(1469598103934665603ull, run.audio.data(), run.audio.size() * sizeof(float));
+  run.parameter = twill::perf::read(twill::perf::kParameterSetupEvaluations);
+  run.macro = twill::perf::read(twill::perf::kMacroParamEvaluations);
+  run.filter = twill::perf::read(twill::perf::kFilterCoefficientEvaluations);
+  run.notes = twill::perf::read(twill::perf::kEngineNotesStarted);
+  return run;
+}
+
+void steady_append_header(std::string& header, const char* name, const SteadyRun& run, int updates) {
+  header += name;
+  header += " updates=" + std::to_string(updates);
+  header += " frames=" + std::to_string(run.frames);
+  header += " digest=fnv1a64:" + hex64(run.digest) + "\n";
+}
+
+void run_steady_voices(const std::string& output_path, const std::string& tape_path,
+                       const std::string& expected_path, const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample" && inject != "excess-evaluation")
+    fail("steady-voices: unknown injection %s", inject.c_str());
+  const SteadyFixture fixture = read_steady_fixture(tape_path);
+  SteadyRun constant = run_steady_fixed(fixture.constant);
+  SteadyRun changed = run_steady_fixed(fixture.changed);
+  SteadyRun automated = run_steady_automated(fixture);
+  std::string header = "twill-perf/steady-voices/1\n";
+  steady_append_header(header, "constant", constant, fixture.constant.updates);
+  header += "changed updates=" + std::to_string(fixture.changed.updates) +
+            " frames=" + std::to_string(changed.frames) + " digest=fnv1a64:" + hex64(changed.digest);
+  for (const auto& c : fixture.changed.changes) {
+    const size_t sample = size_t(c.first) * size_t(twill::Engine::kSubBlock) * 2;
+    uint32_t left = 0, right = 0;
+    std::memcpy(&left, &changed.audio[sample], sizeof left);
+    std::memcpy(&right, &changed.audio[sample + 1], sizeof right);
+    char bits[32];
+    std::snprintf(bits, sizeof bits, "left=0x%08x right=0x%08x", left, right);
+    header += " change_" + std::to_string(c.first) + "=" + bits;
+  }
+  header += "\n";
+  steady_append_header(header, "automated", automated, fixture.automated.updates);
+  header += "automated_notes=" + std::to_string(automated.notes) + "\n";
+  if (inject == "altered-sample") {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &constant.audio[0], sizeof bits);
+    bits ^= 1u;
+    std::memcpy(&constant.audio[0], &bits, sizeof bits);
+  }
+  uint64_t constant_filter = constant.filter;
+  if (inject == "excess-evaluation") ++constant_filter;
+  Output output(output_path);
+  output.text(header);
+  output.write(constant.audio.data(), constant.audio.size() * sizeof(float));
+  output.write(changed.audio.data(), changed.audio.size() * sizeof(float));
+  output.write(automated.audio.data(), automated.audio.size() * sizeof(float));
+  output.close();
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("steady-voices: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject != "altered-sample" && header != expected)
+    fail("steady-voices: the output does not match the expected output");
+  const std::vector<Count> counts = {
+      {"constant_parameter_evaluations", constant.parameter},
+      {"constant_macro_param_evaluations", constant.macro},
+      {"constant_filter_evaluations", constant_filter},
+      {"changed_parameter_evaluations", changed.parameter},
+      {"changed_macro_param_evaluations", changed.macro},
+      {"changed_filter_evaluations", changed.filter},
+      {"automated_parameter_evaluations", automated.parameter},
+      {"automated_macro_param_evaluations", automated.macro},
+      {"automated_filter_evaluations", automated.filter},
+      {"constant_updates", uint64_t(fixture.constant.updates)},
+      {"changed_updates", uint64_t(fixture.changed.updates)},
+      {"automated_updates", uint64_t(fixture.automated.updates)},
+      {"automated_notes_started", automated.notes},
+  };
+  const std::vector<Unit> units = {
+      {"constant_parameter_evaluations", "evaluation"},
+      {"constant_macro_param_evaluations", "evaluation"},
+      {"constant_filter_evaluations", "evaluation"},
+      {"changed_parameter_evaluations", "evaluation"},
+      {"changed_macro_param_evaluations", "evaluation"},
+      {"changed_filter_evaluations", "evaluation"},
+      {"automated_parameter_evaluations", "evaluation"},
+      {"automated_macro_param_evaluations", "evaluation"},
+      {"automated_filter_evaluations", "evaluation"},
+      {"constant_updates", "update"},
+      {"changed_updates", "update"},
+      {"automated_updates", "update"},
+      {"automated_notes_started", "note"},
+  };
+  print_measurement("steady-voices", units, counts, {}, output.bytes);
+}
+
+
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|pad|chords|chords-demo|realtime-audio|audio-equivalence> --output PATH "
+               "subdivision|pad|chords|chords-demo|realtime-audio|audio-equivalence|steady-voices> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
@@ -3287,6 +3801,7 @@ int main(int argc, char** argv) {
   else if (name == "realtime-audio") run_realtime_audio(output, tape, expected, inject);
   else if (name == "audio-equivalence")
     run_audio_equivalence(output, fixture, expected, guest, inject);
+  else if (name == "steady-voices") run_steady_voices(output, tape, expected, inject);
   else return usage();
   return 0;
 }

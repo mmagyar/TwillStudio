@@ -29,7 +29,9 @@
     "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt",
     "worker_tape": "tests/perf/fixtures/05/worker-tape.txt",
     "worker_expected": "tests/perf/fixtures/05/worker-expected.txt",
-    "worker_adapter": "tests/perf/WorkerReplay.cpp"
+    "worker_adapter": "tests/perf/WorkerReplay.cpp",
+    "steady_tape": "tests/perf/fixtures/06/steady-voices.txt",
+    "steady_expected": "tests/perf/fixtures/06/steady-expected.txt"
   },
   "ranks": [
     {
@@ -262,6 +264,28 @@
       ]
     },
     {
+      "rank": "06",
+      "issue": 19,
+      "cases": [
+        {
+          "id": "steady-voices",
+          "description": "Constant, changed and continuously automated sustained voices count parameter, macro and filter coefficient evaluations while comparing the full stereo output.",
+          "fixtures": [
+            "steady_tape",
+            "steady_expected"
+          ],
+          "reported": [
+            "constant_parameter_evaluations",
+            "constant_macro_param_evaluations",
+            "constant_filter_evaluations",
+            "changed_parameter_evaluations",
+            "changed_macro_param_evaluations",
+            "changed_filter_evaluations"
+          ]
+        }
+      ]
+    },
+    {
       "rank": "17",
       "issue": 11,
       "cases": [
@@ -291,10 +315,6 @@
     }
   ],
   "pending": [
-    {
-      "rank": "06",
-      "issue": null
-    },
     {
       "rank": "07",
       "issue": null

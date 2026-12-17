@@ -6,6 +6,7 @@
 
 #include "engine/Interpolation.h"
 #include "model/Project.h"
+#include "perf/Counters.h"
 #include "stmlib/dsp/filter.h"
 
 namespace twill {
@@ -120,6 +121,7 @@ class ToneStage {
     type_ = t.filter;
     drive_ = t.drive;
     if (type_ == FilterType::Off) return;
+    perf::add(perf::kFilterCoefficientEvaluations);
     const float f = std::min(0.45f, cutoff_hz(t.cutoff) / sample_rate);
     if (type_ == FilterType::LowHighPass) {
       const float hf = std::min(0.45f, cutoff_hz(t.hp_cutoff) / sample_rate);

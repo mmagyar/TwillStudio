@@ -1237,7 +1237,9 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
     synth[i] = &v.synth;
     params[i] = &v.params;
     const auto& t = snap_->tracks[v.track];
+    perf::add(perf::kParameterSetupEvaluations);
     v.tone.set(t.tone, float(kSampleRate));
+    perf::add(perf::kMacroParamEvaluations);
     v.params = macro_params_for(t.macro, t.tone, v.glide_note);
     v.params.level = v.params.envelope = 1;
     waves.unmodulated &= v.params.fm_amount == 0 && v.params.timbre_amount == 0 && v.params.morph_amount == 0;
@@ -1303,6 +1305,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const int tl = v.track < kMaxTracks ? v.track : 0;
   Settings set = locked(t, v.note, lane_values_[tl], v.track < kMaxTracks ? lane_counts_[tl] : 0);
+  perf::add(perf::kParameterSetupEvaluations);
   // Mixer automation: level and pan.
   float track_level = t.level, track_pan = t.pan;
   float send_c = t.send_chorus, send_d = t.send_delay, send_r = t.send_reverb;
@@ -1349,6 +1352,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
       (model == 6 || model == 8 || model == 11 || model == 13 || model == 19)) {
     v.tone.set(set.tone, float(kSampleRate));
+    perf::add(perf::kMacroParamEvaluations);
     v.params = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
     v.params.level = 1;
     v.params.envelope = 1;
@@ -1420,6 +1424,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
 
     if (v.instrument == InstrumentType::Macro) {
       if (grid_start) v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
+      perf::add(perf::kMacroParamEvaluations);
       MacroParams p = macro_params_for(set.macro, set.tone, v.glide_note + pitch_offset);
       // With the ADSR in charge the low-pass gate stays open and the envelope is applied here, as
       // a plain amplifier: the gate's own slow closing would otherwise smooth the envelope away

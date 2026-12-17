@@ -1,0 +1,13 @@
+twill-perf/steady-voices/1
+constant updates=1024 tempo=250 filter=1 cutoff=0.35 resonance=0.25 drive=0.15 harmonics=0.5 attack=0.2 decay=0.4 sustain=0.7 release=0.05 lfo_depth=0.25 lfo_rate=0.3
+changed updates=1024 tempo=250 filter=1 cutoff=0.35 resonance=0.25 drive=0.15 harmonics=0.5 attack=0.2 decay=0.4 sustain=0.7 release=0.05 lfo_depth=0.25 lfo_rate=0.3
+change update=256 cutoff=0.55
+change update=512 cutoff=0.25
+change update=768 cutoff=0.65
+automated updates=1024 tempo=120 filter=1 cutoff=0.3 resonance=0.2 drive=0.15 harmonics=0.4 attack=0.2 decay=0.4 sustain=0.7 release=0.05 cutoff_min=0.15 cutoff_span=0.6 cutoff_mul=37 cutoff_mod=97 timbre_min=0.2 timbre_span=0.55 timbre_mul=53 timbre_mod=89
+track index=0 filter=1 resonance=0.2 drive=0.15 harmonics=0.4 cutoff_offset=0 timbre_offset=0
+track index=1 filter=1 resonance=0.33 drive=0.1 harmonics=0.35 cutoff_offset=23 timbre_offset=31
+track index=2 filter=2 resonance=0.47 drive=0.12 harmonics=0.6 cutoff_offset=41 timbre_offset=19
+note track=0 start_tick=0 length_ticks=80 pitch=60 velocity=110 period=60 count=8
+note track=1 start_tick=40 length_ticks=30 pitch=67 velocity=105
+note track=2 start_tick=200 length_ticks=30 pitch=72 velocity=105
