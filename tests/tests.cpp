@@ -2833,6 +2833,171 @@ void test_ui_roll_add_move_resize_delete_undo() {
   CHECK(!ui.app.history().can_undo());
 }
 
+void test_ui_roll_selection_highlights() {
+  UiDriver ui;
+  ui.tap(twill::kRight, twill::kSelect);
+  ui.step(0);
+  twill::PianoRollView& roll = ui.app.roll();
+  const std::vector<uint32_t> ids = [&] {
+    std::vector<uint32_t> out;
+    for (const twill::Note& n : ui.clip().notes) out.push_back(n.id);
+    return out;
+  }();
+  CHECK(ids.size() == 5);
+  if (ids.size() != 5) return;
+
+  auto note = [&](uint32_t id) -> const twill::Note* { return ui.clip().find(id); };
+  auto pixel_at = [&](const twill::Rect& r) {
+    CHECK(!r.empty());
+    if (r.empty()) return uint32_t(0);
+    const size_t at = size_t(r.y + r.h / 2) * size_t(ui.canvas.stride()) + size_t(r.x + r.w / 2);
+    return ui.canvas.pixels()[at] & 0xffffff;
+  };
+  auto pixel = [&](const twill::Note& n) { return pixel_at(roll.cell_rect(n.start, n.pitch)); };
+  auto redraw = [&] {
+    ui.app.invalidate_all();
+    ui.step(0);
+  };
+  auto all_unselected = [&](const std::vector<uint32_t>& pixels, uint32_t background) {
+    const twill::Clip* clip = ui.app.open_clip();
+    bool same = clip && clip->notes.size() == pixels.size();
+    for (size_t i = 0; same && i < pixels.size(); ++i) {
+      const twill::Note* n = note(ids[i]);
+      same = n && pixel(*n) == pixels[i] && pixels[i] != background;
+    }
+    return same;
+  };
+
+  CHECK(roll.selection().empty());
+  redraw();
+  const uint32_t background = pixel_at(roll.cell_rect(Q / 4, 36));
+  std::vector<uint32_t> original(ids.size());
+  for (size_t i = 0; i < ids.size(); ++i) {
+    CHECK(note(ids[i]));
+    if (!note(ids[i])) return;
+    original[i] = pixel(*note(ids[i]));
+    CHECK(original[i] != background);
+  }
+
+  ui.tap(twill::kUp);
+  ui.tap(twill::kA);
+  const twill::Note* added = nullptr;
+  for (const twill::Note& n : ui.clip().notes)
+    if (n.start == 0 && n.pitch == 37) added = &n;
+  CHECK(added && roll.selection().size() == 1 && roll.selection()[0] == added->id);
+  if (!added) return;
+  const uint32_t added_pixel = pixel(*added);
+  CHECK(added_pixel != background);
+  CHECK(pixel(*note(ids[0])) == original[0]);
+  ui.tap(twill::kB, twill::kSelect);
+  ui.tap(twill::kY);
+  ui.tap(twill::kDown);
+  redraw();
+  CHECK(ui.clip().notes.size() == ids.size());
+  CHECK(roll.selection().empty());
+  CHECK(all_unselected(original, background));
+
+  ui.step(twill::kY);
+  for (int i = 0; i < 5; ++i) {
+    ui.step(twill::kY | twill::kRight);
+    ui.step(twill::kY);
+  }
+  ui.step(0);
+  redraw();
+  CHECK(roll.selection().size() == 2);
+  const uint32_t selected = pixel(*note(ids[0]));
+  CHECK(selected != background && selected != original[0]);
+  CHECK(selected == added_pixel);
+  CHECK(pixel(*note(ids[1])) == selected);
+  for (size_t i = 2; i < ids.size(); ++i) CHECK(pixel(*note(ids[i])) == original[i]);
+
+  ui.tap(twill::kLeft);
+  ui.tap(twill::kY);
+  redraw();
+  CHECK(pixel(*note(ids[0])) == selected);
+  CHECK(pixel(*note(ids[1])) == original[1]);
+  ui.tap(twill::kY);
+  redraw();
+  CHECK(pixel(*note(ids[1])) == selected);
+
+  ui.tap(twill::kY, twill::kSelect);
+  ui.tap(twill::kRight);
+  ui.tap(twill::kRight);
+  ui.tap(twill::kR, twill::kSelect);
+  redraw();
+  CHECK(roll.selection().size() == 2);
+  if (roll.selection().size() != 2) return;
+  const twill::Note* pasted0 = note(roll.selection()[0]);
+  const twill::Note* pasted1 = note(roll.selection()[1]);
+  CHECK(pasted0 && pasted1);
+  if (!pasted0 || !pasted1) return;
+  CHECK(pasted1->start - pasted0->start == note(ids[1])->start - note(ids[0])->start);
+  CHECK(pixel(*pasted0) == selected && pixel(*pasted1) == selected);
+  CHECK(pixel(*note(ids[0])) == original[0] && pixel(*note(ids[1])) == original[1]);
+  ui.tap(twill::kB, twill::kSelect);
+  redraw();
+  CHECK(ui.clip().notes.size() == ids.size());
+  CHECK(all_unselected(original, background));
+
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kA);
+  ui.step(twill::kY);
+  ui.step(0);
+  redraw();
+  CHECK(roll.selection().size() == ids.size());
+  for (uint32_t id : ids) CHECK(pixel(*note(id)) == selected);
+  ui.tap(twill::kB);
+  CHECK(ui.clip().notes.empty());
+  ui.tap(twill::kB, twill::kSelect);
+  redraw();
+  CHECK(ui.clip().notes.size() == ids.size());
+  CHECK(roll.selection().empty());
+  CHECK(all_unselected(original, background));
+  ui.tap(twill::kRight);
+  ui.tap(twill::kRight);
+  const size_t before_delete = ui.clip().notes.size();
+  ui.tap(twill::kB);
+  CHECK(ui.clip().notes.size() == before_delete - 1);
+  redraw();
+  for (size_t i = 0; i < ids.size(); ++i)
+    if (const twill::Note* n = note(ids[i])) CHECK(pixel(*n) == original[i] && original[i] != background);
+  ui.tap(twill::kB, twill::kSelect);
+
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kA);
+  ui.step(twill::kY);
+  ui.step(0);
+  const twill::Placement kick = ui.app.project().tracks[0].arrangement.front();
+  ui.app.open(1, ui.app.project().tracks[1].arrangement.front());
+  redraw();
+  CHECK(roll.selection().empty());
+  const twill::Clip* snare = ui.app.open_clip();
+  CHECK(snare && !snare->notes.empty());
+  if (!snare || snare->notes.empty()) return;
+  const uint32_t snare_background = pixel_at(roll.cell_rect(0, snare->notes.front().pitch));
+  std::vector<std::pair<uint32_t, uint32_t>> snare_before;
+  for (const twill::Note& n : snare->notes) {
+    const uint32_t p = pixel(n);
+    CHECK(p != snare_background);
+    snare_before.push_back({n.id, p});
+  }
+  ui.step(twill::kY);
+  ui.step(twill::kY | twill::kA);
+  ui.step(twill::kY);
+  ui.step(0);
+  redraw();
+  const uint32_t snare_selected = pixel(snare->notes.front());
+  CHECK(snare_selected != snare_background);
+  for (const auto& before : snare_before) {
+    const twill::Note* n = snare->find(before.first);
+    CHECK(n && pixel(*n) == snare_selected && before.second != snare_selected);
+  }
+  ui.app.open(0, kick);
+  redraw();
+  CHECK(roll.selection().empty());
+  CHECK(all_unselected(original, background));
+}
+
 void test_ui_rectangle_select_and_delete() {
   UiDriver ui;
   ui.tap(twill::kRight, twill::kSelect);
@@ -7430,6 +7595,7 @@ int main(int argc, char** argv) {
       {"ui_copy_paste", test_ui_copy_paste},
       {"ui_undo_paste_alone", test_ui_undo_paste_alone},
       {"ui_note_panel_start_length_snap", test_ui_note_panel_start_length_snap},
+      {"ui_roll_selection_highlights", test_ui_roll_selection_highlights},
       {"ui_rectangle_select_and_delete", test_ui_rectangle_select_and_delete},
       {"ui_arrangement_new_clip_and_undo", test_ui_arrangement_new_clip_and_undo},
       {"ui_time_signature", test_ui_time_signature},
