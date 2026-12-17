@@ -186,6 +186,8 @@ class App {
   bool inspector_open() const { return !inspector_fields_.empty(); }
   // The audio load as the About panel shows it: "45%, peaks 71%" (peaks over the last 3 s).
   std::string load_text();
+  static std::string load_label(float load, float block_ms);
+  std::string top_bar_load_text() const;
   const std::string& inspector_title() const { return inspector_title_; }
   int inspector_scroll() const { return inspector_scroll_; }  // first row shown
   void close_inspector();
@@ -484,6 +486,7 @@ class App {
   bool awake_ = false;            // the platform has been asked to keep the device awake
   float load_peaks_[6] = {};     // the engine's peak load, a slot per half second
   int load_slot_ = 0;
+  std::string top_load_text_cache_;
   std::vector<Rect> dirty_;
   std::string top_text_cache_, hint_cache_;
   std::string message_;

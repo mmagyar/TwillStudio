@@ -127,6 +127,7 @@ class Engine {
   float load_average() const { return load_avg_.load(std::memory_order_relaxed); }
   float take_load_peak() { return load_peak_.exchange(0); }
   float load_highest() const { return load_max_.load(std::memory_order_relaxed); }
+  uint32_t last_block_us() const { return last_block_us_.load(std::memory_order_relaxed); }
   uint32_t late_blocks() const { return late_.load(std::memory_order_relaxed); }
   // Plays a note on a track now, whether or not the transport is running.
   void audition(int track, uint8_t pitch, float seconds);
@@ -400,6 +401,7 @@ class Engine {
   std::atomic<float> master_peak_{0};
   std::atomic<float> comp_gr_{0};
   std::atomic<float> load_avg_{0}, load_peak_{0}, load_max_{0};
+  std::atomic<uint32_t> last_block_us_{0};
   std::atomic<uint32_t> late_{0};
   void render_block(float* out, int frames, int64_t wall_us);
   Observer* observer_ = nullptr;

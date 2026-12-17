@@ -1940,7 +1940,9 @@ void Engine::render(float* out, int frames, bool allow_workers) {
 #endif
   }
   if (frames <= 0) return;
-  const double took = double(engine_time_us() - start_us) * 1e-6;
+  const int64_t elapsed_us = std::max<int64_t>(engine_time_us() - start_us, 0);
+  last_block_us_.store(uint32_t(std::min<int64_t>(elapsed_us, 0xffffffffll)), std::memory_order_relaxed);
+  const double took = double(elapsed_us) * 1e-6;
   const float load = float(took * kSampleRate / frames);
   const float a = 1.0f - std::exp(-float(frames) / kSampleRate);  // about a second
   load_avg_.store(load_avg_.load(std::memory_order_relaxed) + (load - load_avg_.load(std::memory_order_relaxed)) * a,

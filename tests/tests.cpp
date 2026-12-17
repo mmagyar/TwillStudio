@@ -5265,13 +5265,22 @@ void test_audio_load() {
   twill::App app(platform);
   app.start();
   CHECK(app.engine().load_highest() == 0);
+  CHECK(app.engine().last_block_us() == 0);
   std::vector<float> buf(2 * 512);
   for (int i = 0; i < 20; ++i) app.engine().render(buf.data(), 512);
   const float avg = app.engine().load_average(), peak = app.engine().take_load_peak();
   CHECK(avg > 0 && peak > 0 && peak <= app.engine().load_highest());
+  CHECK(app.engine().last_block_us() > 0);
   CHECK(app.engine().take_load_peak() == 0);  // taking it starts it again
   CHECK(app.load_text().find("%, peaks ") != std::string::npos);
   app.stop();
+}
+
+void test_load_label() {
+  using twill::App;
+  CHECK(App::load_label(0.0f, 0.0f) == "0%/0ms");
+  CHECK(App::load_label(0.43f, 12.0f) == "43%/12ms");
+  CHECK(App::load_label(1.43f, 12.4f) == "143%/12ms");
 }
 
 void test_render_trace_summary() {
@@ -7414,6 +7423,7 @@ int main(int argc, char** argv) {
       {"midi_sender_thread", test_midi_sender_thread},
       {"live_notes", test_live_notes},
       {"audio_load", test_audio_load},
+      {"load_label", test_load_label},
       {"render_trace_summary", test_render_trace_summary},
       {"keep_awake", test_keep_awake},
       {"audio_buffer_setting", test_audio_buffer_setting},

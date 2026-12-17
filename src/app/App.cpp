@@ -753,6 +753,16 @@ std::string App::load_text() {
   return b;
 }
 
+std::string App::load_label(float load, float block_ms) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.0f%%/%.0fms", load * 100, block_ms);
+  return b;
+}
+
+std::string App::top_bar_load_text() const {
+  return load_label(engine_->load_average(), engine_->last_block_us() / 1000.0f);
+}
+
 void App::open_controls() {
   // Every button combination, in one place: the hint bar shows only what fits, which on a 640x480
   // screen is about four. Headings are rows with no value.
@@ -2033,6 +2043,11 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   }
   if (input_.pressed(~0u) || input_.released(~0u)) invalidate(hint_bar_);  // hints follow held buttons
   if (engine_->playing()) invalidate(top_bar_);  // the position readout
+  const std::string load_text = top_bar_load_text();
+  if (load_text != top_load_text_cache_) {
+    top_load_text_cache_ = load_text;
+    invalidate(top_bar_);
+  }
   poll_battery(now);
   // Out of voices: say so for a moment, rather than notes just dropping out.
   const uint32_t stolen = engine_->voices_stolen();
@@ -2332,10 +2347,10 @@ void App::draw_top_bar(Canvas& c) {
   // to its neighbours than the rest of the bar, which on a 640 x 480 screen leaves a short track
   // name whole.
   float name_gap = gap;  // between the track name and what's right of it
+  float tabs_end = r.x + u(6);
+  for (View v : kTabViews) tabs_end += fb.measure(tab_name(v)) + u(16);
   const std::string battery = recording_ || sampling_ ? std::string() : battery_text();
   if (!battery.empty()) {
-    float tabs_end = r.x + u(6);
-    for (View v : kTabViews) tabs_end += fb.measure(tab_name(v)) + u(16);
     // While charging, a bolt just before the figure.
     const int bolt_h = fb.cap_height(), bolt_w = int(bolt_h * 0.65f + 0.5f);
     const float bolt = battery_.charging ? bolt_w + u(2) : 0;
@@ -2350,6 +2365,12 @@ void App::draw_top_bar(Canvas& c) {
       if (battery_.charging) draw_bolt(c, int(x_right), base - bolt_h, bolt_w, bolt_h, ink);
       c.text(fb, x_right + bolt, base, battery.c_str(), ink);
     }
+  }
+  const std::string load = top_bar_load_text();
+  if (const float w = fs.measure(load.c_str()); x_right - u(8) - w > tabs_end + gap) {
+    x_right -= u(8) + w;
+    name_gap = u(8);
+    c.text(fs, x_right, base, load.c_str(), theme_.text_secondary);
   }
   if (recording_ || sampling_) {
     x_right -= gap + fb.measure("REC");
