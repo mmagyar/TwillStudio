@@ -107,20 +107,23 @@ std::string slot_label(const Track& t, int pitch) {
 void PianoRollView::rebuild_rows() {
   perf::add(perf::kRollRowBuilds);
   const Project& p = app_.project();
-  const Clip* clip = app_.open_clip();
   rows_.clear();
   // Kits: one row per slot (drum mode), first slot at the bottom.
   if (kit_track(p.tracks[size_t(app_.track())])) {
     for (int pitch = kKitFirstNote + kKitSlots - 1; pitch >= kKitFirstNote; --pitch) rows_.push_back(pitch);
     return;
   }
-  for (int pitch = 127; pitch >= 0; --pitch) {
-    bool keep = !fold_ || in_scale(pitch, p.key, p.scale);
-    if (!keep && clip)
-      for (const Note& n : clip->notes)
-        if (n.pitch == pitch) keep = true;
-    if (keep) rows_.push_back(pitch);
+  if (!fold_) {
+    rows_.reserve(128);
+    for (int pitch = 127; pitch >= 0; --pitch) rows_.push_back(pitch);
+    return;
   }
+  bool used[128]{};
+  if (const Clip* clip = app_.open_clip())
+    for (const Note& n : clip->notes)
+      if (n.pitch < 128) used[n.pitch] = true;
+  for (int pitch = 127; pitch >= 0; --pitch)
+    if (in_scale(pitch, p.key, p.scale) || used[pitch]) rows_.push_back(pitch);
 }
 
 int PianoRollView::row_of(int pitch) const {
