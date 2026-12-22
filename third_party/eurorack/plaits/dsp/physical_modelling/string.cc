@@ -123,6 +123,15 @@ void String::Prepare(float f0, float non_linearity_amount, float brightness, flo
   float damping_compensation = Interpolate(lut_svf_shift, damping_cutoff, 1.0f);
 
   target_delay_ = delay * damping_compensation;
+  if (PLAITS_SAMPLE_RATE != 48000) {
+    float reference_f = min(
+        f0 * kRateRatio * SemitonesToRatio(min(damping_cutoff, 84.0f)), 0.499f);
+    if (damping >= 0.95f) {
+      reference_f += 20.0f * (damping - 0.95f) * (0.4999f - reference_f);
+    }
+    target_delay_ += kRateRatio / OnePole::tan<FREQUENCY_FAST>(reference_f) -
+        1.0f / iir_damping_filter_.g();
+  }
 
   stretch_point_ = non_linearity_amount * (2.0f - non_linearity_amount) * 0.225f;
   stretch_correction_ = (160.0f / kSampleRate) * delay;
@@ -133,6 +142,11 @@ void String::Prepare(float f0, float non_linearity_amount, float brightness, flo
       : 0.0f;
   noise_amount_ = noise_amount_sqrt * noise_amount_sqrt * 0.1f;
   noise_filter_ = 0.06f + 0.94f * brightness * brightness;
+  if (PLAITS_SAMPLE_RATE != 48000) {
+    const float variance = noise_filter_ / (2.0f - noise_filter_);
+    noise_filter_ = ScaleCoefficient(noise_filter_);
+    noise_amount_ *= sqrtf(variance * (2.0f - noise_filter_) / noise_filter_);
+  }
 
   float bridge_curving_sqrt = non_linearity_amount;
   bridge_curving_ = bridge_curving_sqrt * bridge_curving_sqrt * 0.01f;
@@ -172,7 +186,7 @@ void String::ProcessInternal(
     if (non_linearity == STRING_NON_LINEARITY_DISPERSION) {
       float ap_delay = delay * stretch_point_;
       float main_delay = delay - ap_delay * (0.408f - stretch_point_ * 0.308f) * stretch_correction_;
-      if (ap_delay >= 4.0f && main_delay >= 4.0f) {
+      if (ap_delay >= kMinStretchDelay && main_delay >= kMinStretchDelay) {
         s = string_.Read(main_delay);
         s = stretch_.Allpass(s, ap_delay, ap_gain_);
       } else {
@@ -217,7 +231,7 @@ void String::ProcessInternal(
       const float main_delay = delay - ap_delay * (0.408f - stretch_point_ * 0.308f) * stretch_correction_;
       if (unexcited) {
         string_.AdvanceZeros(size);
-        if (ap_delay >= 4.0f && main_delay >= 4.0f) stretch_.AdvanceZeros(size);
+        if (ap_delay >= kMinStretchDelay && main_delay >= kMinStretchDelay) stretch_.AdvanceZeros(size);
         for (size_t i = 0; i < size; ++i) out[i] += 0.0f;
         return;
       }
@@ -226,7 +240,7 @@ void String::ProcessInternal(
         *out++ += Crossfade(out_sample_[1], out_sample_[0], 1.0f);
         ++in;
       };
-      if (ap_delay >= 4.0f && main_delay >= 4.0f) {
+      if (ap_delay >= kMinStretchDelay && main_delay >= kMinStretchDelay) {
         while (size--) output(stretch_.Allpass(string_.Read(main_delay), ap_delay, ap_gain_));
       } else {
         while (size--) output(string_.ReadHermite(delay));

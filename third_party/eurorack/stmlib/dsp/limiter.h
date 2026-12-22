@@ -47,11 +47,12 @@ class Limiter {
     peak_ = 0.5f;
   }
 
-  void Process(float pre_gain, float* in_out, size_t size) {
+  void Process(float pre_gain, float* in_out, size_t size,
+               float rise = 0.05f, float fall = 0.00002f) {
     float peak = peak_;
     while (size--) {
       float s = *in_out * pre_gain;
-      SLOPE(peak, fabsf(s), 0.05f, 0.00002f);
+      SLOPE(peak, fabsf(s), rise, fall);
       float gain = (peak <= 1.0f ? 1.0f : 1.0f / peak);
       *in_out++ = s * gain * 0.8f;
     }

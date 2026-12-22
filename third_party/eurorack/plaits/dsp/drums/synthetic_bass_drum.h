@@ -52,8 +52,8 @@ class SyntheticBassDrumClick {
   }
   
   float Process(float in) {
-    SLOPE(lp_, in, 0.5f, 0.1f);
-    ONE_POLE(hp_, lp_, 0.04f);
+    SLOPE(lp_, in, ScaleCoefficient(0.5f), ScaleCoefficient(0.1f));
+    ONE_POLE(hp_, lp_, ScaleCoefficient(0.04f));
     return filter_.Process<stmlib::FILTER_MODE_LOW_PASS>(lp_ - hp_);
   }
   
@@ -76,9 +76,9 @@ class SyntheticBassDrumAttackNoise {
   }
   
   float Render() {
-    float sample = stmlib::Random::GetFloat();
-    ONE_POLE(lp_, sample, 0.05f);
-    ONE_POLE(hp_, lp_, 0.005f);
+    float sample = ScaleNoise(stmlib::Random::GetFloat());
+    ONE_POLE(lp_, sample, ScaleCoefficient(0.05f));
+    ONE_POLE(hp_, lp_, ScaleCoefficient(0.005f));
     return lp_ - hp_;
   }
   
@@ -143,7 +143,7 @@ class SyntheticBassDrum {
     
     stmlib::ParameterInterpolator f0_mod(&f0_, f0, size);
     
-    dirtiness *= std::max(1.0f - 8.0f * f0, 0.0f);
+    dirtiness *= std::max(1.0f - 8.0f * kRateRatio * f0, 0.0f);
     
     const float fm_decay = 1.0f - \
         1.0f / (0.008f * (1.0f + fm_envelope_decay * 4.0f) * kSampleRate);
@@ -151,9 +151,9 @@ class SyntheticBassDrum {
     const float body_env_decay = 1.0f - 1.0f / (0.02f * kSampleRate) * \
         stmlib::SemitonesToRatio(-decay * 60.0f);
     const float transient_env_decay = 1.0f - 1.0f / (0.005f * kSampleRate);
-    const float tone_f = std::min(
-        4.0f * f0 * stmlib::SemitonesToRatio(tone * 108.0f),
-        1.0f);
+    const float tone_f = ScaleCoefficient(std::min(
+        4.0f * kRateRatio * f0 * stmlib::SemitonesToRatio(tone * 108.0f),
+        1.0f));
     const float transient_level = tone;
     
     if (trigger) {
@@ -169,7 +169,7 @@ class SyntheticBassDrum {
         size);
     
     while (size--) {
-      ONE_POLE(phase_noise_, stmlib::Random::GetFloat() - 0.5f, 0.002f);
+      ONE_POLE(phase_noise_, ScaleNoise(stmlib::Random::GetFloat() - 0.5f), ScaleCoefficient(0.002f));
       
       float mix = 0.0f;
 
@@ -200,7 +200,7 @@ class SyntheticBassDrum {
           transient_env_ *= transient_env_decay;
         }
       
-        const float envelope_lp_f = 0.1f;
+        const float envelope_lp_f = ScaleCoefficient(0.1f);
         ONE_POLE(body_env_lp_, body_env_, envelope_lp_f);
         ONE_POLE(transient_env_lp_, transient_env_, envelope_lp_f);
         ONE_POLE(fm_lp_, fm_, envelope_lp_f);

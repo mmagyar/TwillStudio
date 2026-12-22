@@ -84,15 +84,15 @@ class AnalogBassDrum {
       size_t size) {
     const int kTriggerPulseDuration = 1.0e-3f * kSampleRate;
     const int kFMPulseDuration = 6.0e-3f * kSampleRate;
-    const float kPulseDecayTime = 0.2e-3f * kSampleRate;
-    const float kPulseFilterTime = 0.1e-3f * kSampleRate;
+    const float kPulseDecayTime = 0.2e-3f * kSampleRate + (1.0f - kRateRatio);
+    const float kPulseFilterTime = 0.1e-3f * kSampleRate + (1.0f - kRateRatio);
     const float kRetrigPulseDuration = 0.05f * kSampleRate;
     
-    const float scale = 0.001f / f0;
-    const float q = 1500.0f * stmlib::SemitonesToRatio(decay * 80.0f);
-    const float tone_f = std::min(
-        4.0f * f0 * stmlib::SemitonesToRatio(tone * 108.0f),
-        1.0f);
+    const float scale = 0.001f / (f0 * kRateRatio);
+    const float q = 1500.0f * kRateRatio * stmlib::SemitonesToRatio(decay * 80.0f);
+    const float tone_f = ScaleCoefficient(std::min(
+        4.0f * kRateRatio * f0 * stmlib::SemitonesToRatio(tone * 108.0f),
+        1.0f));
     const float exciter_leak = 0.08f * (tone + 0.25f);
       
 

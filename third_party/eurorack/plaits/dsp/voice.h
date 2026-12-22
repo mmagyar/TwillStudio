@@ -68,8 +68,7 @@ namespace plaits {
 
 const int kMaxEngines = 24;
 const int kMaxTriggerDelay = 8;
-const int kTriggerDelay = 5;
-
+const int kTriggerDelay = int(5 * kRateRatio);
 class ChannelPostProcessor {
   friend struct WaveGroup;
  public:
@@ -87,7 +86,7 @@ class ChannelPostProcessor {
   
 #ifdef TWILL_VITA_NEON
   void LimitStrings(float gain, float* samples, size_t size) {
-    limiter_.Process(-gain, samples, size);
+    Limit(gain, samples, size);
   }
 #endif
 
@@ -111,8 +110,8 @@ class ChannelPostProcessor {
       short* aux_out,
       size_t size,
       size_t stride) {
-    if (gain < 0.0f) limiter_.Process(-gain, in, size);
-    if (aux_gain < 0.0f) other.limiter_.Process(-aux_gain, aux_in, size);
+    if (gain < 0.0f) Limit(gain, in, size);
+    if (aux_gain < 0.0f) other.Limit(aux_gain, aux_in, size);
     const float post_gain = (gain < 0.0f ? 1.0f : gain) * -32767.0f;
     const float aux_post_gain = (aux_gain < 0.0f ? 1.0f : aux_gain) * -32767.0f;
     if (!bypass_lpg) {
@@ -139,7 +138,7 @@ class ChannelPostProcessor {
       size_t size,
       size_t stride) {
     if (gain < 0.0f) {
-      limiter_.Process(-gain, in, size);
+      Limit(gain, in, size);
     }
     const float post_gain = (gain < 0.0f ? 1.0f : gain) * -32767.0f;
     if (!bypass_lpg) {
@@ -160,6 +159,10 @@ class ChannelPostProcessor {
   }
   
  private:
+  void Limit(float gain, float* samples, size_t size) {
+    limiter_.Process(-gain, samples, size, ScaleCoefficient(0.05f), ScaleCoefficient(0.00002f));
+  }
+
   stmlib::Limiter limiter_;
   LowPassGate lpg_;
   

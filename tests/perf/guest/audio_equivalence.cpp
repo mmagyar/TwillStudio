@@ -166,7 +166,7 @@ bool render_fixture(const AudioEquivFixture& f, uint32_t index) {
   if (f.instrument == 1) build_sample(f.seed);
   twill::Project project;
   make_project(f, project);
-  twill::Engine engine(8);
+  twill::Engine engine(8, 0, EQUIV_SAMPLE_RATE);
   engine.start_workers(0, nullptr, nullptr, true);
   engine.submit(make_snapshot(project, f, 1));
   if (f.kind == kAudioEquivPanRamp) {

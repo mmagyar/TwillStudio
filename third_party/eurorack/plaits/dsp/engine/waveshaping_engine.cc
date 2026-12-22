@@ -54,7 +54,7 @@ void WaveshapingEngine::Reset() {
 }
 
 float Tame(float f0, float harmonics, float order) {
-  f0 *= harmonics;
+  f0 *= harmonics * kRateRatio;
   float max_f = 0.5f / order;
   float max_amount = 1.0f - (f0 - max_f) / (0.5f - max_f);
   CONSTRAIN(max_amount, 0.0f, 1.0f);

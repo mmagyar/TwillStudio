@@ -33,6 +33,7 @@
 #include "stmlib/dsp/units.h"
 #include "stmlib/utils/random.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/dsp/noise/dust.h"
 
 namespace plaits {
@@ -95,13 +96,14 @@ void StringVoice::Render(
 #ifdef TWILL_VITA_NEON
     while (random && noise_samples >= 4) {
       auto noise = vmlaq_n_f32(vdupq_n_f32(-1.0f), Random::Four(*random), 2.0f);
+      if (PLAITS_SAMPLE_RATE != 48000) noise = vmulq_n_f32(noise, ScaleNoise(1.0f));
       vst1q_f32(start, noise);
       start += 4;
       noise_samples -= 4;
     }
 #endif
     while (noise_samples--) {
-      *start++ = 2.0f * (random ? Random::GetFloat(*random) : Random::GetFloat()) - 1.0f;
+      *start++ = ScaleNoise(2.0f * (random ? Random::GetFloat(*random) : Random::GetFloat()) - 1.0f);
     }
     while (tail--) {
       *start++ = 0.0f;

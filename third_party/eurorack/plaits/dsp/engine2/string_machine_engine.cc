@@ -98,8 +98,8 @@ void StringMachineEngine::Render(
     float* aux,
     size_t size,
     bool* already_enveloped) {
-  morph_lp_ += 0.1f * (parameters.morph - morph_lp_);
-  timbre_lp_ += 0.1f * (parameters.timbre - timbre_lp_);
+  morph_lp_ += ScaleCoefficient(0.1f) * (parameters.morph - morph_lp_);
+  timbre_lp_ += ScaleCoefficient(0.1f) * (parameters.timbre - timbre_lp_);
 
   float f0, cutoff;
 #ifdef TWILL_VITA_NEON
@@ -146,7 +146,7 @@ void StringMachineEngine::Render(
     fill(aux, aux + size, 0.0f);
     for (int note = 0; note < kChordNumNotes; ++note) {
       const float note_f0 = f0 * chords_.ratio(note);
-      float divide_down_gain = 4.0f - note_f0 * 32.0f;
+      float divide_down_gain = 4.0f - note_f0 * (32.0f * kRateRatio);
       CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
 #ifdef TWILL_VITA_NEON
       StringSynthOscillator voice;

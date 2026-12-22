@@ -107,10 +107,10 @@ class GrainEnvelope {
     if ((size_ratio >= 1.0f) ^ (previous_size_ratio_ >= 1.0f)) {
       filter_coefficient_ = 0.5f;
     }
-    filter_coefficient_ *= 0.95f;
+    filter_coefficient_ *= ScaleDecay(0.95f);
     
     previous_size_ratio_ = size_ratio;
-    ONE_POLE(amplitude_, target_amplitude, 0.5f - filter_coefficient_);
+    ONE_POLE(amplitude_, target_amplitude, ScaleCoefficient(0.5f - filter_coefficient_));
     return amplitude_;
   }
   

@@ -23,6 +23,7 @@ for f in $(find third_party/eurorack -name '*.cc' | sort) src/engine/PlaitsVoice
   fi
 done
 for p in $pids; do wait "$p"; done
+sh tests/perf/guest/build-plaits-rates.sh "$OUT/er" $FLAGS
 arm-linux-gnueabihf-g++ -static -no-pie -nostdlib -Wl,--gc-sections -T tests/perf/guest/pluck.ld -o "$OUT/pluck.elf" \
   "$OUT/start.o" "$OUT/semihost.o" "$OUT/pluck.o" "$OUT/runtime.o" "$OUT/support.o" "$OUT/tape.o" "$OUT/er"/*.o \
   /usr/arm-linux-gnueabihf/lib/libm.a -lgcc

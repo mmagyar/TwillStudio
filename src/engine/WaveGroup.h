@@ -3,6 +3,17 @@
 #include "plaits/dsp/voice.h"
 #include "engine/Neon.h"
 
+namespace twill {
+struct WaveState {
+  bool unmodulated = true;
+  bool cached = false;
+  neon::Four fx, fy, fz, held_gain, held_cutoff;
+  const int16_t* corners[8][4];
+  bool same;
+  bool uniform = true;
+};
+}
+
 namespace plaits {
 using WaveFour = twill::neon::Four;
 
@@ -68,7 +79,7 @@ __attribute__((always_inline)) static inline WaveFour render_plane3(
   return u + (v - u) * fy;
 }
 
-struct WaveGroup {
+struct WaveGroup : twill::WaveState {
   using F = twill::neon::Four;
 
   struct Filter {
@@ -82,13 +93,6 @@ struct WaveGroup {
       return lp;
     }
   };
-
-  bool unmodulated = true;
-  bool cached = false;
-  F fx, fy, fz, held_gain, held_cutoff;
-  const int16_t* corners[8][4];
-  bool same;
-  bool uniform = true;
 
   template <int count>
   void render(Voice** voices, WaveInput* params, const float* gl, const float* gr,
@@ -115,6 +119,7 @@ struct WaveGroup {
     F falling = 1.0f - state, fall2 = falling * falling;
     F envelope = state + (decay + (1.0f - fourth) * tail) * (level - state);
     F frequency = 0.003f + 0.3f * fourth + hf * 0.04f;
+    if (PLAITS_SAMPLE_RATE != 48000) frequency = frequency * kPeriodRatio;
     F bleed = (fall2 + (1.0f - fall2) * hf) * hf * hf;
     WavetableEngine* engine[4];
     WavetableEngine::Targets target[4];
@@ -166,7 +171,7 @@ struct WaveGroup {
     F prev = gather([&](int i) { return engine[i]->diff_out_.previous_; });
     F diff = gather([&](int i) { return engine[i]->diff_out_.lp_; });
     auto gains = [&]() {
-      return gather([&](int i) { return (1.0f / (freq[i] * 131072.0f)) * (0.95f - freq[i]); });
+      return gather([&](int i) { return (1.0f / (freq[i] * 131072.0f)) * (0.95f - freq[i] * kRateRatio); });
     };
     auto cutoffs = [&]() { return gather([&](int i) { return std::min(128.0f * freq[i], 1.0f); }); };
     bool factory = true;

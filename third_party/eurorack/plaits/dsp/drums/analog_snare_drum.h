@@ -77,9 +77,12 @@ class AnalogSnareDrum {
     const float decay_xt = decay * (1.0f + decay * (decay - 1.0f));
     const int kTriggerPulseDuration = 1.0e-3f * kSampleRate;
     const float kPulseDecayTime = 0.1e-3f * kSampleRate;
-    const float q = 2000.0f * stmlib::SemitonesToRatio(decay_xt * 84.0f);
-    const float noise_envelope_decay = 1.0f - 0.0017f * \
-        stmlib::SemitonesToRatio(-decay * (50.0f + snappy * 10.0f));
+    const float q = 2000.0f * kRateRatio * stmlib::SemitonesToRatio(decay_xt * 84.0f);
+    const float pulse_lp_f = PLAITS_SAMPLE_RATE == 48000
+        ? 0.75f
+        : 1.0f / (1.0f + (1.0f / 0.75f - 1.0f) * kRateRatio);
+    const float noise_envelope_decay = ScaleDecay(1.0f - 0.0017f * \
+        stmlib::SemitonesToRatio(-decay * (50.0f + snappy * 10.0f)));
     const float exciter_leak = snappy * (2.0f - snappy) * 0.1f;
     
     snappy = snappy * 1.1f - 0.05f;
@@ -151,7 +154,7 @@ class AnalogSnareDrum {
       float sustain_gain_value = sustain_gain.Next();
       
       // R189 / C57 / R190 + C58 / C59 / R197 / R196 / IC14
-      ONE_POLE(pulse_lp_, pulse, 0.75f);
+      ONE_POLE(pulse_lp_, pulse, pulse_lp_f);
       
       float shell = 0.0f;
       for (int i = 0; i < kNumModes; ++i) {
@@ -167,7 +170,7 @@ class AnalogSnareDrum {
       
       // C56 / R194 / Q48 / C54 / R188 / D54
       float noise = 2.0f * stmlib::Random::GetFloat() - 1.0f;
-      if (noise < 0.0f) noise = 0.0f;
+      noise = noise < 0.0f ? 0.0f : ScaleNoise(noise);
       noise_envelope_ *= noise_envelope_decay;
       noise *= (sustain ? sustain_gain_value : noise_envelope_) * snappy * 2.0f;
 

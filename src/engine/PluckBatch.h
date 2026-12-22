@@ -8,8 +8,10 @@
 namespace twill {
 
 constexpr float kQuietLevel = 1e-4f;
-constexpr int kQuietBlocksToFree = PlaitsVoice::kSampleRate / 10 / PlaitsVoice::kBlockSize;
-constexpr uint64_t kMaxRingSamples = uint64_t(PlaitsVoice::kSampleRate) * 10;
+constexpr int quiet_blocks_to_free(int sample_rate) { return sample_rate / 10 / PlaitsVoice::kBlockSize; }
+constexpr uint64_t max_ring_samples(int sample_rate) { return uint64_t(sample_rate) * 10; }
+constexpr int kQuietBlocksToFree = quiet_blocks_to_free(PlaitsVoice::kSampleRate);
+constexpr uint64_t kMaxRingSamples = max_ring_samples(PlaitsVoice::kSampleRate);
 
 class PluckGridBatch {
  public:
@@ -47,7 +49,7 @@ class PluckGridBatch {
           if (blocks == 0) guard = 1;
         }
         if (guard == 0) {
-          const int quiet_room = kQuietBlocksToFree - in.quiet;
+          const int quiet_room = quiet_blocks_to_free(synth.sample_rate()) - in.quiet;
           if (quiet_room < blocks) {
             blocks = quiet_room;
             if (blocks <= 0) guard = 2;
@@ -55,7 +57,8 @@ class PluckGridBatch {
         }
         if (guard == 0) {
           while (blocks > 0 &&
-                 in.clock + uint64_t(blocks) * uint64_t(in.grid_samples) - in.started > kMaxRingSamples)
+                 in.clock + uint64_t(blocks) * uint64_t(in.grid_samples) - in.started >
+                     max_ring_samples(synth.sample_rate()))
             --blocks;
           if (blocks == 0) guard = 3;
         }
@@ -88,7 +91,7 @@ class PluckGridBatch {
       perf::add(perf::kPluckGroupedGrids);
       return mono;
     }
-    synth.render_span(params, scalar_out, nullptr, in.repeat);
+    synth.render_span(params, scalar_out, in.repeat);
     if (in.pluck) {
       perf::add(perf::kPluckScalarGrids);
       perf::add(scalar_reason >= 0 ? perf::Counter(scalar_reason) : perf::kPluckFallbackUnsupported);
@@ -96,7 +99,7 @@ class PluckGridBatch {
     return scalar_out;
 #else
     (void)in;
-    synth.render_span(params, scalar_out, nullptr, in.repeat);
+    synth.render_span(params, scalar_out, in.repeat);
     return scalar_out;
 #endif
   }

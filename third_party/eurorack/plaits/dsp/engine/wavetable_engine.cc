@@ -116,9 +116,9 @@ inline float WavetableEngine::ReadWave(
 WavetableEngine::Targets WavetableEngine::Prepare(const EngineParameters& parameters) {
   const float f0 = NoteToFrequency(parameters.note);
   
-  ONE_POLE(x_pre_lp_, parameters.timbre * 6.9999f, 0.2f);
-  ONE_POLE(y_pre_lp_, parameters.morph * 6.9999f, 0.2f);
-  ONE_POLE(z_pre_lp_, parameters.harmonics * 6.9999f, 0.05f);
+  ONE_POLE(x_pre_lp_, parameters.timbre * 6.9999f, ScaleCoefficient(0.2f));
+  ONE_POLE(y_pre_lp_, parameters.morph * 6.9999f, ScaleCoefficient(0.2f));
+  ONE_POLE(z_pre_lp_, parameters.harmonics * 6.9999f, ScaleCoefficient(0.05f));
   
   const float x = x_pre_lp_;
   const float y = y_pre_lp_;
@@ -126,7 +126,7 @@ WavetableEngine::Targets WavetableEngine::Prepare(const EngineParameters& parame
   
   const float quantization = min(max(z - 3.0f, 0.0f), 1.0f);
   const float lp_coefficient = min(
-      max(2.0f * f0 * (4.0f - 3.0f * quantization), 0.01f), 0.1f);
+      max(2.0f * f0 * (4.0f - 3.0f * quantization), 0.01f * kPeriodRatio), 0.1f * kPeriodRatio);
   
   MAKE_INTEGRAL_FRACTIONAL(x);
   MAKE_INTEGRAL_FRACTIONAL(y);
@@ -152,7 +152,7 @@ void WavetableEngine::Render(const EngineParameters& parameters, float* out, flo
   while (size--) {
     const float f0 = f0_modulation.Next();
     
-    const float gain = (1.0f / (f0 * 131072.0f)) * (0.95f - f0);
+    const float gain = (1.0f / (f0 * 131072.0f)) * (0.95f - f0 * kRateRatio);
     const float cutoff = min(kTableSizeF * f0, 1.0f);
     
     ONE_POLE(x_lp_, x_modulation.Next(), lp_coefficient);

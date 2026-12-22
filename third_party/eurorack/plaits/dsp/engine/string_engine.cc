@@ -82,6 +82,7 @@ static_assert(offsetof(PluckSteadyState, in) == 240);
 static_assert(offsetof(PluckSteadyState, out) == 244);
 extern "C" void PluckSteady3Block(PluckSteadyState*);
 extern "C" void PluckSteady2Block(PluckSteadyState*);
+#if PLAITS_SAMPLE_RATE == 48000
 #ifdef __thumb__
 #define TWILL_ASM_MODE ".syntax unified\n.thumb\n"
 #else
@@ -312,6 +313,7 @@ DEFINE_PIPELINED PluckSteady2Block, 2
 
 )TWILLASM");
 #endif
+#endif
 
 
 void StringEngine::Init(BufferAllocator* allocator) {
@@ -363,7 +365,7 @@ bool StringEngine::Steady(const EngineParameters& p, float* out, int blocks) {
       return false;
     float d = s.delay_ * s.stretch_point_;
     float main = s.delay_ - d * (0.408f - s.stretch_point_ * 0.308f) * s.stretch_correction_;
-    if (d < 4 || main < 4) return false;
+    if (d < kMinStretchDelay || main < kMinStretchDelay) return false;
     int main_integral = static_cast<int32_t>(main);
     delay_integral[k] = main_integral;
     delay_frac[k] = main - static_cast<float>(main_integral);
@@ -660,7 +662,7 @@ int StringEngine::RejectReason(const EngineParameters& p) const {
     if (s.delay_ + (s.target_delay_ - s.delay_) / 12.0f != s.delay_) return 7;
     float d = s.delay_ * s.stretch_point_;
     float m = s.delay_ - d * (0.408f - s.stretch_point_ * 0.308f) * s.stretch_correction_;
-    if (d < 4 || m < 4) return 8;
+    if (d < kMinStretchDelay || m < kMinStretchDelay) return 8;
   }
   return 0;
 }
@@ -686,7 +688,7 @@ void StringEngine::Render(
   if (parameters.trigger & TRIGGER_RISING_EDGE) {
     // 8 in original firmware version.
     // 05.01.18: mic.w: problem with microbrute.
-    f0_[active_string_] = f0_delay_.Read(14);
+    f0_[active_string_] = f0_delay_.Read(ScaleLength(14));
     active_string_ = (active_string_ + 1) % kNumStrings;
   }
   

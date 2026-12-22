@@ -9,7 +9,6 @@ arm-linux-gnueabihf-gcc $CFLAGS -c tests/perf/guest/start.s -o "$OUT/start.o"
 arm-linux-gnueabihf-gcc $CFLAGS -c tests/perf/guest/semihost.c -o "$OUT/semihost.o"
 arm-linux-gnueabihf-gcc $CFLAGS -ffunction-sections -fdata-sections -fno-builtin -c tests/perf/guest/runtime.c -o "$OUT/runtime.o"
 arm-linux-gnueabihf-g++ $FLAGS -fno-builtin -ffunction-sections -fdata-sections -c tests/perf/guest/audio_equiv_support.cpp -o "$OUT/support.o"
-arm-linux-gnueabihf-g++ $FLAGS -DTEST -DTWILL_PERF_COUNTERS=1 -Isrc -Ithird_party/eurorack -fno-builtin -ffunction-sections -fdata-sections -c tests/perf/guest/audio_equivalence.cpp -o "$OUT/main.o"
 arm-linux-gnueabihf-g++ $FLAGS -DTEST -DTWILL_PERF_COUNTERS=1 -Isrc -Ithird_party/eurorack -fno-builtin -ffunction-sections -fdata-sections -c tests/perf/guest/audio_equiv_stubs.cpp -o "$OUT/stubs.o"
 i=0
 pids=""
@@ -24,6 +23,10 @@ for f in $(find third_party/eurorack -name '*.cc' | sort) src/engine/PlaitsVoice
   fi
 done
 for p in $pids; do wait "$p"; done
-arm-linux-gnueabihf-g++ -static -no-pie -nostdlib -Wl,--gc-sections -T tests/perf/guest/pluck.ld -o "$OUT/audio_equiv.elf" \
-  "$OUT/start.o" "$OUT/semihost.o" "$OUT/main.o" "$OUT/runtime.o" "$OUT/support.o" "$OUT/stubs.o" "$OUT/tape.o" "$OUT/objs"/*.o \
-  /usr/arm-linux-gnueabihf/lib/libm.a -lgcc
+sh tests/perf/guest/build-plaits-rates.sh "$OUT/objs" $FLAGS
+for rate in 24000 32000 48000; do
+  arm-linux-gnueabihf-g++ $FLAGS -DTEST -DTWILL_PERF_COUNTERS=1 "-DEQUIV_SAMPLE_RATE=$rate" -Isrc -Ithird_party/eurorack -fno-builtin -ffunction-sections -fdata-sections -c tests/perf/guest/audio_equivalence.cpp -o "$OUT/main_$rate.o"
+  arm-linux-gnueabihf-g++ -static -no-pie -nostdlib -Wl,--gc-sections -T tests/perf/guest/pluck.ld -o "$OUT/audio_equiv_$rate.elf" \
+    "$OUT/start.o" "$OUT/semihost.o" "$OUT/main_$rate.o" "$OUT/runtime.o" "$OUT/support.o" "$OUT/stubs.o" "$OUT/tape.o" "$OUT/objs"/*.o \
+    /usr/arm-linux-gnueabihf/lib/libm.a -lgcc
+done

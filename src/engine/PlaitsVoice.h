@@ -1,5 +1,6 @@
 // One voice of the macro-oscillator instrument: wraps the vendored Plaits DSP
-// (third_party/eurorack), renders float audio at 48 kHz in any block size, and corrects its tuning.
+// (third_party/eurorack), renders float audio at 48, 32 or 24 kHz in any block size, and corrects its
+// tuning. PlaitsDsp.h holds the part compiled once for each rate.
 //
 // User-facing names for this instrument must not be "Plaits" or "Mutable Instruments" (see
 // third_party/eurorack/README.md); engine_name() gives descriptive names instead.
@@ -7,15 +8,12 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace plaits {
-class Voice;
-struct WaveInput;
-struct WaveGroup;
-}
-
 namespace twill {
 
 class PluckGridBatch;
+struct WaveState;
+template <int Rate>
+struct PlaitsDsp;
 
 struct MacroParams {
   int engine = 8;            // 0-23, see engine_name()
@@ -40,6 +38,8 @@ struct MacroParams {
 
 class PlaitsVoice {
   friend class PluckGridBatch;
+  template <int Rate>
+  friend struct PlaitsDsp;
 
  public:
   static constexpr int kNumEngines = 24;
@@ -50,8 +50,10 @@ class PlaitsVoice {
   // so it sounds the same whichever thread renders it. Seeding it makes renders repeat.
   void seed_random(uint32_t seed) { rng_ = seed; }
 
-  PlaitsVoice();
+  static constexpr bool supports_rate(int rate) { return rate == 24000 || rate == 32000 || rate == 48000; }
+  explicit PlaitsVoice(int sample_rate = kSampleRate);
   ~PlaitsVoice();
+  int sample_rate() const { return sample_rate_; }
   PlaitsVoice(const PlaitsVoice&) = delete;
   PlaitsVoice& operator=(const PlaitsVoice&) = delete;
 
@@ -86,25 +88,25 @@ class PlaitsVoice {
   // Renders `frames` samples of the main and auxiliary outputs, as floats in -1..1. Either output
   // pointer may be null. Any frame count works; partial blocks are carried over between calls.
   bool aligned() const { return block_pos_ == kBlockSize; }
-  void render_main(const MacroParams& p, float* out) { render_span(p, out, nullptr, false); }
+  void render_main(const MacroParams& p, float* out) { render_span(p, out, false); }
   void render(const MacroParams& p, float* out, float* aux, int frames);
 
  private:
   friend class Engine;
-  void render_span(const MacroParams& p, float* out, plaits::WaveInput* pending, bool repeat);
+  void render_span(const MacroParams& p, float* out, bool repeat);
 #ifdef TWILL_VITA_NEON
   static constexpr int kStringBlocks = 8;
   static constexpr int kStringWarmup = 7;
   bool strings_ready(const MacroParams& p) const;
   bool run_strings(float* dst, int blocks);
   int string_reject_reason();
-  static void render_group(plaits::WaveGroup& waves, PlaitsVoice** voices, MacroParams** params,
+  static void render_group(WaveState& waves,PlaitsVoice** voices, MacroParams** params,
                            int count, float* gl, float* gr, float** left, float** right,
                            float* peak, bool repeat);
 #endif
   void render_block(const MacroParams& p);
 
-  plaits::Voice* voice_;
+  void* voice_;
   alignas(16) uint8_t buffer_[16384];  // the working memory each voice needs
   float block_out_[kBlockSize], block_aux_[kBlockSize];
   int block_pos_ = kBlockSize;  // samples of the current block already handed out
@@ -119,6 +121,7 @@ class PlaitsVoice {
   MacroParams last_params_;
   bool have_params_ = false;
   int string_warmup_ = 0;
+  int sample_rate_;
 };
 
 }  // namespace twill

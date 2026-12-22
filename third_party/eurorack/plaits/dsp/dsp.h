@@ -29,11 +29,38 @@
 #ifndef PLAITS_DSP_DSP_H_
 #define PLAITS_DSP_DSP_H_
 
+#include <cmath>
+
 #include "stmlib/stmlib.h"
 
+#ifndef PLAITS_SAMPLE_RATE
+#define PLAITS_SAMPLE_RATE 48000
+#endif
+
 namespace plaits {
-  
-static const float kSampleRate = 48000.0f;
+
+static const float kSampleRate = float(PLAITS_SAMPLE_RATE);
+constexpr float kRateRatio = float(PLAITS_SAMPLE_RATE) / 48000.0f;
+constexpr float kPeriodRatio = 48000.0f / float(PLAITS_SAMPLE_RATE);
+
+inline float ScaleDecay(float per_sample) {
+  static_assert(PLAITS_SAMPLE_RATE == 48000 || PLAITS_SAMPLE_RATE == 32000 || PLAITS_SAMPLE_RATE == 24000);
+  if (PLAITS_SAMPLE_RATE == 24000) return per_sample * per_sample;
+  if (PLAITS_SAMPLE_RATE == 32000) return per_sample * sqrtf(per_sample);
+  return per_sample;
+}
+
+inline float ScaleCoefficient(float coefficient) {
+  return PLAITS_SAMPLE_RATE == 48000 ? coefficient : 1.0f - ScaleDecay(1.0f - coefficient);
+}
+
+inline float ScaleNoise(float sample) {
+  return PLAITS_SAMPLE_RATE == 48000 ? sample : sample * sqrtf(kRateRatio);
+}
+
+constexpr int ScaleLength(int samples) {
+  return (samples * (PLAITS_SAMPLE_RATE / 1000) + 24) / 48;
+}
 
 // There is no proper PLL for I2S, only a divider on the system clock to derive
 // the bit clock.
@@ -44,7 +71,7 @@ static const float kSampleRate = 48000.0f;
 //
 // That's only 4.6 cts of error, but we care!
 
-static const float kCorrectedSampleRate = 47872.34f;
+static const float kCorrectedSampleRate = 47872.34f * kRateRatio;
 const float a0 = (440.0f / 8.0f) / kCorrectedSampleRate;
 
 const size_t kMaxBlockSize = 24;

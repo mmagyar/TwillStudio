@@ -405,6 +405,9 @@ tails: `pluck_grouped_grids`, `pad_vector_frames`, `wavetable_vector_voice_block
 `sampler_vector_frames`, `pan_vector_frames`, `scale_vector_frames` and `scalar_tail_frames`.
 Disabling the vector path uses the scalar guest for both renders and fails with missing coverage.
 
+The case also builds both guests with the engine at 24 and 32 kHz and holds them to the same bit-for-bit
+and coverage checks. A failure there names its `rate`. The frozen output and counts cover 48 kHz.
+
 `equiv-expected.txt` is the frozen canonical text and `references/18/audio-equivalence.json` pins its
 digest, the fixture hashes, counter units and exact integer limits. The reference was frozen at
 `2d2d1d4` with 61,440 compared channel samples, zero bit differences, 6 fixtures, 24,576 main frames

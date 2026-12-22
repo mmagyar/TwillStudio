@@ -1,6 +1,7 @@
 // The audio engine (design §6): a transport on a sample clock, a scheduler that walks each track's
 // arrangement, a shared pool of voices (macro oscillator or sampler, each followed by filter, drive
-// and amp envelope), and a simple mixer. Runs at 48 kHz.
+// and amp envelope), and a simple mixer. Each engine renders at its own rate: 48 kHz, or 32 or 24 kHz
+// to spend less time. Samples stay at 48 kHz in memory (kSampleRate) and are stepped through faster.
 //
 // Threads: the UI thread calls submit(), the transport methods and collect_garbage(); the audio
 // thread calls render(). They share only lock-free queues and atomics.
@@ -52,7 +53,7 @@ class Engine {
 
  public:
   static constexpr int kSampleRate = PlaitsVoice::kSampleRate;
-  static constexpr int kSubBlock = PlaitsVoice::kBlockSize;  // scheduling resolution, 0.25 ms
+  static constexpr int kSubBlock = PlaitsVoice::kBlockSize;  // scheduling resolution, 0.25 ms at 48 kHz
   // Audio leaves the engine this many frames after the sample clock it was made at (the master
   // limiter's look-ahead); MIDI out waits the same.
   static constexpr int kOutputDelay = Effects::kLimiterDelay;
@@ -71,7 +72,9 @@ class Engine {
 
   // max_synth_voices: how many of them may play the macro oscillator at once (it costs far more
   // than playing a sample); 0: as many as there are voices.
-  explicit Engine(int max_voices, int max_synth_voices = 0);
+  explicit Engine(int max_voices, int max_synth_voices = 0, int sample_rate = kSampleRate);
+  static constexpr bool supports_rate(int rate) { return PlaitsVoice::supports_rate(rate); }
+  int sample_rate() const { return sample_rate_; }
   // Helper threads that render voices alongside the audio thread, a grid block at a time (none by
   // default). Each sets its own priority with set_priority(real_time): real-time while `follow`
   // says the audio thread is (always, without `follow`), not when it isn't, so a helper can never
@@ -171,6 +174,7 @@ class Engine {
     const SampleData* sample;
   };
   struct Voice {
+    explicit Voice(int sample_rate) : synth(sample_rate) {}
     int track = -1;            // -1: free
     InstrumentType instrument = InstrumentType::Macro;
     Note note;                 // the note playing (pitch, velocity, parameter locks)
@@ -391,10 +395,15 @@ class Engine {
   // synth voices all in use, one of those instead.
   Voice* any_voice(bool synth);
   // A note cut off for a new one (a track's polyphony, the voice pool, a drum hit again) fades out
-  // over kCutSamples on its own voice, while the new note starts at once on another: no click.
+  // over cut_samples_ on its own voice, while the new note starts at once on another: no click.
   // kCutReserve voices beyond the pool are kept for these fades, so there is one even when every
   // voice is in use.
-  static constexpr int kCutSamples = 240;  // 5 ms
+  const int sample_rate_;
+  const int cut_samples_;  // 5 ms
+  const int quiet_blocks_;
+  const uint64_t ring_samples_;
+  const double sample_step_;
+  const float glide_step_;
   void cut(Voice& v);
   int max_voices_ = 1;
   int max_synth_voices_ = 0;
@@ -475,6 +484,7 @@ class Engine {
   std::atomic<float> output_boost_{1.0f};
   const SampleData* preview_ = nullptr;
   int preview_pos_ = 0;
+  double preview_at_ = 0;
   // Automation: each track's lane values at the current block (none while stopped).
   // MIDI Out notes waiting for their note off.
   struct PendingOff {
