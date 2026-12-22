@@ -199,6 +199,8 @@ class Platform {
   // every few seconds while the readout is on, and not at all while it's off.
   virtual PowerInfo power_info() { return {}; }
 
+  virtual uint64_t playback_draw_interval_us() const { return 0; }
+
   // True where the shortest audio buffer is known to drop out now and then, so the app should
   // start with the longer one unless the user chose otherwise: handhelds whose sound goes through
   // PipeWire (KNULLI on the TrimUI Brick Pro clicks a few times every 10 minutes at 512 frames).

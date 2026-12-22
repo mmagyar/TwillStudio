@@ -843,6 +843,8 @@ size back.
 - **Only changed regions are redrawn** (the playhead, a moved note, a meter). On the Brick Pro a full
   redraw is 3 MB per frame; dirty rectangles keep CPU and battery use down. The presenter passes
   them on to the platform.
+  On the PS Vita the playhead, meters and top bar readouts draw at most 30 times a second during playback.
+  Presses and edits still draw on the next frame.
 - **Memory bandwidth is the limit on handhelds, not arithmetic** (measured in M0). On the Brick Pro
   one opaque full-screen layer costs about 1 ms and a blended one several more, about 30 times the
   Mac. So views paint each pixel as few times as possible (each area fills only its own

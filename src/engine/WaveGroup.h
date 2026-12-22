@@ -38,7 +38,7 @@ __attribute__((noinline)) static void render_uniform_waves(
       int16x4_t c = vld1_s16(base + idx2);
       if constexpr (count > 3) {
         int16x4_t d = vld1_s16(base + vgetq_lane_s32(ii, 3));
-        return twill::neon::cubic<false, true>(a, b, c, d, f);
+        return twill::neon::cubic<true>(a, b, c, d, f);
       } else {
         return twill::neon::cubic3(a, b, c, f);
       }
@@ -64,7 +64,7 @@ __attribute__((always_inline)) static inline WaveFour render_corner3(
   int16x4_t a = vld1_s16(corners[corner][0] + i0);
   int16x4_t b = vld1_s16(corners[corner][1] + i1);
   int16x4_t c = vld1_s16(corners[corner][2] + i2);
-  return twill::neon::cubic<false, Factory>(a, b, c, c, f);
+  return twill::neon::cubic<Factory>(a, b, c, c, f);
 }
 
 template <bool Factory>
@@ -217,8 +217,8 @@ struct WaveGroup : twill::WaveState {
           F p = phase * 128.0f, index = p.trunc(), f = p - index;
           auto wave = [&](int offset, int n) {
             auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
-            return twill::neon::cubic<false, true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
-                                                   vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
+            return twill::neon::cubic<true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
+                                            vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
           };
           auto plane = [&](int offset) {
             F a = wave(offset, 0), b = wave(offset, 1), c = wave(offset, 2), d = wave(offset, 3);
@@ -305,8 +305,8 @@ struct WaveGroup : twill::WaveState {
             auto plane = [&](int offset) {
               auto wave = [&](int n) {
                 auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
-                if (factory) return twill::neon::cubic<false, true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
-                                                                    vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
+                if (factory) return twill::neon::cubic<true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
+                                                             vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
                 return twill::neon::cubic<false>(vld1_s16(ptr(0)), vld1_s16(ptr(1)), vld1_s16(ptr(2)),
                                                  vld1_s16(ptr(last)), f);
               };

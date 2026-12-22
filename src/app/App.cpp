@@ -134,7 +134,7 @@ bool App::open_audio() {
 #ifdef TWILL_VITA_DEV
       auto begin = dev::now();
 #endif
-      app.engine_->render(buffer, n, app.p_.audio_info().queued_frames > 0);
+      app.engine_->render(buffer, n);
 #ifdef TWILL_VITA_DEV
       dev::record(begin, n, app.engine_->playing());
       app.engine_->finish_dev_block(n);
@@ -842,10 +842,6 @@ std::string App::load_label(float load, float block_ms) {
   return b;
 }
 
-std::string App::top_bar_load_text() const {
-  return load_label(engine_->load_average(), engine_->last_block_us() / 1000.0f);
-}
-
 void App::open_controls() {
   // Every button combination, in one place: the hint bar shows only what fits, which on a 640x480
   // screen is about four. Headings are rows with no value.
@@ -1463,7 +1459,6 @@ void App::follow_clock() {
   if (std::fabs(bpm - tempo_override_) > 1e-4 * bpm) {
     tempo_override_ = bpm;
     engine_->set_tempo_override(bpm);
-    invalidate(top_bar_);
   }
 }
 
@@ -2024,13 +2019,6 @@ bool App::frame(const InputState& state, Canvas& canvas) {
     if (inspector_open()) invalidate(inspector_rect_);
   }
   if (canvas.width() != size_.w || canvas.height() != size_.h) layout(canvas);
-  // Twice a second: the audio load's peak into the last 3 s, and a live panel redrawn to show it.
-  if (now - live_redraw_us_ >= 500000) {
-    live_redraw_us_ = now;
-    load_slot_ = (load_slot_ + 1) % 6;
-    load_peaks_[load_slot_] = engine_->take_load_peak();
-    if (inspector_open() && inspector_live_) invalidate(inspector_rect_);
-  }
 
   pump_loads();
   // While a preset loads: its progress in the hint bar, a few times a second.
@@ -2120,37 +2108,76 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   }
 #endif
 
-  if (view_ == View::Arrangement) arrangement_->tick();
-  else if (view_ == View::PianoRoll) roll_->tick();
-  else if (view_ == View::Instrument) instrument_->tick();
-  else mixer_->tick();
+  tick_playback(now);
   if (!message_.empty() && now > message_until_us_) {
     message_.clear();
     invalidate(hint_bar_);
   }
   if (input_.pressed(~0u) || input_.released(~0u)) invalidate(hint_bar_);  // hints follow held buttons
-  if (engine_->playing()) invalidate(top_bar_);  // the position readout
-  const std::string load_text = top_bar_load_text();
-  if (load_text != top_load_text_cache_) {
-    top_load_text_cache_ = load_text;
-    invalidate(top_bar_);
-  }
   poll_battery(now);
-  // Out of voices: say so for a moment, rather than notes just dropping out.
-  const uint32_t stolen = engine_->voices_stolen();
-  if (stolen != voices_stolen_seen_) {
-    voices_stolen_seen_ = stolen;
-    voices_full_until_us_ = now + 1500000;
-    invalidate(top_bar_);
-  } else if (voices_full_until_us_ && now > voices_full_until_us_) {
-    voices_full_until_us_ = 0;
-    invalidate(top_bar_);
-  }
 
   draw(canvas);
   if (quit_menu_) draw_quit_menu(canvas);
   screenshot_if_asked(canvas);
   return !quit_;
+}
+
+void App::tick_playback(uint64_t now) {
+  std::vector<Rect> immediate;
+  immediate.swap(dirty_);
+  dirty_.swap(playback_dirty_);
+
+  if (view_ == View::Arrangement) arrangement_->tick();
+  else if (view_ == View::PianoRoll) roll_->tick();
+  else if (view_ == View::Instrument) instrument_->tick();
+  else mixer_->tick();
+
+  longest_block_us_ = std::max(longest_block_us_, engine_->last_block_us());
+  // Twice a second: the audio load's peak into the last 3 s, and a live panel redrawn to show it.
+  if (now - live_redraw_us_ >= 500000) {
+    live_redraw_us_ = now;
+    load_slot_ = (load_slot_ + 1) % 6;
+    load_peaks_[load_slot_] = engine_->take_load_peak();
+    if (inspector_open() && inspector_live_) invalidate(inspector_rect_);
+    const std::string load = load_label(engine_->load_average(), longest_block_us_ / 1000.0f);
+    longest_block_us_ = 0;
+    if (load != top_bar_load_text_) {
+      top_bar_load_text_ = load;
+      invalidate(top_bar_);
+    }
+  }
+  // Out of voices: say so for a moment, rather than notes just dropping out.
+  const uint32_t stolen = engine_->voices_stolen();
+  if (stolen != voices_stolen_seen_) {
+    voices_stolen_seen_ = stolen;
+    voices_full_until_us_ = now + 1500000;
+  } else if (voices_full_until_us_ && now > voices_full_until_us_) {
+    voices_full_until_us_ = 0;
+  }
+  const TransportReadout readout = transport_readout();
+  if (readout != transport_shown_) {
+    transport_shown_ = readout;
+    invalidate(top_bar_);
+  }
+
+  if (const uint64_t interval = p_.playback_draw_interval_us()) {
+    const uint64_t slot = now / interval;
+    if (engine_->playing() && slot == playback_draw_slot_) playback_dirty_.swap(dirty_);
+    playback_draw_slot_ = slot;
+  }
+  for (const Rect& r : immediate) invalidate(r);
+}
+
+App::TransportReadout App::transport_readout() const {
+  char position[16], tempo[32];
+  const Tick pos = engine_->position();
+  const Tick bar = project_.bar_ticks();
+  std::snprintf(position, sizeof position, "%d.%d", pos / bar + 1, pos % bar / project_.beat_ticks() + 1);
+  if (tempo_override_ > 0)  // following a MIDI clock: the master's tempo
+    std::snprintf(tempo, sizeof tempo, "EXT %.1f BPM", clock_in_.bpm());
+  else
+    std::snprintf(tempo, sizeof tempo, "%.0f BPM", project_.tempo);
+  return {position, tempo, engine_->playing(), voices_full_until_us_ != 0};
 }
 
 // --- The quit menu (Platform::menu_quits) -------------------------------------------------------
@@ -2314,7 +2341,20 @@ void App::screenshot_if_asked(const Canvas& c) {
 // --- Drawing --------------------------------------------------------------------------------
 
 void App::invalidate(const Rect& r) {
-  if (!r.empty()) dirty_.push_back(r);
+  if (r.empty()) return;
+  const auto area = [](const Rect& a) { return int64_t(a.w) * a.h; };
+  Rect merged = r;
+  for (size_t i = 0; i < dirty_.size();) {
+    const Rect both = merged.unite(dirty_[i]);
+    if (area(both) > area(merged) + area(dirty_[i])) {
+      ++i;
+      continue;
+    }
+    merged = both;
+    dirty_.erase(dirty_.begin() + long(i));
+    i = 0;
+  }
+  dirty_.push_back(merged);
 }
 
 void App::invalidate_all() { invalidate(Rect{0, 0, size_.w, size_.h}); }
@@ -2399,15 +2439,9 @@ void App::draw_top_bar(Canvas& c) {
 
   // Right side first, so the left side knows how much room it has: the transport. A triangle when
   // playing, a square when stopped; while notes are cut off for want of voices, "VOICES FULL".
-  char pos_text[16], tempo_text[32];
-  const Tick pos = engine_->position();
-  const Tick bar = project_.bar_ticks();
-  std::snprintf(pos_text, sizeof pos_text, "%d.%d", pos / bar + 1, pos % bar / project_.beat_ticks() + 1);
-  if (tempo_override_ > 0)  // following a MIDI clock: the master's tempo
-    std::snprintf(tempo_text, sizeof tempo_text, "EXT %.1f BPM", clock_in_.bpm());
-  else
-    std::snprintf(tempo_text, sizeof tempo_text, "%.0f BPM", project_.tempo);
-  const bool full = voices_full_until_us_ != 0;
+  const TransportReadout readout = transport_readout();
+  const char* pos_text = readout.position.c_str();
+  const char* tempo_text = readout.tempo.c_str();
   const float gap = u(12), icon = u(10);
   const float right = r.right() - u(10);
   const float tempo_slot = tempo_override_ > 0 ? fb.measure("EXT 999.9 BPM") : fb.measure("999 BPM");
@@ -2416,13 +2450,13 @@ void App::draw_top_bar(Canvas& c) {
   c.text(fb, right - fb.measure(tempo_text), base, tempo_text, theme_.text);
   x_right -= gap + pos_slot;
   c.text(fb, x_right + pos_slot - fb.measure(pos_text), base, pos_text, theme_.text);
-  if (full) {
+  if (readout.voices_full) {
     x_right -= u(8) + fb.measure("VOICES FULL");
     c.text(fb, x_right, base, "VOICES FULL", theme_.warning);
   } else {
     x_right -= u(7) + icon;
     const int ix = int(x_right), half = int(icon / 2);
-    if (engine_->playing()) {  // a triangle pointing right
+    if (readout.playing) {  // a triangle pointing right
       for (int i = 0; i <= half; ++i) c.fill(Rect{ix, mid - half + i, int(icon * i / half * 0.8f) + 1, 1}, theme_.text);
       for (int i = 0; i < half; ++i) c.fill(Rect{ix, mid + half - i, int(icon * i / half * 0.8f) + 1, 1}, theme_.text);
     } else {
@@ -2459,7 +2493,7 @@ void App::draw_top_bar(Canvas& c) {
       c.text(fb, x_right + battery_slot - fb.measure(battery.c_str()), base, battery.c_str(), ink);
     }
   }
-  const std::string load = top_bar_load_text();
+  const std::string& load = top_bar_load_text_;
   if (x_right - beside - load_slot > tabs_end + gap) {
     x_right -= beside + load_slot;
     name_gap = beside;

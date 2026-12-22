@@ -90,6 +90,7 @@ class Sdl2Platform : public Platform {
   size_t sample_budget() const override { return sample_budget_; }
 #ifdef __vita__
   size_t sample_decode_budget() const override;
+  uint64_t playback_draw_interval_us() const override { return 33334; }
 #endif
 
   uint64_t micros() const override;

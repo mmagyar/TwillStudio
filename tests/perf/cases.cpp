@@ -1419,6 +1419,7 @@ struct GuestManifest {
   uint64_t start = 0;
   uint64_t end = 0;
   uint64_t stop = 0;
+  std::string guards;
 };
 
 GuestManifest read_manifest(const std::string& path) {
@@ -1435,6 +1436,7 @@ GuestManifest read_manifest(const std::string& path) {
     else if (key == "start") manifest.start = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "end") manifest.end = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "stop") manifest.stop = std::strtoull(value.c_str(), nullptr, 0);
+    else if (key == "guard") manifest.guards += ",guard=" + value;
   }
   if (manifest.elf.empty() || manifest.plugin.empty() || manifest.end <= manifest.start)
     infra("audio-kernel: the guest manifest %s is incomplete", path.c_str());
@@ -1442,13 +1444,15 @@ GuestManifest read_manifest(const std::string& path) {
 }
 
 uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, std::string* full_output = nullptr,
-                    bool allow_missing_digest = false) {
+                    bool allow_missing_digest = false, uint64_t* guard_reads = nullptr) {
   const GuestManifest manifest = read_manifest(manifest_path);
+  if (guard_reads && manifest.guards.empty()) infra("%s: the guest manifest has no guards", manifest_path.c_str());
   const std::string stdout_path = manifest_path + ".guest-out";
   const std::string stderr_path = manifest_path + ".guest-err";
   const std::string count_path = manifest_path + ".guest-count";
   const std::string plugin_arg = manifest.plugin + ",start=0x" + hex64(manifest.start) + ",end=0x" +
-                                 hex64(manifest.end) + ",stop=0x" + hex64(manifest.stop) + ",out=" + count_path;
+                                 hex64(manifest.end) + ",stop=0x" + hex64(manifest.stop) + ",out=" + count_path +
+                                 manifest.guards;
 
   std::remove(stdout_path.c_str());
   std::remove(stderr_path.c_str());
@@ -1510,6 +1514,11 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, st
   const uint64_t instructions = std::strtoull(count_text.c_str(), &end, 10);
   if (end == count_text.c_str()) infra("audio-kernel: the instruction count is malformed");
   if (instructions == 0) infra("audio-kernel: the plugin counted no instructions in the marked region");
+  if (guard_reads) {
+    const char* text = end;
+    *guard_reads = std::strtoull(text, &end, 10);
+    if (end == text) infra("%s: the guard read count is malformed", manifest_path.c_str());
+  }
   return instructions;
 }
 
@@ -1924,6 +1933,49 @@ void run_chords(const std::string& output_path, const std::string& guest_path, c
   counts.push_back({"total", total});
   units.push_back({"total", "guest_arm_instruction"});
   print_measurement("chords", units, counts, {}, output.bytes);
+}
+
+void run_sampler_mix(const std::string& output_path, const std::string& guest_path, const std::string& expected_path,
+                     const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample" && inject != "overread")
+    fail("sampler-mix: unknown injection %s", inject.c_str());
+  std::string text;
+  std::vector<Count> counts;
+  uint64_t interpolation = 0, mixing = 0, guard_reads = 0;
+  for (const std::string source : {"mono", "stereo"}) {
+    std::string digest, mixing_digest;
+    const uint64_t source_interpolation = run_guest(guest_path + "/" + source + "_interpolation.txt", digest);
+    const uint64_t source_mixing = run_guest(guest_path + "/" + source + "_mixing.txt", mixing_digest);
+    if (digest != mixing_digest) fail("sampler-mix: the %s runs disagree", source.c_str());
+    if (inject == "altered-sample" && source == "mono") digest[0] = digest[0] == '0' ? '1' : '0';
+    text += source + "=" + digest + "\n";
+    interpolation += source_interpolation;
+    mixing += source_mixing;
+    counts.push_back({source + "_interpolation", source_interpolation});
+    counts.push_back({source + "_mixing", source_mixing});
+    counts.push_back({source, source_interpolation + source_mixing});
+  }
+  std::string edges;
+  run_guest(guest_path + (inject == "overread" ? "/overread.txt" : "/edges.txt"), edges, nullptr, false, &guard_reads);
+  text += "edges=" + edges + "\n";
+  counts.push_back({"interpolation", interpolation});
+  counts.push_back({"mixing", mixing});
+  counts.push_back({"total", interpolation + mixing});
+  counts.push_back({"edge_guard_reads", guard_reads});
+
+  bool expected_ok = false;
+  const std::string expected = read_text(expected_path, expected_ok);
+  if (!expected_ok) fail("sampler-mix: the expected output %s is missing or unreadable", expected_path.c_str());
+  if (inject.empty() && text != expected)
+    fail("sampler-mix: expected %s, actual %s", expected.c_str(), text.c_str());
+  Output output(output_path);
+  output.text(text);
+  output.close();
+  std::vector<Unit> units;
+  for (const Count& count : counts)
+    units.push_back({count.name, std::string(count.name) == "edge_guard_reads" ? "guest_memory_read"
+                                                                               : "guest_arm_instruction"});
+  print_measurement("sampler-mix", units, counts, {}, output.bytes);
 }
 
 void run_chords_demo(const std::string& output_path, const std::string& expected_path, const std::string& inject) {
@@ -3772,7 +3824,7 @@ void run_steady_voices(const std::string& output_path, const std::string& tape_p
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|pad|chords|chords-demo|realtime-audio|audio-equivalence|steady-voices> --output PATH "
+               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|steady-voices> --output PATH "
                "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
@@ -3812,6 +3864,7 @@ int main(int argc, char** argv) {
   else if (name == "pluck") run_pluck(output, tape, expected, guest, inject);
   else if (name == "pad") run_pad(output, guest);
   else if (name == "chords") run_chords(output, guest, expected, inject);
+  else if (name == "sampler-mix") run_sampler_mix(output, guest, expected, inject);
   else if (name == "chords-demo") run_chords_demo(output, expected, inject);
   else if (name == "pluck-master") run_pluck_master(output, expected, inject);
   else if (name == "pluck-song") run_pluck_song(output, project_path, expected, inject);

@@ -36,6 +36,7 @@ foreach(part IN ITEMS MAJOR MINOR)
 endforeach()
 list(JOIN vita_version_parts "." vita_version)
 
+target_link_libraries(twill PRIVATE ScePower_stub)
 vita_create_self(twill.self twill)
 option(TWILL_VITA3K_WARMUP "Exercise the Safe renderer once at startup for Vita3K" OFF)
 if(TWILL_VITA3K_WARMUP)

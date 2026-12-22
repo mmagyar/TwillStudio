@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "rank": "07",
+  "case": "sampler-mix",
+  "seed": 20260100,
+  "units": {
+    "edge_guard_reads": "guest_memory_read",
+    "interpolation": "guest_arm_instruction",
+    "mixing": "guest_arm_instruction",
+    "mono": "guest_arm_instruction",
+    "mono_interpolation": "guest_arm_instruction",
+    "mono_mixing": "guest_arm_instruction",
+    "stereo": "guest_arm_instruction",
+    "stereo_interpolation": "guest_arm_instruction",
+    "stereo_mixing": "guest_arm_instruction",
+    "total": "guest_arm_instruction"
+  },
+  "inputs": {
+    "sampler_mix_adapter": "sha256:7a1e66d47630d7d83172a5409fdd8bbf1d6a6d8d8f457f36d8905428d1e39677",
+    "sampler_mix_expected": "sha256:b59c2ab19aa192cf68df55b999df88ddf8dbba75f94fce369c514aa22f05688a",
+    "sampler_mix_regions": "sha256:5db0a892a71f7d74c875d74f14e4a572a772749c9c640674613946f6f7b11901",
+    "sampler_mix_tape": "sha256:42ed36588bc7591c2a7f12a6a65db88b774dc18d17b34a88813bdf58a612ca80",
+    "sampler_mix_tape_header": "sha256:d18d1f6049c88c45cc3d18e666e24c9d2128c26f1cfca3b2b23d4781fbfcb178"
+  },
+  "limits": {
+    "edge_guard_reads": 0,
+    "interpolation": 18092980,
+    "mixing": 6127806,
+    "mono": 11026255,
+    "mono_interpolation": 7962352,
+    "mono_mixing": 3063903,
+    "stereo": 13194531,
+    "stereo_interpolation": 10130628,
+    "stereo_mixing": 3063903,
+    "total": 24220786
+  },
+  "improvement": {
+    "interpolation": 80,
+    "mixing": 80,
+    "mono": 80,
+    "stereo": 80,
+    "total": 70
+  },
+  "reported": [
+    "mono_interpolation",
+    "mono_mixing",
+    "stereo_interpolation",
+    "stereo_mixing"
+  ],
+  "output_digest": "sha256:b59c2ab19aa192cf68df55b999df88ddf8dbba75f94fce369c514aa22f05688a",
+  "provenance": {
+    "revision": "70d255954b1db7a42ff9cf39635d29a07e5e9865",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

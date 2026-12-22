@@ -2576,7 +2576,20 @@ struct UiDriver {
     twill::InputState in;
     platform.poll_input(in);
     app.frame(in, canvas);
-    canvas.take_dirty();
+    drawn = canvas.take_dirty();
+  }
+  std::vector<twill::Rect> drawn;
+  bool drew_top_bar() const {
+    return std::any_of(drawn.begin(), drawn.end(),
+                       [&](const twill::Rect& r) { return r.y < app.content_rect().y; });
+  }
+  bool drew_content() const {
+    return std::any_of(drawn.begin(), drawn.end(),
+                       [&](const twill::Rect& r) { return !r.intersect(app.content_rect()).empty(); });
+  }
+  bool drew_hint_bar() const {
+    return std::any_of(drawn.begin(), drawn.end(),
+                       [&](const twill::Rect& r) { return r.bottom() > app.content_rect().bottom(); });
   }
   // The pointer: a click (or a finger's tap) at x, y; a drag from one place to another in `moves`
   // steps; the wheel turned by `notches` (positive: away from the user).
@@ -3387,6 +3400,26 @@ void test_sfz_playing() {
     e.render(buf.data(), 4800);
   }
   CHECK_MSG(heard.size() == 2, "%zu levels", heard.size());
+}
+
+void test_sfz_unreadable_tuning_stays_in_the_sample() {
+  twill::SampleData sample;
+  sample.source_rate = 48000;
+  sample.set_from_float(std::vector<float>(4800, 0.2f), 1);
+  std::string err;
+  twill::Multisample m;
+  CHECK(twill::read_sfz("<region> sample=a.wav key=48 tune=nan offset=100\n", "", m, err));
+  twill::Project p = make_project();
+  p.tracks[0].instrument = twill::InstrumentType::Sampler;
+  p.tracks[0].sampler.mode = twill::SamplerMode::Multi;
+  p.tracks[0].sampler.preset = "x.sfz";
+  twill::Engine e(16);
+  e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return &sample; },
+                                 [&](const std::string&) { return &m; }));
+  std::vector<float> buf(2 * 480);
+  e.live_note(0, 48, 100);
+  e.render(buf.data(), 480);
+  CHECK(e.active_voices() == 1);
 }
 
 void test_ui_track_settings_engine_to_sampler() {
@@ -4243,6 +4276,28 @@ void test_benchmark_controls() {
   CHECK(!ui.app.benchmarking());
 }
 
+void test_benchmark_live_drawing() {
+  UiDriver ui;
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  CHECK(ui.app.benchmarking());
+  float audio[2048]{};
+  ui.step(0);
+  int top = 0, hints = 0, content = 0;
+  for (int i = 0; i < 125; ++i) {
+    for (int j = 0; j < 3; ++j) ui.platform.audio_cb(ui.platform.audio_user, audio, 256);
+    ui.step(0);
+    top += ui.drew_top_bar();
+    hints += ui.drew_hint_bar();
+    content += ui.drew_content();
+  }
+  CHECK(ui.app.benchmarking());
+  CHECK(content > 30);
+  CHECK_MSG(top >= 3 && top <= 20, "top bar redrawn %d times in 2 s", top);
+  CHECK_MSG(hints == 0, "hint bar redrawn %d times in 2 s", hints);
+}
+
 void test_benchmark_stall() {
   UiDriver ui;
   ui.app.open_benchmark();
@@ -4703,6 +4758,220 @@ void test_top_bar_stability() {
   ui.step(0);
   const twill::Rect after_position = ui.app.transport_rect();
   CHECK(after_position.x == transport.x && after_position.w == transport.w);
+}
+
+void test_playback_top_bar_redraws() {
+  UiDriver ui;
+  ui.tap(twill::kStart);
+  ui.audio = true;
+  ui.step(0);
+  CHECK(ui.app.engine().playing());
+  int beat = ui.app.engine().position() / Q, beats = 0, other = 0;
+  for (int i = 0; i < 125; ++i) {
+    ui.step(0);
+    const int now = ui.app.engine().position() / Q;
+    if (now != beat) {
+      ++beats;
+      CHECK(ui.drew_top_bar());
+    } else if (ui.drew_top_bar()) {
+      ++other;
+    }
+    beat = now;
+  }
+  CHECK(beats >= 3);
+  CHECK_MSG(other <= 5, "%d redraws besides the beats in 2 s", other);
+}
+
+void test_playback_top_bar_is_current() {
+  UiDriver ui;
+  twill::Canvas whole;
+  whole.resize(ui.canvas.width(), ui.canvas.height());
+  const size_t bar = size_t(ui.app.content_rect().y) * size_t(ui.canvas.stride());
+  std::vector<uint32_t> last;
+  auto run = [&](const char* what, int steps) {
+    for (int i = 0; i < steps; ++i) {
+      ui.step(0);
+      ui.app.invalidate_all();
+      ui.app.frame({}, whole);
+      last.assign(whole.pixels(), whole.pixels() + bar);
+      CHECK_MSG(std::equal(last.begin(), last.end(), ui.canvas.pixels()), "%s, step %d", what, i);
+    }
+    return last;
+  };
+  auto& engine = ui.app.engine();
+  ui.audio = true;
+  const auto stopped = run("stopped", 2);
+  ui.audio = false;
+  ui.app.start_or_stop();
+  run("start asked for", 1);
+  CHECK(!engine.playing());
+  ui.audio = true;
+  const auto playing = run("playing", 80);
+  CHECK(playing != stopped);
+  engine.locate(5 * 4 * Q);
+  CHECK(run("seek", 2) != playing);
+  engine.locate(8 * 4 * Q - Q / 8);
+  const auto end = run("loop end", 1);
+  CHECK(run("loop", 15) != end);
+  CHECK(engine.position() < Q);
+  engine.stop();
+  const auto stopped_again = run("stop", 2);
+  CHECK(!engine.playing());
+  engine.locate(3 * Q);
+  const auto moved = run("seek while stopped", 2);
+  CHECK(moved != stopped_again);
+  ui.app.history().set_tempo(77);
+  const auto tempo = run("tempo", 2);
+  CHECK(tempo != moved);
+  ui.app.toggle_recording();
+  CHECK(run("recording", 2) != tempo);
+  ui.app.toggle_recording();
+
+  ui.app.project().midi_clock = twill::MidiClock::Follow;
+  int64_t pulse = int64_t(ui.platform.micros());
+  auto clock = [&](const char* what, int64_t pulse_us) {
+    std::vector<uint32_t> shown;
+    for (int i = 0; i < 150; ++i) {
+      for (; pulse <= int64_t(ui.platform.micros()); pulse += pulse_us) {
+        twill::MidiMessage m{0xF8, 0, 0};
+        m.time_us = pulse;
+        ui.platform.fake_midi.in.push_back(m);
+      }
+      shown = run(what, 1);
+    }
+    return shown;
+  };
+  const auto at_100 = clock("clock at 100", 25000);
+  CHECK(at_100 != tempo);
+  CHECK(clock("clock at 125", 20000) != at_100);
+}
+
+void test_playback_voices_full_shown() {
+  UiDriver ui;
+  for (int t = 0; t < 3; ++t) {
+    twill::Track& track = ui.app.project().tracks[size_t(t)];
+    track.voices = 8;
+    twill::Clip* clip = ui.app.project().find_clip(track.arrangement[0].clip_id);
+    clip->notes.clear();
+    for (int i = 0; i < 8; ++i) {
+      twill::Note n;
+      n.id = clip->next_note_id++;
+      n.length = clip->length;
+      n.pitch = uint8_t(48 + 3 * i);
+      clip->notes.push_back(n);
+    }
+    track.arrangement[0].start = 0;
+  }
+  ui.app.history().set_tempo(20);
+  ui.step(0);
+  ui.app.start_or_stop();
+  ui.audio = true;
+  const twill::Rect normal = ui.app.transport_rect();
+  ui.step(0);
+  ui.step(0);
+  CHECK(ui.app.engine().voices_stolen() > 0);
+  CHECK(ui.app.transport_rect().w > normal.w);
+  int redraws = 0;
+  uint32_t stolen = ui.app.engine().voices_stolen();
+  for (int i = 0; i < 60; ++i) {
+    ui.app.engine().live_note(i % 3, uint8_t(40 + i), 100);
+    ui.step(0);
+    redraws += ui.drew_top_bar();
+  }
+  CHECK(ui.app.engine().voices_stolen() > stolen + 5);
+  CHECK(ui.app.transport_rect().w > normal.w);
+  CHECK_MSG(redraws <= 4, "%d redraws in a second", redraws);
+  ui.app.start_or_stop();
+  for (int i = 0; i < 110; ++i) ui.step(0);
+  CHECK(ui.app.transport_rect().w == normal.w);
+  stolen = ui.app.engine().voices_stolen();
+  for (int i = 0; i < 40 && ui.app.engine().voices_stolen() == stolen; ++i) {
+    ui.app.engine().live_note(i % 3, uint8_t(40 + i), 100);
+    ui.step(0);
+  }
+  CHECK(ui.app.engine().voices_stolen() > stolen);
+  CHECK(ui.app.transport_rect().w > normal.w);
+}
+
+void test_top_bar_load_held() {
+  UiDriver ui;
+  ui.platform.advance_ms(500);
+  ui.step(0);
+  const std::string before = ui.app.top_bar_load_text();
+  std::vector<float> buf(2 * 480000);
+  ui.app.engine().render(buf.data(), 480000);
+  const uint32_t slow = ui.app.engine().last_block_us();
+  CHECK_MSG(slow >= 1000, "%u us", slow);
+  ui.step(0);
+  ui.audio = true;
+  for (int i = 0; i < 29; ++i) {
+    ui.app.invalidate_all();
+    ui.step(0);
+    CHECK(ui.app.top_bar_load_text() == before);
+  }
+  ui.step(0);
+  ui.step(0);
+  const std::string after = ui.app.top_bar_load_text();
+  const double ms = std::atof(after.substr(after.find('/') + 1).c_str());
+  CHECK_MSG(std::fabs(ms - slow / 1000.0) <= 0.51, "%s after a block of %u us", after.c_str(), slow);
+}
+
+void test_playback_draw_rate() {
+  for (auto view : {twill::App::View::Arrangement, twill::App::View::Mixer}) {
+    UiDriver full, capped;
+    capped.platform.draw_interval_us = 1000000 / 30;
+    for (UiDriver* ui : {&full, &capped}) {
+      ui->app.show(view);
+      ui->step(0);
+      ui->app.start_or_stop();
+      ui->audio = true;
+      for (int i = 0; i < 3; ++i) ui->step(0);
+    }
+    const twill::Rect content = full.app.content_rect();
+    auto same_content = [&] {
+      for (int y = content.y; y < content.bottom(); ++y) {
+        const size_t at = size_t(y) * size_t(full.canvas.stride());
+        if (!std::equal(full.canvas.pixels() + at, full.canvas.pixels() + at + content.w, capped.canvas.pixels() + at))
+          return false;
+      }
+      return true;
+    };
+    int full_draws = 0, capped_draws = 0, different = 0;
+    for (int i = 0; i < 125; ++i) {
+      full.step(0);
+      capped.step(0);
+      full_draws += full.drew_content();
+      if (capped.drawn.empty()) continue;
+      ++capped_draws;
+      different += !same_content();
+    }
+    CHECK_MSG(capped_draws <= 61, "%d frames drawn in 2 s", capped_draws);
+    CHECK_MSG(capped_draws >= 45, "%d frames drawn in 2 s", capped_draws);
+    CHECK_MSG(full_draws > capped_draws, "%d and %d", full_draws, capped_draws);
+    CHECK_MSG(different == 0, "%d of %d frames differ", different, capped_draws);
+
+    for (int i = 0; i < 12; ++i) {
+      capped.step(i % 3 ? 0 : twill::kDown);
+      if (i % 3 == 0) CHECK(capped.drew_content());
+      if (i % 3 < 2) CHECK(capped.drew_hint_bar());
+    }
+    for (float pan : {0.5f, -0.5f}) {
+      capped.app.history().set_track_param(0, twill::kParamPan, pan);
+      capped.step(0);
+      CHECK(capped.drew_content());
+    }
+
+    capped.app.start_or_stop();
+    capped.step(0);
+    CHECK(!capped.app.engine().playing());
+    CHECK(capped.drew_content());
+    if (view == twill::App::View::Mixer) {
+      for (int i = 0; i < 4; ++i) {
+        capped.step(0);
+        CHECK(capped.drew_content());
+      }
+    }
+  }
 }
 
 void test_fit_text() {
@@ -7967,11 +8236,18 @@ int main(int argc, char** argv) {
       {"battery_label", test_battery_label},
       {"ui_battery", test_ui_battery},
       {"top_bar_stability", test_top_bar_stability},
+      {"playback_top_bar_redraws", test_playback_top_bar_redraws},
+      {"playback_top_bar_is_current", test_playback_top_bar_is_current},
+      {"playback_voices_full_shown", test_playback_voices_full_shown},
+      {"top_bar_load_held", test_top_bar_load_held},
+      {"playback_draw_rate", test_playback_draw_rate},
+      {"benchmark_live_drawing", test_benchmark_live_drawing},
       {"fit_text", test_fit_text},
       {"ui_pick_multisample", test_ui_pick_multisample},
       {"sfz_reader", test_sfz_reader},
       {"ui_browser_jumps", test_ui_browser_jumps},
       {"sfz_playing", test_sfz_playing},
+      {"sfz_unreadable_tuning_stays_in_the_sample", test_sfz_unreadable_tuning_stays_in_the_sample},
       {"app_multisample", test_app_multisample},
       {"dspreset_reader", test_dspreset_reader},
       {"multisample_playing", test_multisample_playing},
