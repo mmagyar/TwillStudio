@@ -345,11 +345,36 @@ class Engine {
   void render_jobs();
   void claim_jobs();
 #ifdef TWILL_VITA_NEON
-  enum class BatchPhase { Voices, Mix };
+  enum class BatchPhase { Voices, Mix, Effects };
   void dispatch_batch(BatchPhase phase);
   void run_batch_lane(int lane);
   void render_mix_tile(int tile, int start, int end);
+  void collect_mix_tiles(float* peaks, int& active);
+  bool mix_wet_span(float* out, int pos, float* peaks, int& active);
+  void run_effects();
+  void finish_effects(float* out, float& master_peak);
+  static constexpr int kDeferredFrames = 1024;
+  static constexpr int kDeferredGrids = kDeferredFrames / kSubBlock + 3;
+  enum EffectLaneId { kReverbLane, kDelayLane, kChorusLane, kEffectLanes };
+  struct alignas(64) EffectLane {
+    float send[2 * (kDeferredFrames + kSubBlock)];
+    float wet[2 * (kDeferredFrames + kSubBlock)];
+    bool played[kDeferredGrids];
+  };
+  struct DeferredGrid {
+    MixSettings mix;
+    int pos = 0, frames = 0;
+  };
+  struct DeferredEffects {
+    EffectLane lanes[kEffectLanes];
+    DeferredGrid grids[kDeferredGrids];
+  };
+  std::unique_ptr<DeferredEffects> deferred_effects_;
+  int deferred_grids_ = 0;
+  float* wet_out_ = nullptr;
+  int wet_pos_ = 0;
 #endif
+  void finish_master(float* block, int n, float& master_peak);
   void worker_main(void (*set_priority)(bool), const std::atomic<bool>* follow, int lane);
   bool work_waiting() const;
   void wake_sleepers();
@@ -370,6 +395,7 @@ class Engine {
 #ifdef TWILL_VITA_NEON
   BatchPhase batch_phase_ = BatchPhase::Voices;
   alignas(64) std::atomic<int> next_voice_task_{0};
+  std::atomic<int> next_effect_{0};
   alignas(64) std::atomic<int> helpers_left_{0};
   alignas(64) std::atomic<uint32_t> batch_epoch_{0};
   std::vector<float> parallel_mix_;

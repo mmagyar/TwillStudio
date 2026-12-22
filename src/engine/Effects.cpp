@@ -340,6 +340,39 @@ bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, in
 
 void Effects::process(const MixSettings& m, float tempo, const float* chorus_in, const float* delay_in,
                       const float* reverb_in, float* out, int n, float bar_beats) {
+  add_chorus(m, chorus_in, out, n);
+  add_delay(m, tempo, delay_in, out, n, bar_beats);
+  add_reverb(m, reverb_in, out, n);
+}
+
+int Effects::sounding(const float* chorus_in, const float* delay_in, const float* reverb_in, int n) const {
+  return int(chorus_quiet_ <= kChorusFrames || !silent(chorus_in, n)) +
+         int((!delay_pristine_ && delay_quiet_ <= kDelayFrames) || !silent(delay_in, n)) +
+         int(reverb_quiet_ < 48000 || !silent(reverb_in, n));
+}
+
+void Effects::add_returns(const float* chorus, const float* delay, const float* reverb, float* out, int n) {
+  int i = 0;
+  if (chorus) {
+#ifdef TWILL_VITA_NEON
+    for (; i + 4 <= 2 * n; i += 4) vst1q_f32(out + i, vaddq_f32(vld1q_f32(out + i), vld1q_f32(chorus + i)));
+    for (; i < 2 * n; i += 2) vst1_f32(out + i, vadd_f32(vld1_f32(out + i), vld1_f32(chorus + i)));
+#else
+    for (; i < 2 * n; ++i) out[i] += chorus[i];
+#endif
+  }
+  if (delay)
+    for (i = 0; i < 2 * n; ++i) out[i] += delay[i];
+  if (reverb) {
+    i = 0;
+#ifdef TWILL_VITA_NEON
+    for (; i + 4 <= 2 * n; i += 4) vst1q_f32(out + i, vaddq_f32(vld1q_f32(out + i), vld1q_f32(reverb + i)));
+#endif
+    for (; i < 2 * n; ++i) out[i] += reverb[i];
+  }
+}
+
+bool Effects::add_chorus(const MixSettings& m, const float* chorus_in, float* out, int n) {
   // Chorus: two taps per side, swept in opposite directions (a quarter of a cycle apart, so the
   // four sweeps are the sine and cosine of one phase and their negatives, turned sample by sample).
   {
@@ -352,6 +385,7 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
       chorus_phase_ += step * float(n);
       if (chorus_phase_ >= 1.0f) chorus_phase_ -= 1.0f;
       chorus_pos_ = (chorus_pos_ + n) % kChorusFrames;
+      return false;
     } else {
       float s = std::sin(6.2831853f * chorus_phase_), c = std::cos(6.2831853f * chorus_phase_);
       const float rs = std::sin(6.2831853f * step), rc = std::cos(6.2831853f * step);
@@ -403,6 +437,10 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
       }
     }
   }
+  return true;
+}
+
+bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in, float* out, int n, float bar_beats) {
   // Delay: the time a division of the beat, smoothed so changes glide. The first echo is in the
   // centre; from the second they ping-pong, left then right, as far apart as the width says (0: all
   // in the centre, 1: hard left and right), each panned at constant power.
@@ -416,6 +454,7 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
     if (delay_pristine_ && delay_time_ == target && delay_quiet_ <= kDelayFrames) {
       delay_pos_ = (delay_pos_ + n) % kDelayFrames;
       delay_quiet_ += n;
+      return false;
     } else if (in_silent && delay_quiet_ > kDelayFrames) {
       if (!delay_asleep_) {  // what's left in the ring is below -140 dB (not cleared: 4.6 MB is a while
         delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;  // on the audio thread, and it can't be heard)
@@ -423,6 +462,7 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
       }
       if (target != delay_time_) delay_time_ += (target - delay_time_) * (1 - std::pow(1 - 0.0005f, float(n)));
       delay_pos_ = (delay_pos_ + n) % kDelayFrames;
+      return false;
     } else {
       delay_asleep_ = false;
       float loudest = 0;
@@ -469,6 +509,10 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
       delay_quiet_ = loudest < 1e-7f ? std::min(delay_quiet_ + n, 1 << 30) : 0;
     }
   }
+  return true;
+}
+
+bool Effects::add_reverb(const MixSettings& m, const float* reverb_in, float* out, int n) {
   // Reverb: asleep a second after its input stopped and its tail fell below -120 dB.
   {
     if (m.reverb_lofi != reverb_lofi_) {  // the other one starts empty, not with an old tail
@@ -506,8 +550,10 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
       }
       if (loudest < 1e-6f) reverb_quiet_ += n;
       else reverb_quiet_ = 0;
+      return true;
     }
   }
+  return false;
 }
 
 }  // namespace twill
