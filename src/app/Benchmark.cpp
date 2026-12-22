@@ -39,8 +39,8 @@ struct Preset {
 };
 
 constexpr Preset presets[] = {
-    {"Normal", "normal-v1", "scroll-pan-v1", build_benchmark_project, scroll_and_pan},
-    {"Stress", "stress-v1", "scroll-pan-v1", build_benchmark_project, scroll_and_pan},
+    {"Normal", "normal-v1", "scroll-pan-v2", build_benchmark_project, scroll_and_pan},
+    {"Stress", "stress-v1", "scroll-pan-v2", build_benchmark_project, scroll_and_pan},
 };
 
 const char* saved_level(bool safe) {
@@ -232,15 +232,18 @@ void Benchmark::frame(Canvas& canvas, bool cancel) {
       app.sync_engine();
     }
     app.engine().collect_garbage();
-    app.arrangement().tick();
-    app.invalidate(app.top_bar_);
+    app.tick_playback(platform_.micros());
   }
   if (frames >= passage && (!audio_.queued_frames || platform_.queued_output.delivered >= unsigned(passage / audio_.block_frames)))
     return finish_pass();
-  std::string status = live_ ? "Live " : "Offline ";
-  if (run_ == Run::Calibrate)
-    status = "Stress " + std::to_string(calibration_.level) + (calibration_.confirming ? " repeat " : " ");
-  app.message(status + std::to_string(frames * 100 / passage) + "%");
+  if (live_) {
+    std::string status = "Live";
+    if (run_ == Run::Calibrate)
+      status = "Stress " + std::to_string(calibration_.level) + (calibration_.confirming ? " repeat" : "");
+    if (status != app.message_text()) app.message(status);
+  } else {
+    app.message("Offline " + std::to_string(frames * 100 / passage) + "%");
+  }
   app.draw(canvas);
 }
 

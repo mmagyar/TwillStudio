@@ -92,6 +92,11 @@ Press **Circle** or **Start** to stop. The original editor, undo history and aud
 - **Live playback stress** plays the same passage through the device. The arrangement scrolls one bar and track one pans back and forth every 12,288 rendered frames. Read `late/renders` and `empty/callbacks` separately. Low renders directly. Safe renders ahead, so a late render can still reach a full output callback.
 - **Run both** starts each test with a fresh engine and writes both rows to one report.
 
+Live rows with `script=scroll-pan-v2` draw what the app draws during playback: the playhead at up to 30 frames a second, and the top bar when a readout changes.
+`scroll-pan-v1` redrew the top bar and the hint bar on every frame, so its live rows cannot be paired with v2 rows.
+Offline rows have `script=none` and keep the same drawing in both versions.
+Saved stress levels stay readable. Recalibrate on a v2 baseline because less drawing can change which level is late.
+
 ### Freeze a baseline for another ticket
 
 1. On the baseline build choose the buffer mode and run **Calibrate stress**. It starts at one track and adds a track after a clean passage. A late render triggers a repeat at that level. Two consecutive live passages with late renders save that level. Each part plays overlapping dyads through two detuned sample layers, a filter, drive and effects sends.
@@ -133,7 +138,9 @@ Give it a stable version, a project builder and a versioned action function.
 Follow [BenchmarkProjects.cpp](../src/app/BenchmarkProjects.cpp) to populate a fresh editor and submit the initial snapshot.
 Declare the builder as a friend in [App.h](../src/app/App.h) to access the sample caches and `sync_engine()`.
 The runner passes level zero to custom builders and calls the live action with a zero-based step.
-Bump the relevant version when the project or actions change. Compile the same entry into both builds.
+Bump the workload version when the project changes.
+Bump the script version when the actions or the drawing during a live run change.
+Compile the same entry into both builds.
 Use these measurements for [hardware comparisons](https://github.com/mmagyar/TwillStudio/issues/9).
 Run [deterministic checks](https://github.com/mmagyar/TwillStudio/issues/31) and [sustained qualification](https://github.com/mmagyar/TwillStudio/issues/25) separately.
 
