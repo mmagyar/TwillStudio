@@ -77,6 +77,9 @@ class Sdl2Platform : public Platform {
   void keep_awake(bool on) override;
   PowerInfo power_info() override;
   bool prefers_long_audio_buffer() const override;
+#ifdef __vita__
+  bool offers_engine_rates() const override { return true; }
+#endif
   bool can_quit() const override;
   bool select_start_quits() const override;
   // Where the system sleeps without stopping programs (TWILL_SLEEP_FILE, muOS): the sound and the

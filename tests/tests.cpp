@@ -6391,6 +6391,535 @@ void test_output_at_44k() {
   CHECK_MSG(std::fabs(beats - want) < 0.02, "%.3f beats in a second (want %.3f)", beats, want);
 }
 
+constexpr int kEngineRates[] = {24000, 32000, 48000};
+
+std::vector<float> render_at(int rate, const twill::Project& p, double seconds, Recorder* rec = nullptr,
+                             const twill::SampleData* sample = nullptr, const twill::Multisample* multi = nullptr) {
+  twill::Engine e(16, 0, rate);
+  CHECK(e.sample_rate() == rate);
+  e.set_observer(rec);
+  e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return sample; },
+                                 [&](const std::string&) { return multi; }));
+  e.play();
+  std::vector<float> out(size_t(seconds * rate) * 2);
+  for (size_t pos = 0; pos < out.size() / 2; pos += 256)
+    e.render(&out[pos * 2], int(std::min<size_t>(256, out.size() / 2 - pos)));
+  return out;
+}
+
+float peak_between(const std::vector<float>& st, int rate, double from, double to) {
+  float peak = 0;
+  for (size_t i = size_t(from * rate); i < size_t(to * rate) && 2 * i < st.size(); ++i)
+    peak = std::max(peak, std::fabs(st[2 * i]));
+  return peak;
+}
+
+double level_db(const std::vector<float>& st, int rate, double from, double to) {
+  double sum = 1e-20;
+  size_t n = 0;
+  for (size_t i = size_t(from * rate); i < size_t(to * rate) && 2 * i < st.size(); ++i, ++n) sum += double(st[2 * i]) * st[2 * i];
+  return 10 * std::log10(sum / double(std::max<size_t>(1, n)));
+}
+
+double pitch_near(const std::vector<float>& st, int rate, double from, double seconds, double near_hz) {
+  const int start = int(from * rate), n = int(seconds * rate), centre = int(10 * rate / near_hz);
+  std::vector<double> match;
+  const int lo = int(centre * 0.945), hi = int(centre * 1.06);
+  for (int lag = lo; lag <= hi; ++lag) {
+    double ab = 0, aa = 0, bb = 0;
+    for (int i = start; i < start + n; ++i) {
+      const double a = st[size_t(2 * i)], b = st[size_t(2 * (i + lag))];
+      ab += a * b, aa += a * a, bb += b * b;
+    }
+    match.push_back(ab / std::sqrt(aa * bb + 1e-20));
+  }
+  const size_t k = size_t(std::max_element(match.begin(), match.end()) - match.begin());
+  double lag = lo + double(k);
+  if (k > 0 && k + 1 < match.size())
+    lag += 0.5 * (match[k - 1] - match[k + 1]) / (match[k - 1] - 2 * match[k] + match[k + 1]);
+  return 10 * rate / lag;
+}
+
+double cents(double hz, double want) { return 1200 * std::log2(hz / want); }
+
+void test_engine_rates_timing() {
+  for (int rate : kEngineRates) {
+    auto check = [&](const twill::Project& p, double length, const std::vector<double>& want) {
+      Recorder rec;
+      render_at(rate, p, length, &rec);
+      CHECK_MSG(rec.ons.size() == want.size(), "%d Hz: %zu notes, want %zu", rate, rec.ons.size(), want.size());
+      for (size_t i = 0; i < std::min(want.size(), rec.ons.size()); ++i)
+        CHECK_MSG(near_exact(rec.ons[i].sample, want[i] * rate), "%d Hz: note %zu at %.4f s, want %.4f s", rate, i,
+                  double(rec.ons[i].sample) / rate, want[i]);
+    };
+    twill::Project p = make_project();
+    p.clips[0].notes = {note_at(0), note_at(Q), note_at(2 * Q + Q / 2)};
+    check(p, 2, {0, 0.5, 1.25});
+    p.tempo = 90;
+    check(p, 2, {0, 60.0 / 90, 2.5 * 60 / 90});
+    p.tempo = 120;
+    p.tracks[0].timing_ms = 50;
+    check(p, 2, {0.05, 0.55, 1.3});
+    p.tracks[0].timing_ms = 0;
+    p.loop = true;
+    p.loop_start = 0;
+    p.loop_end = 4 * Q;
+    check(p, 4.2, {0, 0.5, 1.25, 2, 2.5, 3.25, 4});
+  }
+}
+
+void test_engine_rates_synth_pitch() {
+  struct Case {
+    int engine;
+    float harmonics;
+  };
+  for (const Case& c : {Case{8, 0.5f}, Case{10, 0.5f}, Case{13, 0.5f}, Case{19, 0.25f}, Case{20, 0.3f}})
+    for (int rate : kEngineRates)
+      for (int pitch : {45, 69, 81}) {
+        twill::Project p = make_project();
+        p.tracks[0].macro.engine = c.engine;
+        p.tracks[0].macro.harmonics = c.harmonics;
+        p.tracks[0].macro.timbre = 0.3f;
+        p.tracks[0].macro.morph = 0.6f;
+        p.clips[0].notes = {note_at(0, uint8_t(pitch), 2 * Q)};
+        const double want = 440 * std::pow(2.0, (pitch - 69) / 12.0);
+        const double got = pitch_near(render_at(rate, p, 0.7), rate, 0.1, 0.15, want);
+        CHECK_MSG(std::fabs(cents(got, want)) < 12, "engine %d at %d Hz, note %d: %.2f Hz, want %.2f", c.engine, rate, pitch,
+                  got, want);
+      }
+}
+
+void test_engine_rates_all_engines() {
+  for (int engine = 0; engine < twill::PlaitsVoice::kNumEngines; ++engine) {
+    double early[3], late[3];
+    for (int k = 0; k < 3; ++k) {
+      twill::PlaitsVoice v(kEngineRates[k]);
+      v.seed_random(5);
+      twill::MacroParams p;
+      p.engine = engine;
+      p.note = 48;
+      v.note_on();
+      const int frames = kEngineRates[k] * 6 / 10;
+      std::vector<float> main(static_cast<size_t>(frames)), aux(static_cast<size_t>(frames)), st;
+      v.render(p, main.data(), aux.data(), frames);
+      for (float x : main) st.insert(st.end(), {x, x});
+      early[k] = level_db(st, kEngineRates[k], 0, 0.2);
+      late[k] = level_db(st, kEngineRates[k], 0.3, 0.6);
+    }
+    const bool noisy = engine >= 16 && engine <= 19;
+    for (int k = 0; k < 2; ++k) {
+      const double limit = noisy ? 7 : 2;
+      CHECK_MSG(std::fabs(early[k] - early[2]) < limit, "engine %d at %d Hz: %.1f dB, %.1f at 48 kHz", engine, kEngineRates[k],
+                early[k], early[2]);
+      if (late[2] > -60)
+        CHECK_MSG(std::fabs(late[k] - late[2]) < limit + 1, "engine %d at %d Hz, fading: %.1f dB, %.1f at 48 kHz", engine,
+                  kEngineRates[k], late[k], late[2]);
+    }
+  }
+}
+
+void test_engine_rates_sampler() {
+  std::string err;
+  const std::vector<uint8_t> w = sine_wav(48000, 2, 1.0f);
+  const auto sine = twill::decode_sample(w.data(), w.size(), "s", err);
+  auto ticks = std::make_shared<twill::SampleData>();  std::vector<float> d(14400, 0.0f);
+  d[4800] = d[7200] = 0.9f;
+  ticks->set_from_float(d, 1);
+  for (int rate : kEngineRates) {
+    SamplerFixture f(sine);
+    f.p.tracks[0].tone.attack = 0;
+    f.p.clips[0].notes = {note_at(0, 60, 8 * Q)};
+    std::vector<float> out = render_at(rate, f.p, 2, nullptr, sine.get());
+    const double root = pitch_near(out, rate, 0.1, 0.1, 440);
+    CHECK_MSG(std::fabs(cents(root, 440)) < 2, "%d Hz: the root plays at %.2f Hz", rate, root);
+    CHECK_MSG(peak_between(out, rate, 0.95, 0.99) > 0.1f && peak_between(out, rate, 1.01, 1.9) == 0,
+              "%d Hz: a second of sample: %.3f before its end, %.3f after", rate, peak_between(out, rate, 0.95, 0.99),
+              peak_between(out, rate, 1.01, 1.9));
+    f.p.clips[0].notes = {note_at(0, 72, 8 * Q)};
+    out = render_at(rate, f.p, 1, nullptr, sine.get());
+    const double octave = pitch_near(out, rate, 0.1, 0.1, 880);
+    CHECK_MSG(std::fabs(cents(octave, 880)) < 2, "%d Hz: an octave up at %.2f Hz", rate, octave);
+    CHECK(peak_between(out, rate, 0.45, 0.49) > 0.1f && peak_between(out, rate, 0.51, 0.9) == 0);
+
+    twill::Multisample m;
+    twill::Zone z;
+    z.sample = "ticks.wav";
+    z.root = 60;
+    z.loop = true;
+    z.loop_start = 4800;
+    z.loop_end = 9599;
+    m.zones.push_back(z);
+    f.p.tracks[0].sampler.mode = twill::SamplerMode::Multi;
+    f.p.tracks[0].sampler.preset = "x.dspreset";
+    f.p.clips[0].notes = {note_at(0, 60, 8 * Q)};
+    out = render_at(rate, f.p, 1.02, nullptr, ticks.get(), &m);
+    std::vector<double> heard;
+    for (int i = 1; i + 1 < rate; ++i) {
+      const float x = std::fabs(out[size_t(2 * i)]);
+      if (x > 0.1f && x >= std::fabs(out[size_t(2 * i - 2)]) && x > std::fabs(out[size_t(2 * i + 2)]))
+        heard.push_back((i - twill::Engine::kOutputDelay) / double(rate));
+    }
+    CHECK_MSG(heard.size() == 18, "%d Hz: %zu clicks in a second of the loop", rate, heard.size());
+    for (size_t i = 0; i < heard.size(); ++i)
+      CHECK_MSG(std::fabs(heard[i] - (0.1 + 0.05 * double(i))) < 1.5 / rate, "%d Hz: click %zu at %.5f s", rate, i, heard[i]);
+  }
+}
+
+void test_engine_rates_envelope() {
+  auto flat = std::make_shared<twill::SampleData>();
+  flat->set_from_float(std::vector<float>(96000, 0.3f), 1);
+  for (int rate : kEngineRates) {
+    SamplerFixture f(flat);
+    f.p.tracks[0].tone.attack = twill::env_value(0.2f);
+    f.p.tracks[0].tone.sustain = 1;
+    f.p.tracks[0].tone.release = twill::env_value(0.3f);
+    f.p.clips[0].notes = {note_at(0, 60, 2 * Q)};    const std::vector<float> out = render_at(rate, f.p, 1.8, nullptr, flat.get());
+    const float full = peak_between(out, rate, 0.8, 0.9);
+    auto crosses = [&](double from, float level, bool up) {
+      for (int i = int(from * rate); 2 * size_t(i) < out.size(); ++i)
+        if ((out[size_t(2 * i)] > level) == up) return double(i - twill::Engine::kOutputDelay) / rate;
+      return -1.0;
+    };
+    const double half = crosses(0.01, 0.5f * full, true);
+    CHECK_MSG(std::fabs(half - 0.1) < 0.003, "%d Hz: a 0.2 s attack is halfway at %.4f s", rate, half);
+    const double tenth = crosses(1.01, 0.1f * full, false) - 1;    CHECK_MSG(std::fabs(tenth - 0.15) < 0.004, "%d Hz: a 0.3 s release is at a tenth after %.4f s", rate, tenth);
+  }
+}
+
+void test_engine_rates_lfo() {
+  std::string err;
+  const std::vector<uint8_t> w = sine_wav(48000, 2, 3.0f);
+  const auto sine = twill::decode_sample(w.data(), w.size(), "s", err);
+  for (int run = 0; run < 6; ++run) {
+    const int rate = kEngineRates[run / 2];
+    SamplerFixture f(sine);
+    f.p.clips[0].notes = {note_at(0, 60, 4 * Q)};
+    twill::Modulator& lfo = f.p.tracks[0].mods[0];
+    lfo.type = twill::ModType::Lfo;
+    lfo.dest = twill::kParamPitch;
+    lfo.depth = 0.5f;
+    lfo.shape = twill::LfoShape::Square;
+    lfo.retrigger = run % 2 == 0;    lfo.rate = std::log(2.0f / 0.05f) / std::log(400.0f);
+const std::vector<float> out = render_at(rate, f.p, 1.7, nullptr, sine.get());
+    for (int half = 0; half < 6; ++half) {
+      const double from = 0.25 * half + 0.03;
+      int rises = 0;
+      for (int i = int(from * rate) + 1; i < int((from + 0.19) * rate); ++i)
+        rises += out[size_t(2 * i - 2)] < 0 && out[size_t(2 * i)] >= 0;
+      const double want = half % 2 ? 220 : 880;
+      CHECK_MSG(std::fabs(rises / 0.19 - want) < 0.05 * want, "%d Hz: %.0f Hz in half cycle %d, want %.0f", rate, rises / 0.19, half,
+                want);
+    }
+  }
+}
+
+void test_engine_rates_effects() {
+  auto wet = [](int rate, int which, float delay_time, double burst, double seconds) {
+    twill::Effects fx(rate);
+    twill::MixSettings m;
+    m.delay_time = delay_time;
+    m.delay_feedback = 0;
+    const int n = 200;
+    std::vector<float> in(2 * n), none(2 * n, 0.0f), out(2 * n), all;
+    for (int b = 0; b * n < int(seconds * rate); ++b) {
+      for (int i = 0; i < n; ++i) {
+        const double t = double(b * n + i) / rate;
+        in[size_t(2 * i)] = in[size_t(2 * i + 1)] = t < burst ? 0.5f * float(std::sin(6.283185307 * 500 * t)) : 0;
+      }
+      std::fill(out.begin(), out.end(), 0.0f);
+      fx.process(m, 120, none.data(), which == 1 ? in.data() : none.data(), which == 2 ? in.data() : none.data(), out.data(), n);
+      all.insert(all.end(), out.begin(), out.end());
+    }
+    return all;
+  };
+  double early[3], late[3];
+  for (int k = 0; k < 3; ++k) {
+    const int rate = kEngineRates[k];
+    for (const auto& c : {std::make_pair(0.0f, 0.0625), std::make_pair(1.0f, 2.0)}) {      const std::vector<float> out = wet(rate, 1, c.first, 0.004, c.second + 0.1);
+      int first = 0;
+      while (size_t(2 * first) < out.size() && std::fabs(out[size_t(2 * first)]) < 0.02f) ++first;
+      CHECK_MSG(std::fabs(double(first) / rate - c.second) < 0.0005, "%d Hz: echo after %.5f s, want %.5f", rate,
+                double(first) / rate, c.second);
+    }
+    const std::vector<float> tail = wet(rate, 2, 0.5f, 0.2, 2.5);
+    early[k] = level_db(tail, rate, 0.4, 0.8);
+    late[k] = level_db(tail, rate, 2.0, 2.4);
+  }
+  for (int k = 0; k < 2; ++k) {
+    CHECK_MSG(std::fabs(early[k] - early[2]) < 1.5, "%d Hz: reverb at %.1f dB, %.1f at 48 kHz", kEngineRates[k], early[k], early[2]);
+    CHECK_MSG(std::fabs((early[k] - late[k]) - (early[2] - late[2])) < 2, "%d Hz: the reverb falls %.1f dB, %.1f at 48 kHz",
+              kEngineRates[k], early[k] - late[k], early[2] - late[2]);
+  }
+}
+
+void test_engine_rates_preview() {
+  std::string err;
+  const std::vector<uint8_t> w = sine_wav(48000, 2, 0.5f);
+  const auto sine = twill::decode_sample(w.data(), w.size(), "s", err);
+  for (int rate : kEngineRates) {
+    twill::Engine e(4, 0, rate);
+    e.submit(twill::build_snapshot(make_project(), 16, 1));
+    e.preview(sine.get());
+    std::vector<float> out(size_t(rate) * 2);
+    for (int at = 0; at < rate; at += 100) e.render(&out[size_t(2 * at)], 100);
+    const double hz = pitch_near(out, rate, 0.1, 0.1, 440);
+    CHECK_MSG(std::fabs(cents(hz, 440)) < 2, "%d Hz: a preview at %.2f Hz", rate, hz);
+    CHECK_MSG(peak_between(out, rate, 0.45, 0.49) > 0.1f && peak_between(out, rate, 0.51, 1) == 0, "%d Hz: half a second of preview",
+              rate);
+  }
+}
+
+void test_engine_rates_load() {
+  for (int rate : kEngineRates) {
+    twill::Engine e(4, 0, rate);
+    twill::Project p = make_project();
+    p.clips[0].notes = {note_at(0)};
+    e.submit(twill::build_snapshot(p, 16, 1));
+    e.play();
+    std::vector<float> buf(2 * 12000);
+    e.render(buf.data(), 12000);
+    CHECK(e.last_block_us() > 10);
+    const double lasts_us = 12000 * 1e6 / rate;
+    CHECK_MSG(std::fabs(e.load_highest() - e.last_block_us() / lasts_us) < 1e-6, "%d Hz: load %g for %u us of %.0f", rate,
+              e.load_highest(), unsigned(e.last_block_us()), lasts_us);
+  }
+}
+
+void test_resampler_up() {
+  struct Tone {
+    double phase = 0, step = 0;
+    int calls = 0, most = 0;
+    static void pull(void* u, float* buf, int n) {
+      Tone* t = static_cast<Tone*>(u);
+      ++t->calls;
+      t->most = std::max(t->most, n);
+      for (int i = 0; i < n; ++i) {
+        buf[2 * i] = float(0.5 * std::sin(t->phase));
+        buf[2 * i + 1] = -buf[2 * i];
+        t->phase += t->step;
+      }
+    }
+  };
+  constexpr double kTau = 6.283185307179586;
+  for (int rate : {24000, 32000})
+    for (double hz : {1000.0, 0.3 * rate}) {
+      twill::Resampler rs;
+      rs.reset(rate, 48000);
+      Tone tone;
+      tone.step = kTau * hz / rate;
+      std::vector<float> out(2 * 48000);
+      const int block = 480;
+      for (int at = 0; at < 48000; at += block) {
+        tone.calls = 0;
+        rs.process(&out[size_t(2 * at)], block, &Tone::pull, &tone);
+        CHECK(tone.calls <= 1);      }
+      CHECK_MSG(tone.most < 1.5 * block * rate / 48000 + 1, "%d Hz: %d frames asked for at once", rate, tone.most);
+      double c = 0, s = 0, all = 0;
+      for (int i = 24000; i < 48000; ++i) {
+        const double x = out[size_t(2 * i)];
+        c += x * std::cos(kTau * hz * i / 48000);
+        s += x * std::sin(kTau * hz * i / 48000);
+        all += x * x;
+      }
+      const double power = 2 * (c * c + s * s) / 24000;
+      CHECK_MSG(std::fabs(std::sqrt(2 * power / 24000) - 0.5) < 0.02, "%d Hz: a %.0f Hz tone comes out at %.3f", rate, hz,
+                std::sqrt(2 * power / 24000));
+      CHECK_MSG((all - power) / all < 1e-6, "%d Hz: %.1f dB beside a %.0f Hz tone", rate, 10 * std::log10((all - power) / all), hz);
+      CHECK(std::fabs(out[60000] + out[60001]) < 1e-4f);
+    }
+}
+
+struct RateApp {
+  struct Device : twill::NullPlatform {
+    int refuse = 0;    bool open = false;
+    bool audio_open(int rate, int block, twill::AudioCallback callback, void* user) override {
+      asked_rate = rate;
+      NullPlatform::audio_open(rate, block, callback, user);
+      open = refuse == 0;
+      if (refuse > 0) --refuse;
+      return open;
+    }
+    void audio_close() override { open = false; }
+    int asked_rate = 0;
+  } device;
+  std::unique_ptr<twill::App> app;
+  twill::Canvas canvas;
+  explicit RateApp(const char* settings = nullptr) {
+    device.engine_rates = true;
+    canvas.resize(960, 544);
+    twill::Project p = make_project(2, 4 * Q, 4 * Q);
+    p.clips[0].notes = {note_at(0, 45, Q), note_at(2 * Q, 57, Q)};
+    p.clips[1].notes = {note_at(Q, 69, Q)};
+    p.tracks[0].macro.engine = 17;
+    p.tracks[1].macro.engine = 19;
+    device.write_file(twill::App::kAutosaveName, twill::save_project(p));
+    if (settings) device.write_file("settings.txt", std::vector<uint8_t>(settings, settings + std::strlen(settings)));
+    app = std::make_unique<twill::App>(device);
+    app->start();
+    app->frame({}, canvas);
+  }
+  ~RateApp() { app->stop(); }
+  std::vector<float> hear(double seconds) {
+    std::vector<float> all;
+    const int frames = device.opened_block;
+    while (all.size() < 2 * size_t(seconds * 48000)) {
+      float block[2 * 1024]{};
+      device.audio_cb(device.audio_user, block, frames);
+      all.insert(all.end(), block, block + 2 * frames);
+    }
+    return all;
+  }
+  void frame(uint32_t held = 0) {
+    twill::InputState in{};
+    in.held = held;
+    app->frame(in, canvas);
+  }
+  std::string row(const char* label, uint32_t button = 0) {
+    if (!app->inspector_open()) app->open_main_menu();
+    int i = 0;
+    for (const auto& field : app->inspector_fields()) {
+      if (field.label == label) {
+        app->select_inspector_row(i);
+        if (button) {
+          frame(button);
+          frame();
+        }
+        return app->inspector_fields()[size_t(i)].value();
+      }
+      ++i;
+    }
+    return "(no row)";
+  }
+};
+
+void test_engine_rate_setting() {
+  RateApp t;
+  const std::vector<uint8_t> song = twill::save_project(t.app->project());
+  CHECK(t.app->engine().sample_rate() == 48000);
+  CHECK(t.row("Engine rate") == "48 kHz");
+  std::vector<int> seen;
+  for (int i = 0; i < 3; ++i) {
+    const std::string text = t.row("Engine rate", twill::kLeft);
+    seen.push_back(t.app->engine().sample_rate());
+    CHECK_MSG(text == std::to_string(seen.back() / 1000) + " kHz", "%s at %d Hz", text.c_str(), seen.back());
+  }
+  CHECK((seen == std::vector<int>{32000, 24000, 48000}));
+  CHECK(t.row("Engine rate", twill::kRight) == "24 kHz");
+  CHECK(t.device.open && t.device.asked_rate == 48000);
+  CHECK(twill::save_project(t.app->project()) == song);
+  const std::vector<uint8_t> saved = t.device.files.at("settings.txt");
+  RateApp again(std::string(saved.begin(), saved.end()).c_str());
+  CHECK(again.app->engine().sample_rate() == 24000 && again.app->engine_rate() == 24000);
+  RateApp odd("theme=dark\nengine_rate=16000\n");
+  CHECK(odd.app->engine().sample_rate() == 48000);
+  twill::NullPlatform elsewhere;
+  twill::App plain(elsewhere);
+  plain.start();
+  plain.open_main_menu();
+  for (const auto& field : plain.inspector_fields()) CHECK(field.label != "Engine rate");
+  plain.stop();
+}
+
+void test_engine_rate_waits_for_stop() {
+  RateApp t;
+  t.app->play_from(0);
+  t.hear(0.7);
+  CHECK(t.app->engine().playing());
+  const twill::Tick at = t.app->engine().position();
+  t.app->set_engine_rate(24000);
+  t.frame();
+  CHECK(t.app->engine().sample_rate() == 48000 && t.app->engine().playing() && t.app->engine().position() == at);
+  const std::string waiting = t.app->engine_rate_text();
+  CHECK_MSG(waiting.find("48") != std::string::npos && waiting.find("24") != std::string::npos, "%s", waiting.c_str());
+  t.app->set_engine_rate(48000);
+  CHECK(t.app->engine_rate_text() == "48 kHz");
+  t.app->set_engine_rate(32000);
+  t.app->start_or_stop();
+  t.hear(0.02);
+  const twill::Tick stopped = t.app->engine().position();
+  t.frame();
+  CHECK(t.app->engine().sample_rate() == 32000 && t.app->engine_rate_text() == "32 kHz");
+  t.hear(0.02);
+  CHECK(t.app->engine().position() == stopped);
+}
+
+void test_engine_rate_change_fails() {
+  RateApp t;
+  t.app->set_engine_rate(32000);
+  const std::vector<uint8_t> before = t.device.files.at("settings.txt");
+  t.device.refuse = 1;
+  t.app->set_engine_rate(24000);
+  CHECK(t.app->engine().sample_rate() == 32000 && t.app->engine_rate() == 32000);
+  CHECK(t.device.open && t.app->audio_ok());
+  CHECK(!t.app->message_text().empty());
+  CHECK(t.device.files.at("settings.txt") == before);
+  t.app->play_from(0);
+  CHECK(level_db(t.hear(0.5), 48000, 0.1, 0.4) > -60);
+}
+
+void test_engine_rate_at_the_device() {
+  for (int rate : kEngineRates) {
+    RateApp t;
+    t.app->set_engine_rate(rate);
+    twill::Track track = t.app->project().tracks[1];
+    track.macro.engine = 10;
+    track.macro.timbre = 0;
+    t.app->history().change_track(1, track);
+    twill::Track quiet = t.app->project().tracks[0];
+    quiet.mute = true;
+    t.app->history().change_track(0, quiet);
+    t.frame();
+    t.app->play_from(0);
+    t.hear(0.02);
+    const twill::Tick from = t.app->engine().position();
+    const uint64_t renders = t.app->engine().callbacks();
+    const std::vector<float> out = t.hear(1.024);
+    const double beats = double(t.app->engine().position() - from) / Q;
+    CHECK_MSG(std::fabs(beats - 2.048) < 0.01, "%d Hz: %.4f beats in 1.024 s at 120 BPM", rate, beats);
+    CHECK(t.app->engine().callbacks() - renders == out.size() / 2 / size_t(t.device.opened_block));
+    const double hz = pitch_near(out, 48000, 0.55, 0.1, 440);
+    CHECK_MSG(std::fabs(cents(hz, 440)) < 4, "%d Hz: note 69 heard at %.2f Hz", rate, hz);
+  }
+}
+
+void test_engine_rate_leaves_renders() {
+  RateApp fresh, used;
+  used.app->set_engine_rate(24000);
+  used.app->play_from(0);
+  used.hear(0.5);
+  CHECK(used.app->engine().sample_rate() == 24000);
+  const std::vector<float> want = fresh.app->render_offline(fresh.app->project(), true);
+  const std::vector<float> got = used.app->render_offline(used.app->project(), true);
+  CHECK_MSG(want.size() == 2 * size_t(5 * 48000), "a 2 s song and 3 s of tail: %zu frames", want.size() / 2);
+  CHECK(peak_between(want, 48000, 0, 2) > 0.01f);
+  CHECK(got == want);
+}
+
+void test_benchmark_engine_rate() {
+  for (int rate : {24000, 32000}) {
+    RateApp t;
+    t.app->set_engine_rate(rate);
+    t.app->open_benchmark();
+    t.row("Live playback stress", twill::kA);
+    CHECK(t.app->benchmarking());
+    int blocks = 0;
+    while (t.app->benchmarking() && blocks < 1000) {
+      t.hear(1 / 48000.0);
+      if (++blocks % 8 == 0) t.frame();
+    }
+    CHECK_MSG(blocks == int(8.192 * 48000 / 512), "%d Hz: %d blocks", rate, blocks);
+    std::map<std::string, std::string> fields;
+    for (const auto& file : t.device.files)
+      if (file.first.find("benchmarks/run-") == 0) fields = benchmark_fields(std::string(file.second.begin(), file.second.end()));
+    CHECK_MSG(fields["status"] == "complete", "%s", fields["status"].c_str());
+    CHECK_MSG(fields["engine_hz"] == std::to_string(rate), "engine_hz=%s", fields["engine_hz"].c_str());
+    CHECK(fields["output_hz"] == "48000");
+    CHECK(std::fabs(std::atof(fields["audio_s"].c_str()) - 8.192) < 1e-6);
+    CHECK(std::atoi(fields["renders"].c_str()) == blocks);
+    CHECK(t.app->engine().sample_rate() == rate);
+  }
+}
+
 // A card's samples read directly (AlsaCapture, on Linux handhelds): each format to float.
 void test_alsa_formats() {
   float f[2];
@@ -7536,6 +8065,22 @@ int main(int argc, char** argv) {
 #endif
       {"resampler", test_resampler},
       {"output_at_44k", test_output_at_44k},
+      {"resampler_up", test_resampler_up},
+      {"engine_rates_timing", test_engine_rates_timing},
+      {"engine_rates_synth_pitch", test_engine_rates_synth_pitch},
+      {"engine_rates_all_engines", test_engine_rates_all_engines},
+      {"engine_rates_sampler", test_engine_rates_sampler},
+      {"engine_rates_envelope", test_engine_rates_envelope},
+      {"engine_rates_lfo", test_engine_rates_lfo},
+      {"engine_rates_effects", test_engine_rates_effects},
+      {"engine_rates_preview", test_engine_rates_preview},
+      {"engine_rates_load", test_engine_rates_load},
+      {"engine_rate_setting", test_engine_rate_setting},
+      {"engine_rate_waits_for_stop", test_engine_rate_waits_for_stop},
+      {"engine_rate_change_fails", test_engine_rate_change_fails},
+      {"engine_rate_at_the_device", test_engine_rate_at_the_device},
+      {"engine_rate_leaves_renders", test_engine_rate_leaves_renders},
+      {"benchmark_engine_rate", test_benchmark_engine_rate},
       {"recorder_stereo", test_recorder_stereo},
       {"alsa_formats", test_alsa_formats},
       {"ui_recorder", test_ui_recorder},

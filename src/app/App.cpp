@@ -74,7 +74,7 @@ bool App::start() {
 }
 
 void App::init_engine() {
-  engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices());
+  engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices(), engine_rate_);
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
 #ifdef __vita__
     engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time(), true);
@@ -115,12 +115,17 @@ void App::stop_benchmark() {
 bool App::open_audio() {
   p_.queued_output.reset();
   // Low asks for 256 frames, which a handheld's platform raises to its 512 minimum.
-  // Where the device runs at another rate (sndstation hands over the device's own), the engine's
-  // 48 kHz is converted on the way out, so the music keeps its pitch. The rate is looked at each
-  // block: a device can move to another (the platform pauses it for that).
+  // Where the device runs at another rate than the engine (sndstation hands over the device's own; the
+  // Engine rate setting lowers ours), the engine's output is converted on the way out, so the music
+  // keeps its pitch. The rate is looked at each block: a device can move to another (the platform
+  // pauses it for that).
+  const int engine_rate = engine_->sample_rate();
+  if (engine_rate != Engine::kSampleRate) out_rs_.reset(engine_rate, Engine::kSampleRate);
   const bool ok = p_.audio_open(Engine::kSampleRate, safe_audio() ? 1024 : 256, [](void* user, float* out, int frames) {
     App* app = static_cast<App*>(user);
-    const int rate = app->p_.audio_info().sample_rate;
+    const int device_rate = app->p_.audio_info().sample_rate;
+    const int rate = device_rate > 0 ? device_rate : Engine::kSampleRate;
+    const int engine_rate = app->engine_->sample_rate();
     auto render = [](void* u, float* buffer, int n) {
       auto& app = *static_cast<App*>(u);
       perf::AuditRoleScope role(app.p_.audio_info().queued_frames > 0 ? perf::AuditRole::SafeProducer
@@ -138,11 +143,11 @@ bool App::open_audio() {
       app.engine_->render(buffer, n);
 #endif
     };
-    if (rate <= 0 || rate == Engine::kSampleRate) {
+    if (rate == engine_rate) {
       render(app, out, frames);
       return;
     }
-    if (app->out_rs_.out_rate() != rate) app->out_rs_.reset(Engine::kSampleRate, rate);
+    if (app->out_rs_.in_rate() != engine_rate || app->out_rs_.out_rate() != rate) app->out_rs_.reset(engine_rate, rate);
     app->out_rs_.process(out, frames, render, app);
   }, this);
   AudioInfo ai = p_.audio_info();
@@ -152,15 +157,18 @@ bool App::open_audio() {
   else
     p_.log("audio %s: %d Hz, %d frames per block (%s buffer%s)", ok ? "open" : "FAILED", ai.sample_rate,
            ai.block_frames, safe_audio() ? "Safe" : "Low", audio_pref_ < 0 ? ", this system's default" : "");
-  if (ok && ai.sample_rate > 0 && ai.sample_rate != Engine::kSampleRate)
-    p_.log("audio: the device runs at %d Hz; the engine's %d Hz is converted to it", ai.sample_rate, Engine::kSampleRate);
+  const bool converted = ai.sample_rate > 0 && ai.sample_rate != engine_rate;
+  if (ok && converted)
+    p_.log("audio: the device runs at %d Hz; the engine's %d Hz is converted to it", ai.sample_rate, engine_rate);
   // Without an output nothing plays, and Start would seem broken: said on screen, not only in the log.
   audio_ok_ = ok;
   if (!ok) message(kNoSoundMessage, 8);
   else if (message_ == kNoSoundMessage) message("");
   // MIDI out leaves when the audio around it reaches the speaker: about two blocks after rendering
-  // (plus the master limiter's look-ahead).
-  output_latency_ = 2 * ai.block_frames + ai.queued_frames + Engine::kOutputDelay;
+  // (plus the master limiter's look-ahead, and what the conversion to the device's rate holds back).
+  const int engine_delay = Engine::kOutputDelay + (converted ? Resampler::kDelay : 0);
+  output_latency_ = 2 * ai.block_frames + ai.queued_frames +
+                    (converted ? int(int64_t(engine_delay) * ai.sample_rate / engine_rate) : engine_delay);
   block_frames_ = std::max(1, ai.block_frames);
   midi_sender_->set_latency_us(int64_t(output_latency_) * 1000000 / std::max(1, ai.sample_rate));
   return ok;
@@ -194,6 +202,81 @@ void App::set_safe_audio(bool on) {
   }
   p_.audio_close();
   open_audio();
+}
+
+void App::set_engine_rate(int hz) {
+  if (hz == engine_rate_ || !Engine::supports_rate(hz)) return;
+  engine_rate_ = hz;
+  save_settings();
+  if (engine_rate_pending() && !engine_->transport_active()) apply_audio_change();
+}
+
+bool App::engine_rate_pending() const { return engine_->sample_rate() != engine_rate_; }
+
+std::string App::engine_rate_text() const {
+  const std::string now = std::to_string(engine_->sample_rate() / 1000);
+  if (engine_rate_pending()) return now + ", " + std::to_string(engine_rate_ / 1000) + " kHz on stop";
+  return now + " kHz";
+}
+
+void App::connect_engine() {
+  synced_revision_ = ~0ull;
+  sync_engine();
+  tempo_override_ = 0;
+  phase_error_ = 0;
+  voices_stolen_seen_ = engine_->voices_stolen();
+  unused_samples_.clear();
+  midi_sender_ = std::make_unique<MidiSender>(*engine_, p_.midi());
+}
+
+void App::apply_audio_change() {
+  audio_change_pending_ = false;
+  p_.audio_close();
+  if (!engine_rate_pending()) {
+    open_audio();
+    return;
+  }
+  const bool had_audio = audio_ok_;
+  const Tick position = engine_->position();
+  midi_sender_->stop();
+  midi_sender_->pump(INT64_MAX);
+  midi_sender_.reset();
+#if TWILL_PLUGINS
+  close_plugin_screen();
+  capture_plugin_states();
+  auto plugins_before = std::move(plugins_);
+  auto retired_before = std::move(retired_plugins_);
+  plugins_.clear();
+  retired_plugins_.clear();
+#endif
+  std::unique_ptr<Engine> before = std::move(engine_);
+  bool ok = false;
+#ifdef __vita__
+  try {
+#endif
+    init_engine();
+    connect_engine();
+    engine_->locate(position);
+    ok = open_audio() || !had_audio;
+#ifdef __vita__
+  } catch (const std::exception& e) {
+    p_.log("engine at %d Hz: %s", engine_rate_, e.what());
+  }
+#endif
+  if (!ok) {
+    p_.audio_close();
+    midi_sender_.reset();
+    engine_ = std::move(before);
+#if TWILL_PLUGINS
+    plugins_ = std::move(plugins_before);
+    retired_plugins_ = std::move(retired_before);
+#endif
+    engine_rate_ = engine_->sample_rate();
+    save_settings();
+    connect_engine();
+    if (open_audio()) message("Couldn't change the engine rate: still " + engine_rate_text(), 6);
+  }
+  if (p_.real_time() && p_.midi()) midi_sender_->start_thread();
 }
 
 std::string App::audio_buffer_text() const {
@@ -1554,6 +1637,10 @@ void App::load_settings() {
     if (line == "battery=on") battery_shown_ = true;
     if (line == "audio=safe") audio_pref_ = 1;
     if (line == "audio=low") audio_pref_ = 0;
+    if (line.rfind("engine_rate=", 0) == 0) {
+      const int hz = std::atoi(line.c_str() + 12);
+      if (Engine::supports_rate(hz)) engine_rate_ = hz;
+    }
     if (line.rfind("boost=", 0) == 0) boost_db_ = std::max(0, std::min(12, std::atoi(line.c_str() + 6) / 3 * 3));
     const size_t eq = line.find('=');
     if (line.rfind("rec.", 0) == 0 && eq != std::string::npos) settings_more_[line.substr(0, eq)] = line.substr(eq + 1);
@@ -1565,6 +1652,8 @@ void App::save_settings() {
   const std::string text = std::string("theme=") + (theme_.dark ? "dark" : "light") + "\n" +
                            "names=" + (auto_names_ ? "auto" : "untitled") + "\n" +
                            (audio_pref_ < 0 ? "" : audio_pref_ ? "audio=safe\n" : "audio=low\n") +
+                           (engine_rate_ != Engine::kSampleRate ? "engine_rate=" + std::to_string(engine_rate_) + "\n"
+                                                                : std::string()) +
                            (boost_db_ ? "boost=" + std::to_string(boost_db_) + "\n" : std::string()) +
                            (battery_shown_ ? "battery=on\n" : "");
   std::string more;
@@ -1930,10 +2019,8 @@ bool App::frame(const InputState& state, Canvas& canvas) {
     if (!benchmarking()) draw(canvas);
     return !quit_;
   }
-  if (audio_change_pending_ && !engine_->transport_active() && !quit_) {
-    audio_change_pending_ = false;
-    p_.audio_close();
-    open_audio();
+  if ((audio_change_pending_ || engine_rate_pending()) && !engine_->transport_active() && !quit_) {
+    apply_audio_change();
     if (inspector_open()) invalidate(inspector_rect_);
   }
   if (canvas.width() != size_.w || canvas.height() != size_.h) layout(canvas);
@@ -2687,7 +2774,7 @@ PluginInstance* App::plugin_instance(const Track& t) {
   auto failed = plugin_errors_.find(t.plugin.slot);
   if (failed != plugin_errors_.end()) return nullptr;
   std::string err;
-  std::unique_ptr<PluginInstance> inst = host->load(t.plugin.id, t.plugin.path, Engine::kSampleRate, err);
+  std::unique_ptr<PluginInstance> inst = host->load(t.plugin.id, t.plugin.path, engine_->sample_rate(), err);
   if (!inst) {
     p_.log("plugin %s: %s", t.plugin.name.c_str(), err.c_str());
     plugin_errors_[t.plugin.slot] = err.empty() ? "it would not load" : err;

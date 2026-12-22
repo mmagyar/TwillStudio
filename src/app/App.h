@@ -92,6 +92,9 @@ class App {
   bool safe_audio() const { return audio_pref_ < 0 ? p_.prefers_long_audio_buffer() : audio_pref_ == 1; }
   void set_safe_audio(bool on);
   std::string audio_buffer_text() const;  // "Low, 11 ms"
+  int engine_rate() const { return engine_rate_; }
+  void set_engine_rate(int hz);
+  std::string engine_rate_text() const;
   std::string fresh_song_name();  // one no saved project has
   // A battery readout in the top bar ("73%"), for a handheld. Off until the user turns it on; the
   // menu has the row only where the platform reports a battery. It asks the platform every 5 s.
@@ -381,6 +384,10 @@ class App {
   int block_frames_ = 256;
   int audio_pref_ = -1;  // the Audio buffer the user chose: 0 Low, 1 Safe, -1 not chosen
   bool audio_change_pending_ = false;
+  int engine_rate_ = Engine::kSampleRate;
+  bool engine_rate_pending() const;
+  void apply_audio_change();
+  void connect_engine();
   bool open_audio();  // with the buffer the setting asks for; logs what the device gave
   void load_settings();
   bool auto_names_ = true;
@@ -491,7 +498,7 @@ class App {
   std::string top_text_cache_, hint_cache_;
   std::string message_;
   bool audio_ok_ = true;
-  Resampler out_rs_;  // the audio thread's: 48 kHz to a device at another rate  // the output opened: without it, the song can't play (its clock is the audio)
+  Resampler out_rs_;  // the audio thread's: the engine's rate to a device at another  // the output opened: without it, the song can't play (its clock is the audio)
   uint64_t message_until_us_ = 0;
 
   // Name editing (a character at a time, with the d-pad).

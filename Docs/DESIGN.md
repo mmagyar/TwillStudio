@@ -94,7 +94,7 @@ One abstract class per platform; optional features answer "not available".
 ```cpp
 class Platform {
 public:
-  // Audio. The engine always runs at 48 kHz; a shared resampler bridges other device rates.
+  // Audio. The device is asked for 48 kHz; a shared resampler bridges it and the engine's rate.
   virtual bool audio_open(int preferred_rate, int preferred_block, AudioCallback cb, void* user) = 0;
   virtual int  audio_rate() const = 0;
   virtual void audio_close() = 0;
@@ -132,12 +132,16 @@ easier, not harder). A DAW plugin build is not planned.
 
 ### Time
 
-- The engine runs at **48 kHz**, Plaits' native rate.
+- The engine runs at **48 kHz**, Plaits' native rate. On the Vita the **Engine rate** setting can lower
+  the live engine to 32 or 24 kHz. An `Engine` keeps the rate it was made with, so a change makes a new one
+  once playback stops; renders make their own at 48 kHz. Samples stay at 48 kHz in memory and are stepped
+  through faster. The Plaits sources are compiled once per rate (`third_party/eurorack/README.md`), and
+  `PlaitsVoice` picks its copy when it is made.
 - Musical time is in **ticks, 960 per quarter note** (fine enough for triplets, quintuplets and
   off-grid playing recorded from MIDI). Positions are 32-bit, which covers more than 100 hours at 300 BPM.
 - The scheduler works in **12-sample blocks** (Plaits' `kBlockSize`) on a fixed grid counted from
   the engine's start. A note starts at the beginning of the block that contains its exact time, so
-  up to 0.25 ms early. Because the grid doesn't depend on the device's callback size, a song
+  up to 0.25 ms early (0.5 ms at 24 kHz). Because the grid doesn't depend on the device's callback size, a song
   renders bit-identically at any block size (tested). Instruments that can start mid-block (the
   sampler) may later start on the exact sample.
 - **No drift:** the tick position is computed from an anchor (the tick and sample of the last
@@ -720,8 +724,8 @@ open the filter is), with how long the note lasts. Chiptune Arp shows the app's 
   second. Undo brings the name back and the sample loads again.
 - A project refers to samples by path relative to its folder. **Save as bundle** copies every used
   sample into the project's `samples/` folder, so a project moves between devices as one folder.
-- **The master output at another rate** (built 2026-11-27): the engine stays at 48 kHz, and where the
-  device runs at another rate (sndstation hands over the device's own: a USB device at 44.1 kHz) the
+- **The master output at another rate** (built 2026-11-27): where the device runs at another rate than the
+  engine (sndstation hands over the device's own: a USB device at 44.1 kHz; or the engine is at 24 or 32) the
   output callback converts it with `engine/Resampler`, a 32-tap Kaiser-windowed sinc whose cutoff
   sits below the lower Nyquist, so pitch and tempo hold and nothing folds back. The rate is checked
   each block, so a device that moves to another rate is followed. SDL's platforms never need it (SDL
@@ -937,7 +941,8 @@ four hints at 640x480).
 - **The main menu** (it was the "settings panel") is titled MAIN MENU, with the version and commit
   beside the title for testing, and runs in sections as a desktop app's menus do: **Song** (Name,
   New project, Load, Save, Render to WAV, Render stems), **Music** (Tempo, Key, Scale), **MIDI**
-  (Record from MIDI, MIDI clock, MIDI devices), **Settings** (Theme, New song names, Audio buffer)
+  (Record from MIDI, MIDI clock, MIDI devices), **Settings** (Theme, New song names, Audio buffer, and
+  Engine rate on the Vita)
   and **Help** (Controls, About).
 - **The clip panel** starts with **Loop length** (it was "Clip length", further down): how long the
   clip's pattern is before it repeats, as against how long the arrangement plays it. Its last row,
