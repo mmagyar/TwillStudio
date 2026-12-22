@@ -986,7 +986,7 @@ void Engine::render_sampler(Voice& v, float* l, float* r, int n) {
       limit = std::min(limit, double(last - 2));
       // Frames whose read and whose step both stay short of the limit.
       int k = n - i;
-      if (limit - v.pos < v.inc * (k + 1)) {
+      if (!(limit - v.pos >= v.inc * (k + 1))) {
         const double room = (limit - v.pos) / v.inc - 1;
         k = room > 0 ? int(std::min(room, double(k))) : 0;
       }
