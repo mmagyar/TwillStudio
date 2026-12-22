@@ -500,27 +500,57 @@ function build(cpus: string | null, selector: string) {
       { cpus, timeoutMs: 600_000 },
     );
   }
+
+  const samplerMix = `${guestDir}/sampler-mix`;
+  mkdirSync(hostPath(samplerMix), { recursive: true });
+  const samplerMixTape = registry.fixtures.sampler_mix_tape;
+  mustDocker([
+    "arm-linux-gnueabihf-objcopy", "-I", "binary", "-O", "elf32-littlearm", "-B", "arm",
+    "--rename-section", ".data=.rodata,alloc,load,readonly,data,contents", "--set-section-alignment", ".data=8",
+    "--redefine-sym", "_binary_sampler_mix_tape_bin_start=perf_sampler_mix_start",
+    "--redefine-sym", "_binary_sampler_mix_tape_bin_end=perf_sampler_mix_end",
+    basename(samplerMixTape), containerPath(`${samplerMix}/tape.o`),
+  ], "embed sampler mix tape", { cpus, workdir: containerPath(dirname(samplerMixTape)) });
+  mustDocker(
+    ["sh", "tests/perf/guest/build-sampler-mix.sh", samplerMix, guestDir, ...lock.guest_flags],
+    "build sampler mix guest",
+    { cpus },
+  );
+  for (const source of ["mono", "stereo"]) {
+    writeKernelManifest(`sampler-mix/${source}`, `sampler-mix/${source}_interpolation`, cpus, "perf_interpolation");
+    writeKernelManifest(`sampler-mix/${source}`, `sampler-mix/${source}_mixing`, cpus, "perf_mix");
+  }
+  for (const name of ["edges", "overread"])
+    writeKernelManifest(`sampler-mix/${name}`, `sampler-mix/${name}`, cpus, "perf_interpolation");
 }
 
-function writeKernelManifest(kernel: string, manifest: string, cpus: string | null) {
+function writeKernelManifest(kernel: string, manifest: string, cpus: string | null, region = "perf_kernel") {
   const elf = `${guestDir}/${kernel}.elf`;
   const symbols = mustDocker(["arm-linux-gnueabihf-nm", elf], `read ${kernel} symbols`, { cpus });
   let start = "";
   let end = "";
   let stop = "";
+  const guardStarts = new Map<string, string>();
+  const guardEnds = new Map<string, string>();
   for (const line of symbols.split("\n")) {
     const parts = line.trim().split(/\s+/);
-    if (parts.length === 3 && parts[2] === "__perf_kernel_start") start = parts[0];
-    if (parts.length === 3 && parts[2] === "__perf_kernel_end") end = parts[0];
-    if (parts.length === 3 && (parts[2] === "pad_measured" || parts[2] === "chords_measured")) stop = parts[0];
+    if (parts.length !== 3) continue;
+    if (parts[2] === `__${region}_start`) start = parts[0];
+    if (parts[2] === `__${region}_end`) end = parts[0];
+    if (["pad_measured", "chords_measured", "sampler_measured"].includes(parts[2])) stop = parts[0];
+    const guard = parts[2].match(/^__guard_(\w+)_(start|end)$/);
+    if (guard) (guard[2] === "start" ? guardStarts : guardEnds).set(guard[1], parts[0]);
   }
   const startAddress = parseInt(start, 16);
   const endAddress = parseInt(end, 16);
-  const needsStop = kernel.startsWith("pad/") || kernel.startsWith("chords/");
+  const samplerMix = kernel.startsWith("sampler-mix/");
+  if (samplerMix && (guardStarts.size !== 3 || guardEnds.size !== 3))
+    throw new Infra(`${kernel}: missing guard regions`);
+  const needsStop = kernel.startsWith("pad/") || kernel.startsWith("chords/") || samplerMix;
   if (!(endAddress > startAddress) || (needsStop && !stop))
     throw new Infra(`${kernel}: missing or invalid kernel measurement boundaries`);
   const disassembly = mustDocker(
-    ["arm-linux-gnueabihf-objdump", "-d", "--section=.perf_kernel", elf],
+    ["arm-linux-gnueabihf-objdump", "-d", `--section=.${region}`, elf],
     `inspect the ${kernel} guest kernel region`,
     { cpus },
   );
@@ -545,6 +575,7 @@ function writeKernelManifest(kernel: string, manifest: string, cpus: string | nu
       `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
       `start=0x${start}`,
       `end=0x${end}`,
+      ...[...guardStarts].map(([name, address]) => `guard=0x${address}:0x${guardEnds.get(name)}`),
       "",
     ].join("\n"),
   );
@@ -572,6 +603,10 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
   if (caseDef.id === "chords") {
     args.push("--guest", containerPath(`${guestDir}/chords`));
     args.push("--expected", containerPath(overrides.chords_expected ?? registry.fixtures.chords_expected));
+  }
+  if (caseDef.id === "sampler-mix") {
+    args.push("--guest", containerPath(`${guestDir}/sampler-mix`));
+    args.push("--expected", containerPath(overrides.sampler_mix_expected ?? registry.fixtures.sampler_mix_expected));
   }
   if (caseDef.id === "chords-demo") {
     args.push("--expected", containerPath(overrides.chords_demo_expected ?? registry.fixtures.chords_demo_expected));
@@ -684,6 +719,28 @@ function compare(reference: Reference, measurement: Measurement, inputs: Record<
         const count = measurement.counters[name];
         if (!Number.isSafeInteger(count) || count > cap) fail(`counters.${name}`, cap, count ?? "missing");
       }
+    }
+    if (measurement.case === "sampler-mix") {
+      const parts = ["mono_interpolation", "mono_mixing", "stereo_interpolation", "stereo_mixing"];
+      const sums: Record<string, string[]> = {
+        interpolation: ["mono_interpolation", "stereo_interpolation"],
+        mixing: ["mono_mixing", "stereo_mixing"],
+        mono: ["mono_interpolation", "mono_mixing"],
+        stereo: ["stereo_interpolation", "stereo_mixing"],
+        total: parts,
+      };
+      if ([...reported].sort().join(",") !== parts.join(",")) fail("reported", parts.join(","), [...reported].join(","));
+      for (const [name, members] of Object.entries(sums)) {
+        const percent = name === "total" ? 70 : 80;
+        if (improvement[name] !== percent) fail(`improvement.${name}`, percent, improvement[name] ?? "missing");
+        for (const [field, values] of [["limits", reference.limits], ["counters", measurement.counters]] as const) {
+          const sum = members.reduce((total, member) => total + values[member], 0);
+          if (!Number.isSafeInteger(sum * 100) || sum <= 0 || sum !== values[name])
+            fail(`${field}.${name}`, Number.isSafeInteger(sum) ? sum : "positive integer safe to scale", values[name] ?? "missing");
+        }
+      }
+      if (reference.limits.edge_guard_reads !== 0) fail("limits.edge_guard_reads", 0, reference.limits.edge_guard_reads);
+      if (failures.length) return failures;
     }
     if (measurement.case === "pad" || measurement.case === "chords") {
       if (reported.size) fail("reported", "none", [...reported].join(","));
@@ -833,7 +890,7 @@ function runCase(
   const inputs = sortedStrings(mergeInputs(fixtures.inputs, measurement.inputs));
   const failures = compare(reference.reference, measurement, inputs, digest, output.length);
   const resultObject = canonicalResult(reference.reference, reference.hash, measurement, inputs, digest, failures);
-  if (caseDef.id === "pad" || caseDef.id === "chords") {
+  if (caseDef.id === "pad" || caseDef.id === "chords" || caseDef.id === "sampler-mix") {
     resultObject.audio_fnv1a64 = Object.fromEntries(output.toString().trim().split("\n").map(line => line.split("=")));
   }
   const text = JSON.stringify(resultObject, null, 2) + "\n";
@@ -919,6 +976,7 @@ async function commandVerify(selector: string, cpus: string | null) {
   prepare(cpus, selector);
   printPending();
   if (selector === "05" || selector === "all") checkWorkerLimits();
+  if (selector === "07" || selector === "all") checkSamplerMixLimits();
   const runs: Map<string, string>[] = [];
   for (let index = 0; index < 6; ++index) {
     const resultsDir = `build/perf/verify/run-${index}`;
@@ -1038,6 +1096,59 @@ function checkChordsLimits() {
   }
 }
 
+function checkSamplerMixLimits() {
+  const { reference } = loadReference("07", "sampler-mix");
+  if (!reference) throw new Infra("missing sampler mix reference");
+  const check = (counters: Record<string, number>) =>
+    compare(reference, { ...reference, counters, output_bytes: 0 }, reference.inputs, reference.output_digest, 0);
+  const budgets: Record<string, { members: [string, string]; counterpart: [string, string] }> = {
+    interpolation: {
+      members: ["mono_interpolation", "stereo_interpolation"],
+      counterpart: ["mono_mixing", "stereo_mixing"],
+    },
+    mixing: { members: ["mono_mixing", "stereo_mixing"], counterpart: ["mono_interpolation", "stereo_interpolation"] },
+    mono: { members: ["mono_interpolation", "mono_mixing"], counterpart: ["stereo_interpolation", "stereo_mixing"] },
+    stereo: { members: ["stereo_interpolation", "stereo_mixing"], counterpart: ["mono_interpolation", "mono_mixing"] },
+  };
+  const withSums = (parts: Record<string, number>): Record<string, number> => ({
+    ...parts,
+    interpolation: parts.mono_interpolation + parts.stereo_interpolation,
+    mixing: parts.mono_mixing + parts.stereo_mixing,
+    mono: parts.mono_interpolation + parts.mono_mixing,
+    stereo: parts.stereo_interpolation + parts.stereo_mixing,
+    total: parts.mono_interpolation + parts.mono_mixing + parts.stereo_interpolation + parts.stereo_mixing,
+    edge_guard_reads: 0,
+  });
+  const requireBoundary = (name: string, percent: number, atLimit: Record<string, number>, grown: string) => {
+    const limit = Math.floor((reference.limits[name] * percent) / 100);
+    const passing = withSums(atLimit);
+    if (passing[name] !== limit || check(passing).length)
+      throw new Infra(`sampler mix rejected the largest allowed ${name} count`);
+    const failures = check(withSums({ ...atLimit, [grown]: atLimit[grown] + 1 }));
+    if (failures.length !== 1 || !hasExpected(failures, { field: `counters.${name}`, expected: limit, actual: limit + 1 }))
+      throw new Infra(`sampler mix ${name} failed its one-instruction control`);
+    log("DIFF " + JSON.stringify(failures[0]));
+  };
+  for (const [name, { members, counterpart }] of Object.entries(budgets)) {
+    const limit = Math.floor((reference.limits[name] * 80) / 100);
+    const first = Math.floor((reference.limits[members[0]] * 80) / 100);
+    requireBoundary(name, 80, {
+      [members[0]]: first,
+      [members[1]]: limit - first,
+      [counterpart[0]]: Math.floor(reference.limits[counterpart[0]] / 4),
+      [counterpart[1]]: Math.floor(reference.limits[counterpart[1]] / 4),
+    }, members[1]);
+  }
+  const totalLimit = Math.floor((reference.limits.total * 70) / 100);
+  const share = (part: string) => Math.floor((reference.limits[part] * 70) / 100);
+  requireBoundary("total", 70, {
+    mono_interpolation: share("mono_interpolation"),
+    mono_mixing: share("mono_mixing"),
+    stereo_mixing: share("stereo_mixing"),
+    stereo_interpolation: totalLimit - share("mono_interpolation") - share("mono_mixing") - share("stereo_mixing"),
+  }, "stereo_interpolation");
+}
+
 function checkWorkerLimits() {
   const { reference } = loadReference("05", "worker-waits");
   if (!reference) throw new Infra("missing worker reference");
@@ -1061,6 +1172,7 @@ async function commandSelfcheck(cpus: string | null) {
   checkPadLimits();
   checkChordsLimits();
   checkWorkerLimits();
+  checkSamplerMixLimits();
   prepare(cpus);
   const controls: Control[] = [
     {
@@ -1748,6 +1860,41 @@ async function commandSelfcheck(cpus: string | null) {
       inject: "excess-evaluation",
       expected: () => [{ field: "counters.constant_filter_evaluations", expected: 1, actual: 2 }],
     },
+    {
+      name: "altered-sampler-mix-sample",
+      rank: "07",
+      caseId: "sampler-mix",
+      inject: "altered-sample",
+      expected: (reference) => [{ field: "output_digest", expected: reference.output_digest, differs: true }],
+    },
+    {
+      name: "sampler-mix-overread",
+      rank: "07",
+      caseId: "sampler-mix",
+      inject: "overread",
+      expected: (reference) => [
+        { field: "counters.edge_guard_reads", expected: 0, differs: true },
+        { field: "output_digest", expected: reference.output_digest, differs: true },
+      ],
+    },
+    {
+      name: "missing-sampler-mix-tape",
+      rank: "07",
+      caseId: "sampler-mix",
+      overrides: { sampler_mix_tape: "tests/perf/fixtures/07/missing-sampler-mix-tape.bin" },
+      expected: (reference) => [
+        { field: "inputs.sampler_mix_tape", expected: reference.inputs.sampler_mix_tape, actual: "missing" },
+      ],
+    },
+    {
+      name: "missing-sampler-mix-expected",
+      rank: "07",
+      caseId: "sampler-mix",
+      overrides: { sampler_mix_expected: "tests/perf/fixtures/07/missing-sampler-mix-expected.txt" },
+      expected: (reference) => [
+        { field: "inputs.sampler_mix_expected", expected: reference.inputs.sampler_mix_expected, actual: "missing" },
+      ],
+    },
   ];
   let rejected = 0;
   for (const control of controls) {
@@ -1808,7 +1955,7 @@ async function commandSelfcheck(cpus: string | null) {
     }
     log(`SELFCHECK ${control.name}: accepted`);
   }
-  for (const rank of ["00", "01", "16", "02", "03", "04", "05", "06", "17", "18"]) {
+  for (const rank of ["00", "01", "16", "02", "03", "04", "05", "06", "07", "17", "18"]) {
     const clean = runRanks(rank, `build/perf/selfcheck/clean-${rank}`, cpus);
     if (clean.failures.length) {
       printFailures(clean.failures);

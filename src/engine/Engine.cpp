@@ -970,17 +970,9 @@ void Engine::release_all() {
     if (v->gate > 0) release(*v, clock_);
 }
 
-// A stretch of frames with every read inside the sample and no loop, end or crossfade in reach.
-void Engine::render_sampler_run(Voice& v, float* l, float* r, int n) {
-  const SampleData& s = *v.sample;
-  render_sample_run(s.pcm.data(), s.channels, v.pos, v.inc, l, r, n);
-}
-
 void Engine::render_sampler(Voice& v, float* l, float* r, int n) {
   const SampleData& s = *v.sample;
   const int last = s.frames - 1;
-  auto at = [&](int i, int ch) { return s.at(std::max(0, std::min(last, i)), ch); };
-  const bool mono = s.channels == 1;
   for (int i = 0; i < n; ++i) {
     if (v.done) {
       l[i] = r[i] = 0;
@@ -993,52 +985,63 @@ void Engine::render_sampler(Voice& v, float* l, float* r, int n) {
       if (v.xfade > 0 && v.loop == LoopMode::Forward) limit = std::min(limit, double(v.loop_b - v.xfade));
       limit = std::min(limit, double(last - 2));
       // Frames whose read and whose step both stay short of the limit.
-      const double room = (limit - v.pos) / v.inc - 1;
-      const int k = room > 0 ? int(std::min(room, double(n - i))) : 0;
+      int k = n - i;
+      if (!(limit - v.pos >= v.inc * (k + 1))) {
+        const double room = (limit - v.pos) / v.inc - 1;
+        k = room > 0 ? int(std::min(room, double(k))) : 0;
+      }
       if (k > 0) {
-        render_sampler_run(v, l + i, r + i, k);
+        render_sample_run(s.pcm.data(), s.channels, v.pos, v.inc, l + i, r + i, k);
         i += k - 1;
         continue;
       }
     }
-    const int i0 = int(std::floor(v.pos));
-    const float t = float(v.pos - i0);
-    l[i] = hermite4(at(i0 - 1, 0), at(i0, 0), at(i0 + 1, 0), at(i0 + 2, 0), t);
-    r[i] = mono ? l[i] : hermite4(at(i0 - 1, 1), at(i0, 1), at(i0 + 1, 1), at(i0 + 2, 1), t);
-    // A crossfaded loop: over its last `xfade` frames, the audio the same distance before the
-    // loop's start fades in as the end fades out; at the end the loop's start carries on from it.
-    if (v.xfade > 0 && v.loop == LoopMode::Forward && v.dir > 0 && v.pos >= v.loop_b - v.xfade && v.pos < v.loop_b) {
-      const float x = float((v.pos - (v.loop_b - v.xfade)) / v.xfade);  // 0..1 across the fade
-      float g_out, g_in;
-      if (v.xfade_linear) g_out = 1 - x, g_in = x;
-      else g_out = std::cos(x * 1.5707963f), g_in = std::sin(x * 1.5707963f);
-      const int j0 = i0 - (v.loop_b - v.loop_a);
-      const float pl = hermite4(at(j0 - 1, 0), at(j0, 0), at(j0 + 1, 0), at(j0 + 2, 0), t);
-      const float pr = mono ? pl : hermite4(at(j0 - 1, 1), at(j0, 1), at(j0 + 1, 1), at(j0 + 2, 1), t);
-      l[i] = l[i] * g_out + pl * g_in;
-      r[i] = r[i] * g_out + pr * g_in;
+    render_sampler_frame(v, l[i], r[i]);
+  }
+}
+
+void Engine::render_sampler_frame(Voice& v, float& l, float& r) {
+  const SampleData& s = *v.sample;
+  const int last = s.frames - 1;
+  auto at = [&](int i, int ch) { return s.at(std::max(0, std::min(last, i)), ch); };
+  const bool mono = s.channels == 1;
+  const int i0 = int(std::floor(v.pos));
+  const float t = float(v.pos - i0);
+  l = hermite4(at(i0 - 1, 0), at(i0, 0), at(i0 + 1, 0), at(i0 + 2, 0), t);
+  r = mono ? l : hermite4(at(i0 - 1, 1), at(i0, 1), at(i0 + 1, 1), at(i0 + 2, 1), t);
+  // A crossfaded loop: over its last `xfade` frames, the audio the same distance before the
+  // loop's start fades in as the end fades out; at the end the loop's start carries on from it.
+  if (v.xfade > 0 && v.loop == LoopMode::Forward && v.dir > 0 && v.pos >= v.loop_b - v.xfade && v.pos < v.loop_b) {
+    const float x = float((v.pos - (v.loop_b - v.xfade)) / v.xfade);  // 0..1 across the fade
+    float g_out, g_in;
+    if (v.xfade_linear) g_out = 1 - x, g_in = x;
+    else g_out = std::cos(x * 1.5707963f), g_in = std::sin(x * 1.5707963f);
+    const int j0 = i0 - (v.loop_b - v.loop_a);
+    const float pl = hermite4(at(j0 - 1, 0), at(j0, 0), at(j0 + 1, 0), at(j0 + 2, 0), t);
+    const float pr = mono ? pl : hermite4(at(j0 - 1, 1), at(j0, 1), at(j0 + 1, 1), at(j0 + 2, 1), t);
+    l = l * g_out + pl * g_in;
+    r = r * g_out + pr * g_in;
+  }
+  v.pos += v.inc * v.dir;
+  switch (v.loop) {
+    case LoopMode::Off:
+      if (v.pos >= v.end || v.pos < v.begin) v.done = true;
+      break;
+    case LoopMode::Forward: {
+      const double len = v.loop_b - v.loop_a;
+      if (v.dir > 0 && v.pos >= v.loop_b) v.pos -= len;
+      if (v.dir < 0 && v.pos < v.loop_a) v.pos += len;
+      break;
     }
-    v.pos += v.inc * v.dir;
-    switch (v.loop) {
-      case LoopMode::Off:
-        if (v.pos >= v.end || v.pos < v.begin) v.done = true;
-        break;
-      case LoopMode::Forward: {
-        const double len = v.loop_b - v.loop_a;
-        if (v.dir > 0 && v.pos >= v.loop_b) v.pos -= len;
-        if (v.dir < 0 && v.pos < v.loop_a) v.pos += len;
-        break;
+    case LoopMode::PingPong:
+      if (v.dir > 0 && v.pos >= v.loop_b) {
+        v.pos = 2.0 * v.loop_b - v.pos;
+        v.dir = -1;
+      } else if (v.dir < 0 && v.pos < v.loop_a) {
+        v.pos = 2.0 * v.loop_a - v.pos;
+        v.dir = 1;
       }
-      case LoopMode::PingPong:
-        if (v.dir > 0 && v.pos >= v.loop_b) {
-          v.pos = 2.0 * v.loop_b - v.pos;
-          v.dir = -1;
-        } else if (v.dir < 0 && v.pos < v.loop_a) {
-          v.pos = 2.0 * v.loop_a - v.pos;
-          v.dir = 1;
-        }
-        break;
-    }
+      break;
   }
 }
 
@@ -1163,7 +1166,7 @@ void Engine::render_mix_tile(int tile, int start, int end) {
       local_peaks[vo.tl] = std::max(local_peaks[vo.tl], vo.meter);
       ++count;
     }
-    parallel_mix_peaks_[size_t(b)] = sum.write_peak(parallel_mix_.data() + size_t(b) * 2 * kSubBlock, kSubBlock);
+    parallel_mix_peaks_[size_t(b)] = sum.write_peak(parallel_mix_.data() + size_t(b) * 2 * kSubBlock);
   }
   float* dst = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
   std::copy(local_peaks, local_peaks + kMaxTracks, dst);

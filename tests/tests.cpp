@@ -3402,6 +3402,26 @@ void test_sfz_playing() {
   CHECK_MSG(heard.size() == 2, "%zu levels", heard.size());
 }
 
+void test_sfz_unreadable_tuning_stays_in_the_sample() {
+  twill::SampleData sample;
+  sample.source_rate = 48000;
+  sample.set_from_float(std::vector<float>(4800, 0.2f), 1);
+  std::string err;
+  twill::Multisample m;
+  CHECK(twill::read_sfz("<region> sample=a.wav key=48 tune=nan offset=100\n", "", m, err));
+  twill::Project p = make_project();
+  p.tracks[0].instrument = twill::InstrumentType::Sampler;
+  p.tracks[0].sampler.mode = twill::SamplerMode::Multi;
+  p.tracks[0].sampler.preset = "x.sfz";
+  twill::Engine e(16);
+  e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return &sample; },
+                                 [&](const std::string&) { return &m; }));
+  std::vector<float> buf(2 * 480);
+  e.live_note(0, 48, 100);
+  e.render(buf.data(), 480);
+  CHECK(e.active_voices() == 1);
+}
+
 void test_ui_track_settings_engine_to_sampler() {
   UiDriver ui;
   ui.tap(twill::kLeft);  // Kick's header
@@ -7654,6 +7674,7 @@ int main(int argc, char** argv) {
       {"sfz_reader", test_sfz_reader},
       {"ui_browser_jumps", test_ui_browser_jumps},
       {"sfz_playing", test_sfz_playing},
+      {"sfz_unreadable_tuning_stays_in_the_sample", test_sfz_unreadable_tuning_stays_in_the_sample},
       {"app_multisample", test_app_multisample},
       {"dspreset_reader", test_dspreset_reader},
       {"multisample_playing", test_multisample_playing},

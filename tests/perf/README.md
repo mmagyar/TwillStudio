@@ -25,6 +25,7 @@ The containers run with `--network none`.
 ./tools/perf check 04                    # Chords synthesis instruction budgets, scalar equivalence and Demo master
 ./tools/perf check 05                    # worker wake and wait operations
 ./tools/perf check 06                    # steady voice parameter and filter coefficient reuse
+./tools/perf check 07                    # sampler interpolation and stereo mixing instruction budgets
 ./tools/perf check 17                    # real-time callback audit in direct and Safe playback
 ./tools/perf check 18                    # scalar and NEON audio equivalence across six fixtures
 ./tools/perf check all                   # every registered rank, in rank order
@@ -36,6 +37,7 @@ The containers run with `--network none`.
 ./tools/perf verify 04
 ./tools/perf verify 05
 ./tools/perf verify 06
+./tools/perf verify 07
 ./tools/perf verify 17
 ./tools/perf verify 18
 ./tools/perf verify all
@@ -305,6 +307,35 @@ The case writes every rendered stereo sample for all three workloads, and `verif
 
 The reference was frozen at `91c47b6cce0c1e6465a9e5764adf8739c76938f8`; `tests/perf/references/06/steady-voices.json` has SHA-256 `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44`.
 
+## The rank 07 case
+
+`sampler-mix` renders 48,000 frames of four overlapping sampler layers, once from a mono and once from a stereo source.
+`sampler-mix-tape.bin` holds the layer settings, one stereo gain pair per layer and 12-frame grid, and 6,144 frames of PCM per source.
+PCM value `i` of each source is `((i * 7919 + 12345) mod 65536) - 32768`.
+
+- Layer 1 loops frames 500 to 4,501 at rate 0.7492.
+- Layer 2 loops frames 1,000 to 5,000 at rate 1.1225 with a 48-frame linear crossfade.
+- Layer 3 loops frames 200 to 6,000 at rate 1.4983 with a 32-frame equal-power crossfade.
+- Layer 4 plays once at rate 0.1283 and reaches the end of the sample.
+- The pan of each layer sweeps between hard left and hard right, with a different period per layer.
+- Grids split at every 1,024-frame callback boundary, which leaves vector tails.
+
+`interpolation` counts the production `Engine::render_sampler` and everything it calls.
+`mixing` counts `neon::pan` and `neon::Mixer` for all four layers, including the interleaved write.
+The build rejects a region that calls code outside it.
+
+The `edges` guest places vector runs of 3, 4 and 5 frames before loop points, crossfades and sample ends, for blocks of 3, 4, 5 and 12 frames.
+It also renders 4,096 pseudo-random positions per source and mixes 1,536 blocks of 1 to 12 frames with sends.
+The QEMU plugin counts reads that touch the 256 bytes on either side of each edge sample as `edge_guard_reads`, which must be zero.
+
+`sampler-mix-expected.txt` holds the audio digests of a scalar guest built from `70d255954b1db7a42ff9cf39635d29a07e5e9865` without `TWILL_VITA_NEON`.
+The NEON guest at that revision produces the same digests and supplies the instruction reference.
+The digests cover each interpolated layer, the stereo mix, the peaks and the final voice positions.
+
+`interpolation`, `mixing`, `mono` and `stereo` each allow 80% of the reference.
+`total` allows 70%.
+`verify 07` and `selfcheck` check the largest passing integer and the next instruction for each budget.
+
 ## The rank 17 case
 
 `realtime-audio` replays `tests/perf/fixtures/17/realtime-tape.txt` in direct and Safe modes:
@@ -460,7 +491,10 @@ and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling n
 | `host_frames` | frame | frames the host sampler kernel returned |
 | `guest_instructions` | guest ARM instruction | executed guest instructions in the marked kernel |
 | `held`, `sweep`, `chord`, `changing`, `held_auto`, `changing_auto` | guest ARM instruction | per-workload guest instructions for Pad (`held`, `sweep`, `chord`) and Chords (`held`, `changing`, `held_auto`, `changing_auto`) |
-| `total` | guest ARM instruction | sum of the workload instruction counters for Pad or Chords |
+| `total` | guest ARM instruction | sum of the workload instruction counters for Pad, Chords or the sampler mix |
+| `mono_interpolation`, `stereo_interpolation`, `mono_mixing`, `stereo_mixing` | guest ARM instruction | sampler mix instructions per source and region (reported) |
+| `interpolation`, `mixing`, `mono`, `stereo` | guest ARM instruction | sampler mix subtotals per region and per source |
+| `edge_guard_reads` | guest memory read | reads that touch the guard bytes around the edge samples |
 | `deadline_misses` | block | serial trace blocks whose elapsed ticks exceed the budget |
 | `excess_ticks` | tick | serial trace ticks above the budget, summed over misses |
 | `block_median_ticks` | tick | nearest-rank 50th percentile of serial block durations |
@@ -639,7 +673,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs fifty-six mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs sixty mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -700,8 +734,12 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Missing steady expected | Rank 06 expected output path absent | `inputs.steady_expected` expected hash, actual `missing` |
 | Altered steady sample | One low bit flipped in the rank 06 constant output | `output_digest` differs from the reference |
 | Steady excess evaluation | Rank 06 constant filter evaluation count incremented by one | `counters.constant_filter_evaluations` expected 1, actual 2 |
+| Altered sampler mix sample | The first digit of the `mono` digest is changed | `output_digest` differs from the reference |
+| Sampler mix over-read | The edge guest declares one frame more than the sample holds | `counters.edge_guard_reads` expected 0, actual above 0, and the output digest |
+| Missing sampler mix tape | Rank 07 tape path absent | `inputs.sampler_mix_tape` expected hash, actual `missing` |
+| Missing sampler mix expected | Rank 07 expected digest file absent | `inputs.sampler_mix_expected` expected hash, actual `missing` |
 
-The command then reruns ranks 00, 01, 16, 02, 03, 04, 05, 06, 17 and 18 without mutations and requires them to pass.
+The command then reruns ranks 00, 01, 16, 02, 03, 04, 05, 06, 07, 17 and 18 without mutations and requires them to pass.
 A rejection that names no expected or actual value is itself a failure.
 
 The reference file of each case also pins its input hashes:
@@ -720,6 +758,7 @@ The reference file of each case also pins its input hashes:
 | `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
 | `references/04/chords-demo.json` | `abbf74142482d83d2965c42dda2877a303fc8bef2926bfeadbac4134192bc1d2` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
+| `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 
