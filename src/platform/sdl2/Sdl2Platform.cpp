@@ -17,6 +17,8 @@
 #endif
 #include <malloc.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 
 extern "C" unsigned int _get_vita_heap_size();
 #endif
@@ -48,6 +50,20 @@ extern "C" unsigned int _get_vita_heap_size();
 namespace twill {
 
 namespace {
+
+#ifdef __vita__
+void request_cpu_clock(Platform& platform) {
+  constexpr int requested_mhz = 444;
+  const int result = scePowerSetArmClockFrequency(requested_mhz);
+  platform.log("CPU clock: requested %d MHz (result 0x%08x), now %d MHz", requested_mhz, unsigned(result),
+               scePowerGetArmClockFrequency());
+}
+
+int on_power_event(int, int, int event, void* platform) {
+  if (event & (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME)) request_cpu_clock(*static_cast<Platform*>(platform));
+  return 0;
+}
+#endif
 
 #ifdef TWILL_VITA3K_WARMUP
 struct AudioWarmup {
@@ -234,6 +250,10 @@ bool Sdl2Platform::init() {
 #else
   log_file_ = std::fopen((data_dir_ + "log.txt").c_str(), "w");
 #endif
+  request_cpu_clock(*this);
+  const SceUID power_callback = sceKernelCreateCallback("twill-power", 0, on_power_event, static_cast<Platform*>(this));
+  const int registered = power_callback < 0 ? power_callback : scePowerRegisterCallback(power_callback);
+  if (registered < 0) log("CPU clock: no resume notice (result 0x%08x)", unsigned(registered));
 #endif
 #ifndef TWILL_HANDHELD
   // Fingers come as fingers, not as a mouse as well (take_pointer).
@@ -521,6 +541,9 @@ uint32_t Sdl2Platform::read_pad() const {
 }
 
 void Sdl2Platform::poll_input(InputState& out) {
+#ifdef __vita__
+  sceKernelCheckCallback();
+#endif
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
     if (take_event(e)) continue;
