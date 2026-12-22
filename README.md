@@ -43,6 +43,7 @@ Leave **Audio buffer** on **Safe** (the Vita default) for more protection agains
 Safe queues three 1,024-frame blocks. **Low** requests 512 frames for shorter latency.
 **Engine rate** sets how fast sound is computed: 48 kHz, or 32 or 24 kHz to spend less processor time.
 Lower rates lose treble: 24 kHz fades out above about 9 kHz. WAV exports always render at 48 kHz.
+Very high notes play flat on oscillator-based sounds: from MIDI note 115 at 24 kHz and 120 at 32 kHz, and from 103 and 108 on **Formant**.
 Stop playback to apply a pending change.
 The Vita supports audio output only. MIDI, microphone input and touch controls are disabled.
 

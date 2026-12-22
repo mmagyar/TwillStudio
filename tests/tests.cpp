@@ -6518,11 +6518,52 @@ void test_engine_rates_all_engines() {
   }
 }
 
+void test_engine_rates_high_notes() {
+  struct Case {
+    int engine;
+    float note, harmonics, timbre, morph;
+    bool fundamental;
+  };
+  for (const Case& c : {Case{11, 84, 0.5f, 0.5f, 1, false}, Case{21, 96, 1, 0.3f, 0.5f, false},
+                        Case{1, 72, 0.5f, 0.7f, 0.5f, true}}) {
+    double level[3];
+    for (int k = 0; k < 3; ++k) {
+      const int rate = kEngineRates[k];
+      twill::PlaitsVoice v(rate);
+      v.seed_random(5);
+      twill::MacroParams p;
+      p.engine = c.engine;
+      p.note = c.note;
+      p.harmonics = c.harmonics;
+      p.timbre = c.timbre;
+      p.morph = c.morph;
+      p.use_lpg = false;
+      v.note_on();
+      std::vector<float> out(size_t(rate) / 5), aux(out.size());
+      v.render(p, out.data(), aux.data(), int(out.size()));
+      double s = 0, co = 0, power = 0;
+      const double turn = 2 * M_PI * 440 * std::pow(2.0, (c.note - 69) / 12.0) / rate;
+      for (size_t i = 0; i < out.size(); ++i) {
+        const double w = 0.5 - 0.5 * std::cos(2 * M_PI * double(i) / double(out.size()));
+        s += w * out[i] * std::sin(turn * double(i));
+        co += w * out[i] * std::cos(turn * double(i));
+        power += double(out[i]) * out[i];
+      }
+      const double n = double(out.size());
+      level[k] = 10 * std::log10(c.fundamental ? 8 * (s * s + co * co) / (n * n) : power / n);
+    }
+    for (int k = 0; k < 2; ++k)
+      CHECK_MSG(std::fabs(level[k] - level[2]) < 2, "engine %d, note %.0f at %d Hz: %.1f dB, %.1f at 48 kHz", c.engine,
+                c.note, kEngineRates[k], level[k], level[2]);
+  }
+}
+
 void test_engine_rates_sampler() {
   std::string err;
   const std::vector<uint8_t> w = sine_wav(48000, 2, 1.0f);
   const auto sine = twill::decode_sample(w.data(), w.size(), "s", err);
-  auto ticks = std::make_shared<twill::SampleData>();  std::vector<float> d(14400, 0.0f);
+  auto ticks = std::make_shared<twill::SampleData>();
+  std::vector<float> d(14400, 0.0f);
   d[4800] = d[7200] = 0.9f;
   ticks->set_from_float(d, 1);
   for (int rate : kEngineRates) {
@@ -6731,7 +6772,8 @@ void test_resampler_up() {
 
 struct RateApp {
   struct Device : twill::NullPlatform {
-    int refuse = 0;    bool open = false;
+    int refuse = 0;
+    bool open = false;
     bool audio_open(int rate, int block, twill::AudioCallback callback, void* user) override {
       asked_rate = rate;
       NullPlatform::audio_open(rate, block, callback, user);
@@ -6813,8 +6855,10 @@ void test_engine_rate_setting() {
   RateApp odd("theme=dark\nengine_rate=16000\n");
   CHECK(odd.app->engine().sample_rate() == 48000);
   twill::NullPlatform elsewhere;
+  elsewhere.write_file("settings.txt", saved);
   twill::App plain(elsewhere);
   plain.start();
+  CHECK(plain.engine().sample_rate() == 48000 && plain.engine_rate() == 48000);
   plain.open_main_menu();
   for (const auto& field : plain.inspector_fields()) CHECK(field.label != "Engine rate");
   plain.stop();
@@ -8069,6 +8113,7 @@ int main(int argc, char** argv) {
       {"engine_rates_timing", test_engine_rates_timing},
       {"engine_rates_synth_pitch", test_engine_rates_synth_pitch},
       {"engine_rates_all_engines", test_engine_rates_all_engines},
+      {"engine_rates_high_notes", test_engine_rates_high_notes},
       {"engine_rates_sampler", test_engine_rates_sampler},
       {"engine_rates_envelope", test_engine_rates_envelope},
       {"engine_rates_lfo", test_engine_rates_lfo},

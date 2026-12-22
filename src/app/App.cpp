@@ -1637,7 +1637,7 @@ void App::load_settings() {
     if (line == "battery=on") battery_shown_ = true;
     if (line == "audio=safe") audio_pref_ = 1;
     if (line == "audio=low") audio_pref_ = 0;
-    if (line.rfind("engine_rate=", 0) == 0) {
+    if (p_.offers_engine_rates() && line.rfind("engine_rate=", 0) == 0) {
       const int hz = std::atoi(line.c_str() + 12);
       if (Engine::supports_rate(hz)) engine_rate_ = hz;
     }

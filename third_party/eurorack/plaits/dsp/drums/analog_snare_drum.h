@@ -131,7 +131,7 @@ class AnalogSnareDrum {
     float f_noise = f0 * 16.0f;
     CONSTRAIN(f_noise, 0.0f, 0.499f);
     noise_filter_.set_f_q<stmlib::FREQUENCY_FAST>(
-        f_noise, 1.0f + f_noise * 1.5f);
+        f_noise, 1.0f + f_noise * (1.5f * kRateRatio));
         
     
     stmlib::ParameterInterpolator sustain_gain(

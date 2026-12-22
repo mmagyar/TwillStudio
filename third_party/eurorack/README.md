@@ -33,7 +33,11 @@ stay the same. The edits:
   `drums/*.h`, `speech/*.cc`, and the string, modal, noise, particle, chord, additive, FM, wavetable, swarm,
   chiptune, string machine and VCF engines. `stmlib/dsp/limiter.h` takes its rise and fall as parameters.
 - The limits that thin a sound as its pitch rises follow the pitch in Hz: `waveshaping_engine.cc`,
-  `wave_terrain_engine.cc`, `chord_engine.cc`, `string_machine_engine.cc`, `wavetable_engine.cc`.
+  `wave_terrain_engine.cc`, `chord_engine.cc`, `string_machine_engine.cc`, `wavetable_engine.cc`,
+  `grain_engine.cc`, `bass_drum_engine.cc`, `phase_distortion_engine.cc`.
+- `kMaxFrequency` in `oscillator/oscillator.h` stays at a quarter of the rate. Above it a saw's second harmonic
+  aliases into the audible band at -15 dB, and the pulse-width limits (`2 * frequency` to `1 - 2 * frequency`) have no
+  valid range.
 - `string.cc` corrects the loop's length for the damping filter's smaller delay near the lower Nyquist.
 - `string_engine.cc` keeps its assembly in the 48 kHz build; the other rates use its NEON intrinsics.
 
