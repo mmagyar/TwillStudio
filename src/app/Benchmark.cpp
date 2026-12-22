@@ -205,7 +205,7 @@ void Benchmark::render(float* out, int frames) {
 #ifdef TWILL_VITA_DEV
   const auto begin = dev::now();
 #endif
-  editor_->engine().render(out, frames, safe_);
+  editor_->engine().render(out, frames);
 #ifdef TWILL_VITA_DEV
   dev::record(begin, frames, editor_->engine().playing());
 #endif
