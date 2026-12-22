@@ -227,7 +227,7 @@ class Engine {
   // polyphony counted in notes. True if it's a multisample track (whether or not anything played).
   bool start_multi(int track, const SnapTrack& t, const Note& n, int64_t gate, bool live);
   void render_sampler(Voice& v, float* l, float* r, int n);
-  void render_sampler_run(Voice& v, float* l, float* r, int n);  // no edges in reach
+  __attribute__((noinline)) void render_sampler_frame(Voice& v, float& l, float& r);
   void update_modulators(Voice& v, const SnapTrack& t);
   // A voice's grid block, ready to be added up: its samples after the track's level and pan, its
   // sends and its meter's track.
