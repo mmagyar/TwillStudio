@@ -103,6 +103,8 @@ Keep relative sample paths under `samples/` when moving projects between platfor
 Input files and sample decoding must fit in the available Vita heap. See [the Vita capacity policy](Docs/adr/0005-use-vita-heap-and-standard-voice-pool.md).
 The port supports audio output. MIDI, microphone capture, and touch are disabled.
 Vita uses the standard SDL2 64-voice pool with no separate synth cap. Low requests 512 frames and Safe requests 1024 frames.
+Twill requests a 444 MHz CPU clock at startup and after a resume.
+Each request adds a `CPU clock:` line to `log.txt` with the result code and the clock read back.
 
 ### Optional Vita3K audio warmup
 

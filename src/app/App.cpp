@@ -129,7 +129,7 @@ bool App::open_audio() {
 #ifdef TWILL_VITA_DEV
       auto begin = dev::now();
 #endif
-      app.engine_->render(buffer, n, app.p_.audio_info().queued_frames > 0);
+      app.engine_->render(buffer, n);
 #ifdef TWILL_VITA_DEV
       dev::record(begin, n, app.engine_->playing());
       app.engine_->finish_dev_block(n);
