@@ -1,6 +1,7 @@
 # ADR 0005: Use the Vita heap and the standard voice pool
 
 Status: Accepted. Supersedes [ADR 0004](0004-bound-vita-audio-and-sample-memory.md).
+[ADR 0006](0006-cap-vita-playback-drawing.md) supersedes the frame-rate decision.
 
 ## Context
 
