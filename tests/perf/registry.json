@@ -31,7 +31,12 @@
     "worker_expected": "tests/perf/fixtures/05/worker-expected.txt",
     "worker_adapter": "tests/perf/WorkerReplay.cpp",
     "steady_tape": "tests/perf/fixtures/06/steady-voices.txt",
-    "steady_expected": "tests/perf/fixtures/06/steady-expected.txt"
+    "steady_expected": "tests/perf/fixtures/06/steady-expected.txt",
+    "sampler_mix_tape": "tests/perf/fixtures/07/sampler-mix-tape.bin",
+    "sampler_mix_expected": "tests/perf/fixtures/07/sampler-mix-expected.txt",
+    "sampler_mix_adapter": "tests/perf/guest/sampler_mix.cpp",
+    "sampler_mix_tape_header": "tests/perf/SamplerMixTape.h",
+    "sampler_mix_regions": "tests/perf/guest/sampler_mix.ld"
   },
   "ranks": [
     {
@@ -286,6 +291,36 @@
       ]
     },
     {
+      "rank": "07",
+      "issue": 20,
+      "cases": [
+        {
+          "id": "sampler-mix",
+          "description": "Four overlapping mono and stereo sample layers with loops, ends, partial blocks and changing pan, counted separately for interpolation and mixing, plus guarded loop and sample edges.",
+          "fixtures": [
+            "sampler_mix_tape",
+            "sampler_mix_expected",
+            "sampler_mix_adapter",
+            "sampler_mix_tape_header",
+            "sampler_mix_regions"
+          ],
+          "reported": [
+            "mono_interpolation",
+            "mono_mixing",
+            "stereo_interpolation",
+            "stereo_mixing"
+          ],
+          "improvement": {
+            "interpolation": 80,
+            "mixing": 80,
+            "mono": 80,
+            "stereo": 80,
+            "total": 70
+          }
+        }
+      ]
+    },
+    {
       "rank": "17",
       "issue": 11,
       "cases": [
@@ -315,10 +350,6 @@
     }
   ],
   "pending": [
-    {
-      "rank": "07",
-      "issue": null
-    },
     {
       "rank": "08",
       "issue": null
