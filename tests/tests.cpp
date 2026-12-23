@@ -969,6 +969,35 @@ void test_master_compressor() {
   CHECK_MSG(std::fabs(under - (-30 + 7.5f)) < 0.3f, "under the threshold: %.2f dB", under);
 }
 
+void test_master_compressor_follows_settings() {
+  twill::MixSettings before;
+  before.comp_threshold = 0.3f;
+  before.comp_ratio = 0.2f;
+  before.comp_release = 0.2f;
+  twill::MixSettings threshold = before, ratio = before, release = before;
+  threshold.comp_threshold = 0.8f;
+  ratio.comp_ratio = 0.9f;
+  release.comp_release = 0.7f;
+  auto burst = [](twill::Effects& fx, const twill::MixSettings& m) {
+    std::vector<float> samples(2 * 9601);
+    for (int i = 0; i < 9601; ++i)
+      samples[size_t(2 * i)] = samples[size_t(2 * i + 1)] = (i < 2400 ? 0.9f : 0.05f) * std::sin(float(i) * 0.05f);
+    for (int at = 0; at < 9601; at += 35)
+      fx.master_compressor(m, samples.data() + 2 * at, std::min(35, 9601 - at));
+    return samples;
+  };
+  twill::Effects unchanged;
+  const std::vector<float> old = burst(unchanged, before);
+  for (const twill::MixSettings& after : {threshold, ratio, release}) {
+    twill::Effects used, fresh;
+    std::vector<float> silence(2 * 64);
+    used.master_compressor(before, silence.data(), 64);
+    const std::vector<float> expected = burst(fresh, after);
+    CHECK(expected != old);
+    CHECK(burst(used, after) == expected);
+  }
+}
+
 // The master limiter: quiet audio passes untouched (only delayed); loud audio never goes over
 // the ceiling; off, it's a soft clip.
 void test_master_limiter() {
@@ -9037,6 +9066,7 @@ int main(int argc, char** argv) {
       {"reused_voice_starts_its_envelope_at_once", test_reused_voice_starts_its_envelope_at_once},
       {"delay_sleep_matches_awake", test_delay_sleep_matches_awake},
       {"master_compressor", test_master_compressor},
+      {"master_compressor", test_master_compressor_follows_settings},
       {"master_limiter", test_master_limiter},
       {"golden_render", test_golden_render},
       {"sample_decode_and_resample", test_sample_decode_and_resample},

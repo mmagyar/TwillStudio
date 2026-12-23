@@ -191,10 +191,8 @@ Effects::CompressorCurve Effects::compressor_curve(const MixSettings& m) const {
   c.set_threshold = m.comp_threshold, c.set_ratio = m.comp_ratio, c.set_release = m.comp_release;
   c.threshold = comp_threshold_db(m.comp_threshold);
   c.slope = 1 - 1 / comp_ratio(m.comp_ratio);
-  // Makeup: half the reduction a full-scale signal would get, so it doesn't just get quieter.
   c.makeup = comp_makeup_db(m.comp_threshold, m.comp_ratio);
   c.release = std::exp(-1.0f / (comp_release_seconds(m.comp_release) * rate_.hz));
-  // Below the threshold there's no reduction: the gain is the makeup alone, with no logs to take.
   c.below_env = std::pow(10.0f, c.threshold / 20) - 1e-9f;
   c.makeup_gain = std::pow(10.0f, c.makeup / 20);
   return c;

@@ -255,10 +255,12 @@ void mixed_filters(int rate) {
     if (index % 2) {
       Lane& lane = clip.lanes.emplace_back();
       lane.param = kParamTimbre;
-      lane.set_point(0, part.timbre);
-      lane.set_point(kLength / 4, part.timbre);
-      lane.set_point(kLength / 4 + 40, 0.3f);
-      lane.set_point(kLength - 1, 0.3f);
+      constexpr int kSteps = 12;
+      for (int step = 0; step < kSteps; ++step) {
+        const float timbre = part.timbre + (step % 2 ? 0.02f : 0);
+        lane.set_point(step * kLength / kSteps + step, timbre);
+        lane.set_point((step + 1) * kLength / kSteps + step, timbre);
+      }
     }
     for (int i = 0; i < 2; ++i) {
       Note note;
@@ -272,11 +274,12 @@ void mixed_filters(int rate) {
   engine.start_workers(0, nullptr, nullptr, true);
   engine.submit(build_snapshot(project, kMaxTracks, 1));
   engine.play();
+  constexpr int kLongCall = 1020;
   std::vector<float> samples;
-  float out[2 * kMostFrames];
-  for (int block = 0; block < 3 * rate / 2 / kMostFrames; ++block) {
-    engine.render(out, kMostFrames);
-    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+  float out[2 * kLongCall];
+  for (int block = 0; block < 3 * rate / 2 / kLongCall; ++block) {
+    engine.render(out, kLongCall);
+    for (int i = 0; i < 2 * kLongCall; i += kStereoStride) samples.push_back(out[i]);
   }
   emit("mixed-filters", samples);
 }
