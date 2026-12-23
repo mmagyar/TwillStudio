@@ -724,7 +724,7 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
 #endif
   audio_real_time_.store(false, std::memory_order_relaxed);
 #ifdef __vita__
-  device_priority_set_ = false;
+  device_priority_set_ = direct_block_late_ = false;
 #endif
   audio_dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, allow);
   if (!audio_dev_) {
@@ -789,6 +789,11 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
 }
 
 #ifdef __vita__
+void Sdl2Platform::yield_to_blocked_ui(bool audio_behind) {
+  constexpr Uint32 yield_ms = 4;
+  if (ui_guard_.yield_before_block([] { return uint32_t(SDL_GetTicks()); }, audio_behind)) SDL_Delay(yield_ms);
+}
+
 int Sdl2Platform::render_ahead(void* platform) {
   auto& self = *static_cast<Sdl2Platform*>(platform);
   perf::AuditRoleScope role(perf::AuditRole::SafeProducer);
@@ -804,6 +809,7 @@ int Sdl2Platform::render_ahead(void* platform) {
       continue;
     }
     float* samples = self.render_pcm_.get() + slot * frames * 2;
+    self.yield_to_blocked_ui(self.render_queue_.ready() <= 1);
     self.audio_cb_(self.audio_user_, samples, frames);
     self.render_queue_.commit_write();
     SDL_SemPost(self.render_ready_);
@@ -1295,8 +1301,14 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
     SDL_SemPost(self->render_space_);
     return;
   }
+  self->yield_to_blocked_ui(self->direct_block_late_);
+  const uint64_t render_start = self->micros();
 #endif
   self->audio_cb_(self->audio_user_, reinterpret_cast<float*>(stream), frames);
+#ifdef __vita__
+  self->direct_block_late_ =
+      (self->micros() - render_start) * uint64_t(self->audio_info_.sample_rate) >= uint64_t(frames) * 1000000;
+#endif
   self->mix_monitor(reinterpret_cast<float*>(stream), frames);
 #ifdef __linux__
   // Not while it can't keep up, though: a real-time thread with more work than a core can do would

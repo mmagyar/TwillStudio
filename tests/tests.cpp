@@ -1883,8 +1883,8 @@ UiRun run_guarded_ui(uint32_t start_ms, int block_ms, int frame_cpu_ms, bool hel
     }
     if (elapsed % uint32_t(block_ms) == 0)
       guard.audio_block([&] { return now; }, [&] {
+        if (!run.raised) ++run.raises;
         run.raised = true;
-        ++run.raises;
       });
     if (run.raised || !helpers_starve_ui) --work_left;
   }
@@ -1912,6 +1912,31 @@ void test_ui_stall_guard() {
   CHECK(raised);
   guard.frame_started(2020, lower);
   CHECK(!raised);
+
+  const auto raise = [&] { raised = true; };
+  guard.audio_block([] { return 2100u; }, raise);
+  guard.frame_started(2110, [&] {
+    guard.audio_block([] { return 2170u; }, raise);
+    raised = false;
+  });
+  guard.audio_block([] { return 2191u; }, raise);
+  CHECK(raised);
+}
+
+void test_ui_blocked_audio_yields() {
+  for (const uint32_t start : {3000u, 0xffffffffu - 100}) {
+    twill::UiStallGuard guard;
+    const auto yields = [&](uint32_t after_ms, bool behind) {
+      return guard.yield_before_block([=] { return start + after_ms; }, behind);
+    };
+    guard.frame_started(start, [] {});
+    CHECK(!yields(150, true));
+    CHECK(yields(250, true));
+    CHECK(yields(271, true));
+    CHECK(!yields(271, false));
+    guard.frame_started(start + 280, [] {});
+    CHECK(!yields(292, true));
+  }
 }
 
 void test_safe_slot_queue() {
@@ -8367,6 +8392,7 @@ int main(int argc, char** argv) {
       {"subdivision_dispatch", test_subdivision_dispatch},
       {"subdivision_worker_plan", test_subdivision_worker_plan},
       {"ui_stall_guard", test_ui_stall_guard},
+      {"ui_blocked_audio_yields", test_ui_blocked_audio_yields},
       {"safe_slot_queue", test_safe_slot_queue},
       {"worker_wake_after_idle", test_worker_wake_after_idle},
       {"delay_divisions", test_delay_divisions},
