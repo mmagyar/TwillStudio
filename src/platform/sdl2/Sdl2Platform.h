@@ -13,6 +13,9 @@
 #endif
 
 #include "audio/SafeSlotQueue.h"
+#ifdef __vita__
+#include "audio/UiStallGuard.h"
+#endif
 #include "platform/FilePath.h"
 #include "platform/Platform.h"
 #include "platform/sdl2/OutputCompressor.h"
@@ -157,6 +160,9 @@ class Sdl2Platform : public Platform {
   float ui_scale_ = 1;
 
 #ifdef __vita__
+  int ui_thread_ = 0;
+  UiStallGuard ui_guard_;
+  bool device_priority_set_ = false;
   static constexpr unsigned kRenderSlots = 3;
   static int render_ahead(void* platform);
   std::thread render_thread_;
