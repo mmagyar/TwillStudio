@@ -126,7 +126,8 @@ void ChordEngine::Render(
       note_amplitudes);
   
   fill(&out[0], &out[size], 0.0f);
-  fill(&aux[0], &aux[size], 0.0f);
+  if (aux) fill(&aux[0], &aux[size], 0.0f);
+  else aux_note_mask = 0;
   
   const float f0 = NoteToFrequency(parameters.note) * 0.998f;
   const float waveform = max((morph_lp_ - 0.535f) * 2.15f, 0.0f);
@@ -163,6 +164,7 @@ void ChordEngine::Render(
     }
   }
   
+  if (!aux) return;
   for (size_t i = 0; i < size; ++i) {
     out[i] += aux[i];
     aux[i] *= 3.0f;

@@ -104,7 +104,7 @@ class PlaitsVoice {
                            int count, float* gl, float* gr, float** left, float** right,
                            float* peak, bool repeat);
 #endif
-  void render_block(const MacroParams& p);
+  void render_block(const MacroParams& p, bool with_aux);
 
   void* voice_;
   alignas(16) uint8_t buffer_[16384];  // the working memory each voice needs

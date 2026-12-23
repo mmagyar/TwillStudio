@@ -136,6 +136,7 @@ void AdditiveEngine::Render(
       24);
   harmonic_oscillator_[0].Render<1>(f0, &amplitudes_[0], out, size);
   harmonic_oscillator_[1].Render<13>(f0, &amplitudes_[12], out, size);
+  if (!aux) return;
 
   UpdateAmplitudes(
       centroid,
