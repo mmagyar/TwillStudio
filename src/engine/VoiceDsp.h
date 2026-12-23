@@ -215,6 +215,44 @@ class ToneStage {
   void set(const ToneSettings& t, float sample_rate) {
     apply(compute_tone_filter(t, sample_rate), t);
   }
+  bool active() const { return type_ != FilterType::Off || drive_ > 0.001f; }
+#ifdef TWILL_VITA_NEON
+  void process_mono(float* x, int n) {
+    if (type_ == FilterType::BandPass)
+      filter_mono<stmlib::FILTER_MODE_BAND_PASS_NORMALIZED>(svf_[0], x, n);
+    else if (type_ == FilterType::HighPass)
+      filter_mono<stmlib::FILTER_MODE_HIGH_PASS>(svf_[0], x, n);
+    else if (type_ != FilterType::Off)
+      filter_mono<stmlib::FILTER_MODE_LOW_PASS>(svf_[0], x, n);
+    if (type_ == FilterType::LowHighPass) filter_mono<stmlib::FILTER_MODE_HIGH_PASS>(hp_[0], x, n);
+    if (drive_ > 0.001f) saturate(x, n);
+  }
+
+  static void process_group(ToneStage** stages, float** x, int count, int n) {
+    const FilterType type = stages[0]->type_;
+    bool together = count > 1 && type != FilterType::Off;
+    for (int i = 1; i < count; ++i) together &= stages[i]->type_ == type;
+    if (!together) {
+      for (int i = 0; i < count; ++i) stages[i]->process_mono(x[i], n);
+      return;
+    }
+    stmlib::Svf* svf[4];
+    stmlib::Svf* hp[4];
+    for (int i = 0; i < count; ++i) {
+      svf[i] = &stages[i]->svf_[0];
+      hp[i] = &stages[i]->hp_[0];
+    }
+    if (type == FilterType::BandPass)
+      filter_group<stmlib::FILTER_MODE_BAND_PASS_NORMALIZED>(svf, x, count, n);
+    else if (type == FilterType::HighPass)
+      filter_group<stmlib::FILTER_MODE_HIGH_PASS>(svf, x, count, n);
+    else
+      filter_group<stmlib::FILTER_MODE_LOW_PASS>(svf, x, count, n);
+    if (type == FilterType::LowHighPass) filter_group<stmlib::FILTER_MODE_HIGH_PASS>(hp, x, count, n);
+    for (int i = 0; i < count; ++i)
+      if (stages[i]->drive_ > 0.001f) stages[i]->saturate(x[i], n);
+  }
+#endif
   void process(float* l, float* r, int n) {
     if (type_ != FilterType::Off) {
 #ifdef TWILL_VITA_NEON
@@ -253,12 +291,17 @@ class ToneStage {
     }
     if (drive_ > 0.001f) {
       // Soft clipping, gain-compensated so the level stays about the same as drive goes up.
+#ifdef TWILL_VITA_NEON
+      saturate(l, n);
+      saturate(r, n);
+#else
       const float g = drive_g_;
       const float makeup = drive_makeup_;
       for (int i = 0; i < n; ++i) {
         l[i] = fast_tanh(l[i] * g) * makeup;
         r[i] = fast_tanh(r[i] * g) * makeup;
       }
+#endif
     }
   }
 
@@ -272,6 +315,90 @@ class ToneStage {
       l[i] = signal[0];
       r[i] = signal[1];
     }
+  }
+
+  template<stmlib::FilterMode mode>
+  static void filter_mono(stmlib::Svf& state, float* x, int n) {
+    const float g = state.g(), r = state.r(), h = state.h();
+    float band_state = state.band_state(), low_state = state.low_state();
+    for (int i = 0; i < n; ++i) {
+      const float high = (x[i] - r * band_state - g * band_state - low_state) * h;
+      const float band = band_state + g * high;
+      band_state = band + g * high;
+      const float low = low_state + g * band;
+      low_state = low + g * band;
+      x[i] = mode == stmlib::FILTER_MODE_HIGH_PASS ? high
+             : mode == stmlib::FILTER_MODE_BAND_PASS_NORMALIZED ? band * r : low;
+    }
+    state.band_state() = band_state;
+    state.low_state() = low_state;
+  }
+
+  static void transpose(float32x4_t* rows) {
+    const auto a = vtrnq_f32(rows[0], rows[1]), b = vtrnq_f32(rows[2], rows[3]);
+    rows[0] = vcombine_f32(vget_low_f32(a.val[0]), vget_low_f32(b.val[0]));
+    rows[1] = vcombine_f32(vget_low_f32(a.val[1]), vget_low_f32(b.val[1]));
+    rows[2] = vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0]));
+    rows[3] = vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1]));
+  }
+
+  template<stmlib::FilterMode mode>
+  static void filter_group(stmlib::Svf** states, float** x, int count, int n) {
+    float gains[4] = {}, damping[4] = {}, scales[4] = {}, bands[4] = {}, lows[4] = {};
+    for (int i = 0; i < count; ++i) {
+      gains[i] = states[i]->g();
+      damping[i] = states[i]->r();
+      scales[i] = states[i]->h();
+      bands[i] = states[i]->band_state();
+      lows[i] = states[i]->low_state();
+    }
+    const auto g = vld1q_f32(gains), r = vld1q_f32(damping), h = vld1q_f32(scales);
+    auto band_state = vld1q_f32(bands), low_state = vld1q_f32(lows);
+    for (int at = 0; at < n; at += 4) {
+      float32x4_t frames[4] = {};
+      for (int i = 0; i < count; ++i) frames[i] = vld1q_f32(x[i] + at);
+      transpose(frames);
+      for (auto& frame : frames) {
+        const auto high =
+            vmulq_f32(vsubq_f32(vmlsq_f32(vmlsq_f32(frame, r, band_state), g, band_state), low_state), h);
+        const auto band = vmlaq_f32(band_state, g, high);
+        band_state = vmlaq_f32(band, g, high);
+        const auto low = vmlaq_f32(low_state, g, band);
+        low_state = vmlaq_f32(low, g, band);
+        frame = mode == stmlib::FILTER_MODE_HIGH_PASS ? high
+                : mode == stmlib::FILTER_MODE_BAND_PASS_NORMALIZED ? vmulq_f32(band, r) : low;
+      }
+      transpose(frames);
+      for (int i = 0; i < count; ++i) vst1q_f32(x[i] + at, frames[i]);
+    }
+    vst1q_f32(bands, band_state);
+    vst1q_f32(lows, low_state);
+    for (int i = 0; i < count; ++i) {
+      states[i]->band_state() = bands[i];
+      states[i]->low_state() = lows[i];
+    }
+  }
+
+  void saturate(float* x, int n) const {
+    constexpr float kFullScale = 5;
+    const auto one = vdupq_n_f32(1), limit = vdupq_n_f32(kFullScale);
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+      const auto in = vmaxq_f32(vnegq_f32(limit), vminq_f32(limit, vmulq_n_f32(vld1q_f32(x + i), drive_g_)));
+      const auto x2 = vmulq_f32(in, in);
+      auto top = vaddq_f32(vdupq_n_f32(378.0f), x2);
+      top = vmlaq_f32(vdupq_n_f32(17325.0f), x2, top);
+      top = vmulq_f32(in, vmlaq_f32(vdupq_n_f32(135135.0f), x2, top));
+      auto bottom = vmlaq_n_f32(vdupq_n_f32(3150.0f), x2, 28.0f);
+      bottom = vmlaq_f32(vdupq_n_f32(62370.0f), x2, bottom);
+      bottom = vmlaq_f32(vdupq_n_f32(135135.0f), x2, bottom);
+      auto inverse = vrecpeq_f32(bottom);
+      inverse = vmulq_f32(inverse, vrecpsq_f32(bottom, inverse));
+      inverse = vmulq_f32(inverse, vrecpsq_f32(bottom, inverse));
+      const auto y = vmaxq_f32(vnegq_f32(one), vminq_f32(one, vmulq_f32(top, inverse)));
+      vst1q_f32(x + i, vmulq_n_f32(y, drive_makeup_));
+    }
+    for (; i < n; ++i) x[i] = fast_tanh(x[i] * drive_g_) * drive_makeup_;
   }
 #endif
   stmlib::Svf svf_[2];

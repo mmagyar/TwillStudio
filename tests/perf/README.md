@@ -487,9 +487,13 @@ The scalar build runs the original code. The host requires the RMS error, relati
 | `compressor-reduction` | the reduction meter after each call | 3.3e-8 / 8.9e-8 | 1e-7 | 3e-7 |
 | `additive` | four settings at three pitches, with note off | 5.5e-4 / 1.7e-3 | 1.2e-3 | 3.5e-3 |
 | `modal` | the same | 4.2e-5 / 6.1e-5 | 1e-4 | 1.5e-4 |
-| `swarm`, `virtual-analog` | the same, where the NEON build skips Aux | 0 / 0 | 1e-6 | 1e-6 |
+| `shaped-wavetable`, `shaped-pluck`, `shaped-analog` | four held notes through every filter type and four drive settings | 8.2e-8 / 2.5e-7 | 3e-7 | 8e-7 |
+| `moving-tone` | Wavetable, Pluck and mono sample chords with an LFO on the cutoff and a drive lane | 1.4e-7 / 2.4e-6 | 5e-7 | 8e-6 |
+| `mixed-tone` | clean Wavetable, filtered and driven Wavetable, and a driven stereo sample together at different pans | 8.0e-8 / 1.9e-7 | 3e-7 | 8e-7 |
+| `metal-bach` | three seconds of the busiest part of `tests/MetalBachSong.h`, without its drums | 1.9e-7 / 4.0e-7 | 6e-7 | 1.5e-6 |
+| `swarm`, `virtual-analog` | `additive`'s settings, where the NEON build skips Aux | 0 / 0 | 1e-6 | 1e-6 |
 
-A run also fails when a scene is missing or silent. The first six scenes must differ at least slightly, which proves that the two builds ran different kernels.
+A run also fails when a scene is missing or silent. All scenes but the last two must differ at least slightly, which proves that the two builds ran different kernels.
 
 ## Counter definitions
 
@@ -827,7 +831,7 @@ The reference file of each case also pins its input hashes:
 | `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
-| `references/18/kernel-bounds.json` | `9c9d7be290e5fd9af79bbff7fdb9d25a2fc2b81759d5cb48eec2a752fef4eae1` |
+| `references/18/kernel-bounds.json` | `58e82b76ffd841446f8327975128bfd0cfe15c0ea7752007231d622c565c2532` |
 
 ## Runner profiles
 

@@ -10,12 +10,14 @@
 #include "engine/Engine.h"
 #include "engine/Snapshot.h"
 #include "model/Project.h"
+#include "../../MetalBachSong.h"
 
 namespace {
 
 using namespace twill;
 
 constexpr int kMostFrames = 240;
+constexpr int kStereoStride = 5;
 
 void emit(const char* scene, const std::vector<float>& samples) {
   std::printf("scene %s %zu\n", scene, samples.size());
@@ -65,6 +67,176 @@ void voices(const char* scene, int model, int rate) {
     }
   }
   emit(scene, samples);
+}
+
+void shaped(const char* scene, int model, int rate) {
+  struct Shape {
+    FilterType filter;
+    float cutoff, resonance, drive;
+  };
+  constexpr Shape kShapes[] = {
+      {FilterType::Off, 1, 0, 0.8f},         {FilterType::LowPass, 0.6f, 0.4f, 0},
+      {FilterType::LowPass, 0.75f, 0, 1},    {FilterType::BandPass, 0.55f, 0.5f, 0.3f},
+      {FilterType::HighPass, 0.45f, 0.3f, 0}, {FilterType::LowHighPass, 0.7f, 0, 0.5f},
+  };
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  for (const Shape& shape : kShapes) {
+    Project project;
+    project.loop = false;
+    Track track;
+    track.instrument = InstrumentType::Macro;
+    track.voices = 4;
+    track.level = 0.3f;
+    track.pan = 0.3f;
+    track.macro.engine = model;
+    track.macro.decay = 0.75f;
+    track.tone.filter = shape.filter;
+    track.tone.cutoff = shape.cutoff;
+    track.tone.resonance = shape.resonance;
+    track.tone.drive = shape.drive;
+    track.tone.hp_cutoff = 0.3f;
+    project.tracks.push_back(track);
+    Engine engine(6, 0, rate);
+    engine.start_workers(0, nullptr, nullptr, true);
+    engine.submit(build_snapshot(project, kMaxTracks, 1));
+    engine.render(out, kMostFrames);
+    for (const int pitch : {38, 45, 57, 72}) engine.live_note(0, uint8_t(pitch), 105);
+    const int blocks = rate / 2 / kMostFrames;
+    for (int block = 0; block < blocks; ++block) {
+      if (block == blocks * 3 / 4) engine.live_note(0, 45, 0);
+      engine.render(out, kMostFrames);
+      for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+    }
+  }
+  emit(scene, samples);
+}
+
+void moving_tone(int rate) {
+  constexpr Tick kLength = 4 * kTicksPerQuarter;
+  SampleData tone;
+  tone.channels = 1;
+  tone.source_rate = 48000;
+  tone.frames = 48000;
+  for (int i = 0; i < tone.frames; ++i) tone.pcm.push_back(int16_t(9000 * std::sin(i * 0.03) + 5000 * std::sin(i * 0.17)));
+  Project project;
+  project.loop = false;
+  for (const int model : {13, 19, -1}) {
+    const int index = int(project.tracks.size());
+    Track track;
+    track.voices = 4;
+    track.level = 0.3f;
+    track.pan = 0.4f * float(index - 1);
+    track.tone.filter = index == 1 ? FilterType::HighPass : FilterType::LowPass;
+    track.tone.cutoff = 0.55f;
+    track.tone.resonance = 0.3f;
+    track.tone.drive = 0.4f;
+    if (model < 0) {
+      track.instrument = InstrumentType::Sampler;
+      track.sampler.sample = "tone";
+    } else {
+      track.macro.engine = model;
+      track.macro.decay = 0.8f;
+    }
+    track.mods[0].type = ModType::Lfo;
+    track.mods[0].dest = kParamCutoff;
+    track.mods[0].depth = 0.3f;
+    project.tracks.push_back(track);
+    Clip& clip = project.add_clip(index, kLength);
+    project.tracks[size_t(index)].arrangement.push_back({0, clip.id, 0, kLength});
+    Lane& lane = clip.lanes.emplace_back();
+    lane.param = kParamDrive;
+    lane.set_point(0, 0);
+    lane.set_point(kLength / 2, 1);
+    lane.set_point(kLength - 1, 0);
+    for (const Tick start : {Tick(0), kLength / 2})
+      for (const int pitch : {48, 55, 60, 64}) {
+        Note note;
+        note.id = clip.next_note_id++;
+        note.start = start;
+        note.length = kLength / 2 - 1;
+        note.pitch = uint8_t(pitch);
+        clip.notes.push_back(note);
+      }
+    clip.sort();
+  }
+  Engine engine(16, 0, rate);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(build_snapshot(project, kMaxTracks, 1, [&](const std::string&) { return &tone; }));
+  engine.play();
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  for (int block = 0; block < 2 * rate / kMostFrames; ++block) {
+    engine.render(out, kMostFrames);
+    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+  }
+  emit("moving-tone", samples);
+}
+
+void mixed_tone(int rate) {
+  constexpr int kStereoTrack = 2;
+  SampleData tone;
+  tone.channels = 2;
+  tone.source_rate = 48000;
+  tone.frames = 48000;
+  for (int i = 0; i < tone.frames; ++i) {
+    tone.pcm.push_back(int16_t(9000 * std::sin(i * 0.03)));
+    tone.pcm.push_back(int16_t(6000 * std::sin(i * 0.11)));
+  }
+  Project project;
+  project.loop = false;
+  for (int index = 0; index <= kStereoTrack; ++index) {
+    Track track;
+    track.voices = 4;
+    track.level = 0.3f;
+    track.pan = 0.5f * float(index - 1);
+    if (index > 0) {
+      track.tone.filter = FilterType::LowPass;
+      track.tone.cutoff = 0.6f;
+      track.tone.drive = 0.7f;
+    }
+    if (index == kStereoTrack) {
+      track.instrument = InstrumentType::Sampler;
+      track.sampler.sample = "tone";
+    } else {
+      track.macro.engine = 13;
+      track.macro.decay = 0.8f;
+    }
+    project.tracks.push_back(track);
+  }
+  Engine engine(16, 0, rate);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(build_snapshot(project, kMaxTracks, 1, [&](const std::string&) { return &tone; }));
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  engine.render(out, kMostFrames);
+  for (const int pitch : {45, 57})
+    for (int index = 0; index <= kStereoTrack; ++index) engine.live_note(index, uint8_t(pitch + 3 * index), 105);
+  for (int block = 0; block < rate / kMostFrames; ++block) {
+    engine.render(out, kMostFrames);
+    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+  }
+  emit("mixed-tone", samples);
+}
+
+void metal_bach(int rate) {
+  constexpr int kSeconds = 3;
+  constexpr Tick kBusiestBar = 12 * 4 * kTicksPerQuarter;
+  Track drums;
+  drums.instrument = InstrumentType::Sampler;
+  const Project project = twill_tests::metal_bach_song(drums);
+  Engine engine(64, 0, rate);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(build_snapshot(project, kMaxTracks, 1));
+  engine.locate(kBusiestBar);
+  engine.play();
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  for (int block = 0; block < kSeconds * rate / kMostFrames; ++block) {
+    engine.render(out, kMostFrames);
+    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+  }
+  emit("metal-bach", samples);
 }
 
 void reverb(const char* scene, bool lofi, int rate) {
@@ -128,6 +300,12 @@ int main(int argc, char** argv) {
   compressor(rate);
   voices("additive", 12, rate);
   voices("modal", 20, rate);
+  shaped("shaped-wavetable", 13, rate);
+  shaped("shaped-pluck", 19, rate);
+  shaped("shaped-analog", 8, rate);
+  moving_tone(rate);
+  mixed_tone(rate);
+  metal_bach(rate);
   voices("swarm", 16, rate);
   voices("virtual-analog", 8, rate);
   std::printf("end\n");
