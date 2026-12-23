@@ -67,11 +67,13 @@ void GrainEngine::Render(
       max(1.0f - f0 * (24.0f * kRateRatio), 0.0f);
   
   grainlet_[0].Render(f0, f1, carrier_shape, carrier_bleed_fixed, out, size);
-  grainlet_[1].Render(f0, f1 * ratio, carrier_shape, carrier_bleed_fixed, aux, size);
+  float second[kMaxBlockSize];
+  grainlet_[1].Render(f0, f1 * ratio, carrier_shape, carrier_bleed_fixed, second, size);
   dc_blocker_[0].set_f<FREQUENCY_DIRTY>(0.3f * f0);
   for (size_t i = 0; i < size; ++i) {
-    out[i] = dc_blocker_[0].Process<FILTER_MODE_HIGH_PASS>(out[i] + aux[i]);
+    out[i] = dc_blocker_[0].Process<FILTER_MODE_HIGH_PASS>(out[i] + second[i]);
   }
+  if (!aux) return;
 
   const float cutoff = NoteToFrequency(root + 96.0f * parameters.timbre);
   z_oscillator_.Render(

@@ -1658,7 +1658,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       macro.output == MacroOutput::Main && tone.amp_mode == 0 &&
       tone.filter == FilterType::Off && tone.drive <= 0.001f &&
       !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
-      (model == 6 || model == 8 || model == 11 || model == 13 || model == 19)) {
+      model != 7 && model != 15) {
     if (pc.filter_valid) v.tone.apply(pc.filter, tone);
     else v.tone.set(tone, float(sample_rate_));
     v.params = prepared_macro_params(vi, v.glide_note + pitch_offset);
@@ -1745,13 +1745,19 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       p.envelope = env_to;  // what the FM, timbre and morph amounts follow
       p.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(macro.arp_rate)));
       v.params = p;
-      v.synth.render(p, main, aux, n);
+      const bool main_only = macro.output == MacroOutput::Main;
+      v.synth.render(p, main, main_only ? nullptr : aux, n);
 #ifdef TWILL_VITA_NEON
       if (model == 19 && v.instrument == InstrumentType::Macro && grid_end)
         PluckGridBatch::record_scalar_unsupported();
+      if (main_only) {
+        std::copy(main, main + n, vl);
+        std::copy(main, main + n, vr);
+        if (use_adsr) neon::scale(vl, vr, n, env_from, env_to);
+      } else
 #endif
       for (int i = 0; i < n; ++i) {
-        const float x = macro.output == MacroOutput::Main ? main[i]
+        const float x = main_only ? main[i]
                         : macro.output == MacroOutput::Aux ? aux[i]
                                                             : 0.5f * (main[i] + aux[i]);
         const float e = use_adsr ? env_from + (env_to - env_from) * float(i + 1) / float(n) : 1.0f;
