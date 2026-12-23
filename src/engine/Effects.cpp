@@ -18,6 +18,48 @@ constexpr int kChorusFrames = 4096;  // 85 ms at 48 kHz
 constexpr float kInaudibleReturn = 3.1623e-5f;
 constexpr int kDelaySeconds = 8;    // a bar of 4/4 down to 30 BPM (longer ones are held to it)
 
+#ifdef TWILL_VITA_NEON
+float gain_to_db(float x) {
+  uint32_t bits;
+  std::memcpy(&bits, &x, sizeof bits);
+  const int32_t exponent = int32_t(bits - 0x3f3504f3u) >> 23;
+  bits -= uint32_t(exponent) << 23;
+  std::memcpy(&x, &bits, sizeof x);
+  const float z = x - 1;
+  float y = 7.0376836292e-2f;
+  y = y * z - 1.1514610310e-1f;
+  y = y * z + 1.1676998740e-1f;
+  y = y * z - 1.2420140846e-1f;
+  y = y * z + 1.4249322787e-1f;
+  y = y * z - 1.6668057665e-1f;
+  y = y * z + 2.0000714765e-1f;
+  y = y * z - 2.4999993993e-1f;
+  y = y * z + 3.3333331174e-1f;
+  return (z + (y * z - 0.5f) * z * z) * 8.68588964f + float(exponent) * 6.02059991f;
+}
+
+float db_to_gain(float db) {
+  const float octaves = db * 0.166096405f;
+  const int32_t whole = int32_t(octaves + 128.5f) - 128;
+  const float x = octaves - float(whole);
+  float y = 1.535336188e-4f;
+  y = y * x + 1.339887440e-3f;
+  y = y * x + 9.618437358e-3f;
+  y = y * x + 5.550332471e-2f;
+  y = y * x + 2.402264791e-1f;
+  y = y * x + 6.931472029e-1f;
+  y = y * x + 1.0f;
+  uint32_t bits;
+  std::memcpy(&bits, &y, sizeof bits);
+  bits += uint32_t(whole) << 23;
+  std::memcpy(&y, &bits, sizeof y);
+  return y;
+}
+#else
+float gain_to_db(float x) { return 20 * std::log10(x); }
+float db_to_gain(float db) { return std::pow(10.0f, db / 20); }
+#endif
+
 void shelf_or_peak(float* b, float* a, int kind, float freq, float gain_db, float rate) {
   // RBJ cookbook: kind 0 low shelf, 1 peak (Q 0.7), 2 high shelf.
   const float A = std::pow(10.0f, gain_db / 40);
@@ -180,10 +222,10 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
     env = std::max(peak, env * release);
     float g = makeup_gain;
     if (env > below_env || gr != 0) {
-      const float over = 20 * std::log10(env + 1e-9f) - threshold;
+      const float over = gain_to_db(env + 1e-9f) - threshold;
       const float target = over > 0 ? over * slope : 0;
       gr = target > gr ? target + (gr - target) * attack : target;
-      g = std::pow(10.0f, (makeup - gr) / 20);
+      g = db_to_gain(makeup - gr);
     }
 #ifdef TWILL_VITA_NEON
     vst1_f32(io + 2 * i, vmul_n_f32(vld1_f32(io + 2 * i), g));

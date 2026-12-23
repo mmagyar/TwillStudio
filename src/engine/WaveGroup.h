@@ -193,11 +193,6 @@ struct WaveGroup : twill::WaveState {
       cached = true;
     }
     F samples[kBlockSize];
-    if (!cached) {
-      uniform = true;
-      for (int c = 0; c < 8; ++c)
-        for (int k = 1; k < count; ++k) uniform &= corners[c][k] == corners[c][0];
-    }
     auto render_cached = [&](auto same_tag) {
       constexpr bool Same = decltype(same_tag)::value;
       if (uniform) {
@@ -328,6 +323,11 @@ struct WaveGroup : twill::WaveState {
       };
       if (factory) general(std::true_type{});
       else general(std::false_type{});
+      if (cached) {
+        uniform = true;
+        for (int c = 0; c < 8; ++c)
+          for (int k = 1; k < count; ++k) uniform &= corners[c][k] == corners[c][0];
+      }
     }
     auto filter = [&](LowPassGate** gates) {
       return Filter{gather([&](int i) { return gates[i]->filter_.band_state(); }),

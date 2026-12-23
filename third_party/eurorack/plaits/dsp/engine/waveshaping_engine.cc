@@ -74,7 +74,7 @@ void WaveshapingEngine::Render(
   
   // Start from bandlimited slope signal.
   slope_.Render<OSCILLATOR_SHAPE_SLOPE>(f0, pw, out, size);
-  triangle_.Render<OSCILLATOR_SHAPE_SLOPE>(f0, 0.5f, aux, size);
+  if (aux) triangle_.Render<OSCILLATOR_SHAPE_SLOPE>(f0, 0.5f, aux, size);
 
   // Try to estimate how rich the spectrum is, and reduce the range of the
   // waveshaping control accordingly.
@@ -125,6 +125,10 @@ void WaveshapingEngine::Render(
     float index = mix * wf_gain_modulation.Next() + 0.5f;
     float fold = InterpolateHermite(
         lut_fold + 1, index, 512.0f);
+    if (!aux) {
+      out[i] = fold;
+      continue;
+    }
     float fold_2 = -InterpolateHermite(
         lut_fold_2 + 1, index, 512.0f);
     

@@ -1,0 +1,7 @@
+ARG BASE
+FROM ${BASE}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      qemu-user=1:10.0.13+ds-0+deb13u1 \
+ && rm -rf /var/lib/apt/lists/*

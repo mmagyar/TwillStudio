@@ -9,6 +9,12 @@ namespace twill {
 
 namespace {
 constexpr float kLowestLiveLevel = 0.25f;
+
+void note_movement(SnapTrack& t, ParamId id) {
+  if (id == kParamLevel) t.loudest_level = 1;
+  t.drive_moves |= id == kParamDrive;
+  t.resonance_moves |= id == kParamResonance;
+}
 }
 
 void SnapSampler::set(ParamId id, float v) {
@@ -148,9 +154,10 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
       const SnapClip* c = snap_clip(pl.clip_id);
       if (!c || pl.length <= 0) continue;
       st.placements.push_back(SnapPlacement{pl.start, pl.length, pl.offset, c});
-      if (std::any_of(c->lanes.begin(), c->lanes.end(), [](const Lane& l) { return l.param == kParamLevel; }))
-        st.loudest_level = 1;
+      for (const Lane& l : c->lanes) note_movement(st, l.param);
     }
+    for (const Modulator& m : st.mods)
+      if (m.type != ModType::Off) note_movement(st, m.dest);
     std::sort(st.placements.begin(), st.placements.end(),
               [](const SnapPlacement& a, const SnapPlacement& b) { return a.start < b.start; });
     s->tracks.push_back(std::move(st));

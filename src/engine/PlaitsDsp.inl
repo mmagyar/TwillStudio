@@ -1,5 +1,6 @@
 #include "engine/PlaitsDsp.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -89,9 +90,13 @@ void PlaitsDsp<Rate>::render_span(PlaitsVoice& v, const MacroParams& p, float* o
 #ifdef TWILL_VITA_NEON
   if (p.engine == 19) {
     if (!v.have_params_ || !same_synth_params(p, v.last_params_)) {
+      MacroParams shaped = v.last_params_;
+      shaped.timbre = p.timbre;
+      shaped.morph = p.morph;
+      const bool shape_only = v.have_params_ && same_synth_params(p, shaped);
       v.last_params_ = p;
       v.have_params_ = true;
-      v.string_warmup_ = PlaitsVoice::kStringWarmup;
+      v.string_warmup_ = shape_only ? std::max(v.string_warmup_, PlaitsVoice::kShapeWarmup) : PlaitsVoice::kStringWarmup;
     }
     if (v.string_warmup_ > 0) --v.string_warmup_;
   } else if (v.have_params_) {
@@ -104,6 +109,8 @@ void PlaitsDsp<Rate>::render_span(PlaitsVoice& v, const MacroParams& p, float* o
   const float trigger = v.rendered_high_ ? 1.0f : 0.0f;
   plaits::Voice& voice = dsp(v.voice_);
   plaits::Voice::Frame frames[kBlockSize];
+  const bool shared_random = !pending && p.engine != 19;
+  if (shared_random) stmlib::Random::Seed(v.rng_);
   if (repeat && p.fm_amount == 0 && p.timbre_amount == 0 && p.morph_amount == 0) {
     voice.ContinueMain(trigger, frames, pending);
   } else {
@@ -129,6 +136,7 @@ void PlaitsDsp<Rate>::render_span(PlaitsVoice& v, const MacroParams& p, float* o
     voice.Render(patch, mod, frames, kBlockSize, &v.rng_, pending);
   }
   if (pending) return;
+  if (shared_random) v.rng_ = stmlib::Random::state();
 #ifdef TWILL_VITA_NEON
   neon::unpack(frames, out, nullptr, kBlockSize);
 #else
@@ -137,7 +145,7 @@ void PlaitsDsp<Rate>::render_span(PlaitsVoice& v, const MacroParams& p, float* o
 }
 
 template <int Rate>
-void PlaitsDsp<Rate>::render_block(PlaitsVoice& v, const MacroParams& p) {
+void PlaitsDsp<Rate>::render_block(PlaitsVoice& v, const MacroParams& p, bool with_aux) {
   constexpr int kBlockSize = PlaitsVoice::kBlockSize;
 #ifdef TWILL_VITA_NEON
   if (p.engine != 19) {
@@ -204,7 +212,14 @@ void PlaitsDsp<Rate>::render_block(PlaitsVoice& v, const MacroParams& p) {
 
   plaits::Voice::Frame frames[kBlockSize];
   stmlib::Random::Seed(v.rng_);  // this voice's generator, on this thread
-  voice.Render(patch, mod, frames, kBlockSize);
+#ifdef TWILL_VITA_NEON
+  const bool main_only = !with_aux;
+  if (main_only) std::memset(frames, 0, sizeof frames);
+#else
+  (void)with_aux;
+  constexpr bool main_only = false;
+#endif
+  voice.Render(patch, mod, frames, kBlockSize, nullptr, nullptr, main_only);
   v.rng_ = stmlib::Random::state();
   // Triggered, the chiptune engine makes its own envelope and passes the low-pass gate by, and that
   // envelope only shapes each arpeggio step (with the timbre amount; at 0 it holds): left alone a

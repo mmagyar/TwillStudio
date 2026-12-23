@@ -45,6 +45,7 @@
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "audio/SafeSlotQueue.h"
+#include "audio/UiStallGuard.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/VoiceDsp.h"
 #include "model/Multisample.h"
@@ -1862,6 +1863,80 @@ void test_subdivision_dispatch() {
       CHECK(e.block_count == 3 || e.block_count == 2);
     }
   CHECK(mix_entries == 6);
+}
+
+struct UiRun {
+  int frames = 0, raises = 0;
+  bool raised = false;
+};
+
+UiRun run_guarded_ui(uint32_t start_ms, int block_ms, int frame_cpu_ms, bool helpers_starve_ui) {
+  twill::UiStallGuard guard;
+  UiRun run;
+  int work_left = 0;
+  for (uint32_t elapsed = 0; elapsed < 10000; ++elapsed) {
+    const uint32_t now = start_ms + elapsed;
+    if (work_left == 0) {
+      guard.frame_started(now, [&] { run.raised = false; });
+      work_left = frame_cpu_ms;
+      ++run.frames;
+    }
+    if (elapsed % uint32_t(block_ms) == 0)
+      guard.audio_block([&] { return now; }, [&] {
+        if (!run.raised) ++run.raises;
+        run.raised = true;
+      });
+    if (run.raised || !helpers_starve_ui) --work_left;
+  }
+  return run;
+}
+
+void test_ui_stall_guard() {
+  for (const int block_ms : {11, 21, 25}) {
+    const UiRun starved = run_guarded_ui(5000, block_ms, 20, true);
+    CHECK(starved.frames >= 100);
+    CHECK(starved.raises <= starved.frames);
+  }
+  CHECK(run_guarded_ui(5000, 21, 33, false).raises == 0);
+  CHECK(run_guarded_ui(0xffffffffu - 4000, 21, 33, false).raises == 0);
+  CHECK(run_guarded_ui(0xffffffffu - 4000, 21, 20, true).frames >= 100);
+
+  twill::UiStallGuard guard;
+  bool raised = false;
+  const auto lower = [&] { raised = false; };
+  guard.frame_started(1000, lower);
+  guard.audio_block([] { return 2000u; }, [&] {
+    guard.frame_started(2000, lower);
+    raised = true;
+  });
+  CHECK(raised);
+  guard.frame_started(2020, lower);
+  CHECK(!raised);
+
+  const auto raise = [&] { raised = true; };
+  guard.audio_block([] { return 2100u; }, raise);
+  guard.frame_started(2110, [&] {
+    guard.audio_block([] { return 2170u; }, raise);
+    raised = false;
+  });
+  guard.audio_block([] { return 2191u; }, raise);
+  CHECK(raised);
+}
+
+void test_ui_blocked_audio_yields() {
+  for (const uint32_t start : {3000u, 0xffffffffu - 100}) {
+    twill::UiStallGuard guard;
+    const auto yields = [&](uint32_t after_ms, bool behind) {
+      return guard.yield_before_block([=] { return start + after_ms; }, behind);
+    };
+    guard.frame_started(start, [] {});
+    CHECK(!yields(150, true));
+    CHECK(yields(250, true));
+    CHECK(yields(271, true));
+    CHECK(!yields(271, false));
+    guard.frame_started(start + 280, [] {});
+    CHECK(!yields(292, true));
+  }
 }
 
 void test_safe_slot_queue() {
@@ -5468,6 +5543,86 @@ void test_pluck_batch_releases() {
   CHECK(high > 0);
 }
 
+void test_automated_batches() {
+  twill::Project p;
+  p.tempo = 133;
+  p.loop = true;
+  p.loop_end = 3 * Q + 77;
+  const int engines[] = {8, 13, 19, 0};
+  for (int i = 0; i < 4; ++i) {
+    twill::Track t;
+    t.voices = 3;
+    t.macro.engine = engines[i];
+    t.send_reverb = i == 3 ? 0.4f : 0;
+    p.tracks.push_back(t);
+    twill::Clip& c = p.add_clip(i, 2 * Q);
+    c.notes = {note_at(0, uint8_t(48 + i), Q), note_at(Q / 2 + i * 9, 55, Q / 3), note_at(Q, 63, Q)};
+    c.notes[1].probability = 60;
+    p.tracks[size_t(i)].arrangement.push_back(twill::Placement{0, c.id, 0, 4 * Q});
+  }
+  auto automate = [&](int track, twill::ParamId id, float from, float to) {
+    twill::Lane lane;
+    lane.param = id;
+    lane.set_point(0, from);
+    lane.set_point(Q, to);
+    lane.set_point(2 * Q - 1, from);
+    p.clips[size_t(track)].lanes.push_back(lane);
+  };
+  automate(0, twill::kParamTimbre, 0.1f, 0.9f);
+  automate(0, twill::kParamLevel, 0.3f, 1.0f);
+  automate(1, twill::kParamPan, -1.0f, 1.0f);
+  automate(1, twill::kParamSendDelay, 0.0f, 0.6f);
+  automate(2, twill::kParamMasterLevel, 0.4f, 1.0f);
+  automate(2, twill::kParamReverbSize, 0.2f, 0.8f);
+  auto modulate = [&](int track, int slot, twill::ModType type, twill::ParamId dest, twill::LfoShape shape,
+                      bool retrigger, bool sync) {
+    twill::Modulator& m = p.tracks[size_t(track)].mods[slot];
+    m.type = type;
+    m.dest = dest;
+    m.shape = shape;
+    m.rate = 0.8f;
+    m.retrigger = retrigger;
+    m.sync = sync;
+  };
+  modulate(0, 0, twill::ModType::Lfo, twill::kParamMorph, twill::LfoShape::Random, true, false);
+  modulate(1, 0, twill::ModType::Lfo, twill::kParamPitch, twill::LfoShape::Random, false, false);
+  modulate(1, 1, twill::ModType::Velocity, twill::kParamTimbre, twill::LfoShape::Sine, true, false);
+  modulate(2, 0, twill::ModType::Envelope, twill::kParamHarmonics, twill::LfoShape::Sine, true, false);
+  modulate(3, 0, twill::ModType::Lfo, twill::kParamMorph, twill::LfoShape::Sine, false, true);
+  modulate(3, 1, twill::ModType::KeyTrack, twill::kParamHarmonics, twill::LfoShape::Sine, true, false);
+  twill::Engine reference(9), batched(9);
+  reference.start_workers(0, nullptr, nullptr, true);
+  batched.start_workers(2, nullptr, nullptr, true);
+  float a[4096], b[4096];
+  float high = 0;
+  int rendered = 0;
+  for (int step = 0; step < 12; ++step) {
+    p.tracks[3].level = 0.3f + 0.05f * float(step);
+    for (auto* engine : {&reference, &batched}) {
+      engine->collect_garbage();
+      engine->submit(twill::build_snapshot(p, 16, uint64_t(step + 1)));
+      if (step == 0) engine->play();
+      if (step == 7) engine->locate(Q + 13);
+      if (step == 9) engine->set_tempo_override(171);
+    }
+    for (int frames : {1024, 2048, 701, 1024, 11, 1, 960}) {
+      for (int at = 0; at < frames;) {
+        const int grid = std::min(12 - (rendered + at) % 12, frames - at);
+        reference.render(a + 2 * at, grid);
+        at += grid;
+      }
+      rendered += frames;
+      batched.render(b, frames);
+      CHECK(std::memcmp(a, b, 2 * size_t(frames) * sizeof(float)) == 0);
+      CHECK(reference.position() == batched.position());
+      const float peak = reference.take_master_peak();
+      CHECK(peak == batched.take_master_peak());
+      high = std::max(high, peak);
+    }
+  }
+  CHECK(high > 0);
+}
+
 void test_pluck_string_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -6770,6 +6925,65 @@ void test_quiet_voices_come_back() {
     CHECK(peak_between(out, kRate, 0.5, 1.4) == 0);
     CHECK_MSG(peak_between(out, kRate, 1.6, 1.9) > 0.05f, "after the gap: %g", peak_between(out, kRate, 1.6, 1.9));
   }
+}
+
+void test_batches_wake_sleeping_voices() {
+  twill::Project p;
+  const int engines[] = {8, 13, 6, 3};
+  auto automate = [](twill::Clip& c, twill::ParamId id, float before, float after, Tick at) {
+    twill::Lane lane;
+    lane.param = id;
+    lane.set_point(0, before);
+    lane.set_point(at, before);
+    lane.set_point(at + 1, after);
+    c.lanes.push_back(lane);
+  };
+  for (int i = 0; i < 4; ++i) {
+    twill::Track t;
+    t.voices = 3;
+    t.macro.engine = engines[i];
+    t.macro.decay = 0.2f;
+    t.pan = float(i) * 0.5f - 0.75f;
+    if (i >= 2) {
+      t.tone.amp_mode = 1;
+      t.tone.decay = 0.3f;
+      t.tone.sustain = 0;
+    }
+    if (i == 3) {
+      t.tone.filter = twill::FilterType::LowPass;
+      t.mods[0].type = twill::ModType::Lfo;
+      t.mods[0].dest = twill::kParamDrive;
+      t.mods[1].type = twill::ModType::Lfo;
+      t.mods[1].dest = twill::kParamResonance;
+      t.mods[1].retrigger = false;
+    }
+    p.tracks.push_back(t);
+    twill::Clip& c = p.add_clip(i, 16 * Q);
+    c.notes = {note_at(0, 48, 14 * Q), note_at(0, 55, 14 * Q), note_at(i * 7, 60, 14 * Q), note_at(11 * Q + 5, 64, Q)};
+    if (i == 0) automate(c, twill::kParamLevel, 0, 1, 7 * Q + 31);
+    if (i == 1) automate(c, twill::kParamTimbre, 0.1f, 0.8f, 7 * Q + 31);
+    if (i >= 2) automate(c, twill::kParamSustain, 0, 1, 7 * Q + 31 + i * 40);
+    p.tracks[size_t(i)].arrangement.push_back(twill::Placement{0, c.id, 0, 16 * Q});
+  }
+  twill::Engine reference(16), batched(16);
+  reference.start_workers(0, nullptr, nullptr, true);
+  batched.start_workers(2, nullptr, nullptr, true);
+  for (auto* engine : {&reference, &batched}) {
+    engine->submit(twill::build_snapshot(p, 16, 1));
+    engine->play();
+  }
+  constexpr int frames = 960;
+  std::vector<float> a(size_t(8 * kRate) * 2), b(a.size());
+  int fewest = 16;
+  for (int at = 0; at < 8 * kRate; at += frames) {
+    for (int part = 0; part < frames; part += 12) reference.render(&a[size_t(at + part) * 2], 12);
+    batched.render(&b[size_t(at) * 2], frames);
+    if (at > 2 * kRate && at < 3 * kRate) fewest = std::min(fewest, batched.active_voices());
+    CHECK_MSG(std::memcmp(&a[size_t(at) * 2], &b[size_t(at) * 2], 2 * frames * sizeof(float)) == 0, "frame %d", at);
+  }
+  CHECK_MSG(fewest == 0, "%d voices rendered while silent", fewest);
+  CHECK(peak_between(b, kRate, 2, 3) < 1e-3f);
+  CHECK_MSG(peak_between(b, kRate, 4.5, 5) > 0.05f, "sustain raised: %g", peak_between(b, kRate, 4.5, 5));
 }
 
 void test_delay_sleep_matches_awake() {
@@ -8414,6 +8628,7 @@ int main(int argc, char** argv) {
       {"effects_sleep_and_wake", test_effects_sleep_and_wake},
       {"decayed_voice_stops_rendering", test_decayed_voice_stops_rendering},
       {"quiet_voices_come_back", test_quiet_voices_come_back},
+      {"batches_wake_sleeping_voices", test_batches_wake_sleeping_voices},
       {"delay_sleep_matches_awake", test_delay_sleep_matches_awake},
       {"master_compressor", test_master_compressor},
       {"master_limiter", test_master_limiter},
@@ -8439,6 +8654,8 @@ int main(int argc, char** argv) {
       {"worker_cpu_cap", test_worker_cpu_cap},
       {"subdivision_dispatch", test_subdivision_dispatch},
       {"subdivision_worker_plan", test_subdivision_worker_plan},
+      {"ui_stall_guard", test_ui_stall_guard},
+      {"ui_blocked_audio_yields", test_ui_blocked_audio_yields},
       {"safe_slot_queue", test_safe_slot_queue},
       {"worker_wake_after_idle", test_worker_wake_after_idle},
       {"delay_divisions", test_delay_divisions},
@@ -8462,6 +8679,7 @@ int main(int argc, char** argv) {
       {"pad_register_changes", test_pad_register_changes},
       {"main_output_continuity", test_main_output_continuity},
       {"pluck_batch_releases", test_pluck_batch_releases},
+      {"automated_batches", test_automated_batches},
       {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},

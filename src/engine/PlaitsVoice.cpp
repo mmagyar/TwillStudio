@@ -71,22 +71,21 @@ void PlaitsVoice::render_span(const MacroParams& p, float* out, bool repeat) {
   at_rate(sample_rate_, [&](auto dsp) { dsp.render_span(*this, p, out, nullptr, repeat); });
 }
 
-void PlaitsVoice::render_block(const MacroParams& p) {
-  at_rate(sample_rate_, [&](auto dsp) { dsp.render_block(*this, p); });
+void PlaitsVoice::render_block(const MacroParams& p, bool with_aux) {
+  at_rate(sample_rate_, [&](auto dsp) { dsp.render_block(*this, p, with_aux); });
 }
 
 void PlaitsVoice::render(const MacroParams& p, float* out, float* aux, int frames) {
-  if (frames == kBlockSize && block_pos_ == kBlockSize && out && aux) {
-    render_block(p);
-    for (int i = 0; i < kBlockSize; ++i) {
-      out[i] = block_out_[i];
-      aux[i] = block_aux_[i];
-    }
+  if (frames == kBlockSize && block_pos_ == kBlockSize && out) {
+    render_block(p, aux != nullptr);
+    for (int i = 0; i < kBlockSize; ++i) out[i] = block_out_[i];
+    if (aux)
+      for (int i = 0; i < kBlockSize; ++i) aux[i] = block_aux_[i];
     block_pos_ = kBlockSize;
     return;
   }
   for (int i = 0; i < frames; ++i) {
-    if (block_pos_ == kBlockSize) render_block(p);
+    if (block_pos_ == kBlockSize) render_block(p, aux != nullptr);
     if (out) out[i] = block_out_[block_pos_];
     if (aux) aux[i] = block_aux_[block_pos_];
     ++block_pos_;

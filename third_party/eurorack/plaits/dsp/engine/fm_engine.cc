@@ -109,14 +109,13 @@ void FMEngine::Render(
       float modulator = SinePM(
           modulator_phase_, modulator_fb * previous_sample_);
       float carrier = SinePM(carrier_phase_, amount * modulator);
-      float sub = SinePM(sub_phase_, amount * carrier * 0.25f);
+      if (aux) sub_downsampler.Accumulate(j, SinePM(sub_phase_, amount * carrier * 0.25f));
       ONE_POLE(previous_sample_, carrier, ScaleCoefficient(0.05f));
       carrier_downsampler.Accumulate(j, carrier);
-      sub_downsampler.Accumulate(j, sub);
     }
-    
+
     *out++ = carrier_downsampler.Read();
-    *aux++ = sub_downsampler.Read();
+    if (aux) *aux++ = sub_downsampler.Read();
   }
 }
 
