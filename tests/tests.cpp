@@ -7130,16 +7130,36 @@ void test_batches_wake_sleeping_voices() {
 
 void test_boosted_tails_fade_out() {
   constexpr float kFaint = 1.78e-4f;
-  for (bool automated : {false, true})
-    for (int source = 0; source < 4; ++source) {
+  enum Source { Pluck, HeldPluck, Delay, Reverb, SlowTail, PannedTail, Sample, Envelope };
+  enum Gain { Mix, Lanes, Boost };
+  twill::SampleData tone;
+  tone.channels = 1;
+  tone.frames = 4800;
+  for (int i = 0; i < tone.frames; ++i) tone.pcm.push_back(int16_t(std::lround(32000 * std::sin(i * 0.05235988))));
+  auto resolve = [&](const std::string&) { return &tone; };
+  for (int gain : {Mix, Lanes, Boost})
+    for (int source : {Pluck, HeldPluck, Delay, Reverb, SlowTail, PannedTail, Sample, Envelope}) {
       twill::Project p = make_project();
-      p.tracks[0].macro.engine = 8;
-      p.tracks[0].macro.decay = 0.1f;
-      p.tracks[0].level = 1;
-      p.loop = false;
-      p.clips[0].notes = {note_at(0, 45, source == 1 ? 50 * Q : Q / 4)};
-      if (source == 2) p.tracks[0].send_delay = 1;
-      if (source == 3) p.tracks[0].send_reverb = 1;
+      twill::Track& t = p.tracks[0];
+      t.macro.engine = 8;
+      t.macro.decay = source == SlowTail || source == PannedTail ? 0.7f : 0.1f;
+      t.level = 1;
+      p.clips[0].notes = {note_at(0, 45, source == HeldPluck ? 50 * Q : Q / 4)};
+      p.clips[0].notes[0].velocity = 127;
+      if (source == Delay) t.send_delay = 1;
+      if (source == Reverb) t.send_reverb = 1;
+      if (source == PannedTail) t.pan = -1;
+      if (source == Sample) {
+        t.instrument = twill::InstrumentType::Sampler;
+        t.sampler.sample = "tone";
+        t.sampler.loop = twill::LoopMode::Forward;
+        p.clips[0].notes[0].pitch = 60;
+      }
+      if (source == Envelope) t.tone.amp_mode = 1;
+      if (source == Sample || source == Envelope) {
+        t.tone.sustain = 1;
+        t.tone.release = 0.75f;
+      }
       p.mix.delay_feedback = 0.8f;
       p.mix.delay_time = 0.3f;
       p.mix.reverb_size = 0.3f;
@@ -7147,35 +7167,38 @@ void test_boosted_tails_fade_out() {
                                                        {twill::kParamCompRatio, 1.0f},
                                                        {twill::kParamMasterLevel, 1.5f}};
       for (auto [id, value] : loud) {
-        if (automated) {
+        if (gain == Lanes) {
           twill::Lane lane;
           lane.param = id;
           lane.set_point(0, value);
           p.clips[0].lanes.push_back(lane);
-        } else {
+        } else if (gain == Mix) {
           p.mix.set(id, value);
         }
       }
       twill::Engine e(16);
       e.set_output_boost_db(12);
-      e.submit(twill::build_snapshot(p, 16, 1));
+      e.submit(twill::build_snapshot(p, 16, 1, resolve));
       e.play();
       std::vector<float> out(size_t(30 * kRate) / 240 * 480);
       for (size_t at = 0; at < out.size(); at += 480) e.render(&out[at], 240);
       constexpr size_t kSilence = 4800, kBefore = 1920;
       size_t last = kSilence, zeros = 0;
-      for (size_t i = kSilence; i < out.size() && zeros < kSilence; ++i) {
-        zeros = out[i] == 0 ? zeros + 1 : 0;
-        if (!zeros) last = i + 1;
+      for (size_t i = kSilence; i < out.size() && zeros < kSilence; i += 2) {
+        const bool silent = out[i] == 0 && out[i + 1] == 0;
+        zeros = silent ? zeros + 2 : 0;
+        if (!silent) last = i + 2;
       }
-      CHECK_MSG(zeros == kSilence, "source %d never ends", source);
+      CHECK_MSG(zeros >= kSilence, "source %d gain %d never ends", source, gain);
+      CHECK_MSG(last > size_t(kRate) / 2, "source %d gain %d has no tail", source, gain);
       float low = 1, high = -1;
-      for (size_t i = (last - kBefore) / 2 * 2; i < last; i += 2) {
+      for (size_t i = last - kBefore; i < last; i += 2) {
         low = std::min(low, out[i]);
         high = std::max(high, out[i]);
       }
       const float peak = (high - low) / 2;
-      CHECK_MSG(peak < kFaint, "source %d automated %d: cut at %.1f dBFS", source, automated, 20 * std::log10(peak));
+      CHECK_MSG(peak < kFaint, "source %d gain %d: cut at %.1f dBFS after %.2f s", source, gain, 20 * std::log10(peak),
+                double(last) / 2 / kRate);
     }
 }
 
@@ -7220,6 +7243,41 @@ void test_sleeping_voice_wakes_on_the_grid() {
     CHECK_MSG(first == whole.size(), "stop %d: differs from frame %zu", stop, first / 2);
     CHECK(peak_between(whole, kRate, stop ? 4 : 6, stop ? 4.3 : 6.3) > 0.05f);
   }
+}
+
+void test_live_notes_start_on_the_grid() {
+  for (bool sleeping : {false, true})
+    for (bool audition : {false, true}) {
+      twill::Project p = make_project();
+      p.tracks[0].voices = 1;
+      p.tracks[0].macro.engine = 8;
+      p.tracks[0].macro.decay = 0.2f;
+      if (sleeping) p.clips[0].notes = {note_at(0, 60, 14 * Q)};
+      auto play = [&](std::vector<int> before, std::vector<int> after) {
+        twill::Engine e(1);
+        e.submit(twill::build_snapshot(p, 16, 1));
+        e.play();
+        std::vector<float> out;
+        auto advance = [&](int frames) {
+          out.resize(out.size() + 2 * size_t(frames));
+          e.render(&out[out.size() - 2 * size_t(frames)], frames);
+        };
+        for (int g = 0; g < 3 * kRate / 12; ++g) advance(12);
+        CHECK(e.active_voices() == 0);
+        for (int part : before) advance(part);
+        if (audition) e.audition(0, 67, 0.5f);
+        else e.live_note(0, 67, 100);
+        for (int part : after) advance(part);
+        for (int g = 0; g < kRate / 12; ++g) advance(12);
+        return out;
+      };
+      const std::vector<float> early = play({5}, {7}), whole = play({12}, {});
+      CHECK(early.size() == whole.size());
+      size_t first = 0;
+      while (first < whole.size() && whole[first] == early[first]) ++first;
+      CHECK_MSG(first == whole.size(), "sleeping %d audition %d: differs from frame %zu", sleeping, audition, first / 2);
+      CHECK(peak_between(whole, kRate, 3, 3.3) > 0.05f);
+    }
 }
 
 void test_delay_sleep_matches_awake() {
@@ -8896,6 +8954,7 @@ int main(int argc, char** argv) {
       {"batches_wake_sleeping_voices", test_batches_wake_sleeping_voices},
       {"boosted_tails_fade_out", test_boosted_tails_fade_out},
       {"sleeping_voice_wakes_on_the_grid", test_sleeping_voice_wakes_on_the_grid},
+      {"live_notes_start_on_the_grid", test_live_notes_start_on_the_grid},
       {"delay_sleep_matches_awake", test_delay_sleep_matches_awake},
       {"master_compressor", test_master_compressor},
       {"master_limiter", test_master_limiter},

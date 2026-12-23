@@ -328,7 +328,14 @@ class Engine {
     bool macro_valid = false;
     bool filter_valid = false;
   };
-  bool decayed(const Voice& v, const PreparedVoice& pc, bool ending) const;
+  bool decayed(const Voice& v, const PreparedVoice& pc, bool ending, float limit) const;
+  uint64_t grid_clock() const {
+#ifdef TWILL_VITA_DEV
+    return clock_ - grid_origin_;
+#else
+    return clock_;
+#endif
+  }
   void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {
     bool valid = false;
@@ -540,7 +547,7 @@ class Engine {
   std::unique_ptr<Effects> effects_;
   bool master_bypass_ = false;
   std::atomic<float> output_boost_{1.0f};
-  float post_gain_ = 1, excess_gain_ = 1;
+  float post_gain_ = 1, excess_gain_ = 1, envelope_floor_ = Adsr::kSilence;
   const SampleData* preview_ = nullptr;
   int preview_pos_ = 0;
   double preview_at_ = 0;

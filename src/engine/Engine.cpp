@@ -40,6 +40,7 @@ constexpr float kInaudibleLevel = 3.1623e-5f;
 constexpr float kDecayedCeiling = 3.1623e-4f;
 constexpr float kHighestResonanceGain = 20;
 constexpr float kPostGainRoom = 3.9811f;
+constexpr float kFaintestCut = 1.5849e-4f;
 constexpr float kLastBit = 1.0f / 32768;
 
 inline uint32_t hash_u32(uint32_t h, uint32_t v) {
@@ -719,6 +720,7 @@ bool Engine::start_sampler(Voice& v, const SnapTrack& t, const Note& n, int zone
 
 void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool legato, int zone) {
   const SnapTrack& t = snap_->tracks[size_t(track)];
+  const bool sounding = v.track >= 0 && !v.asleep && v.instrument == InstrumentType::Macro;
   v.track = track;
   v.cut_left = 0;
   v.instrument = t.instrument;
@@ -727,7 +729,8 @@ void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool 
   v.gate = gate;
   v.quiet = 0;
   v.settled = 0;
-  v.asleep = false;
+  v.asleep = !sounding && t.instrument == InstrumentType::Macro && grid_clock() % kSubBlock != 0;
+  if (!sounding) v.synth.realign();
   v.block_peak = 0;
   v.last_peak = 0;
   v.started = clock_;  // clock_ is the start of the current sub-block
@@ -1607,7 +1610,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
 #endif
 }
 
-bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending) const {
+bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending, float limit) const {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
   float ceiling = (uses_adsr ? v.env.loudest_level() : v.synth.loudest_gate_gain()) * v.gain * t.loudest_level * post_gain_;
@@ -1617,22 +1620,23 @@ bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending) const
     if (ending && t.resonance_moves) ceiling *= kHighestResonanceGain;
     else if (pc.filter.svf.r > 0) ceiling *= std::max(1.0f, 1 / pc.filter.svf.r);
   }
-  return ceiling <= kDecayedCeiling;
+  return ceiling <= limit;
 }
 
 void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at) {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
-  const bool inaudible = peak <= kLastBit || peak * v.gain * t.loudest_level * excess_gain_ < kInaudibleLevel;
+  const float level = peak * v.gain * t.loudest_level;
+  const bool inaudible = level * excess_gain_ < kInaudibleLevel || (peak <= kLastBit && decayed(v, pc, true, kFaintestCut));
   v.settled = inaudible ? v.settled + 1 : 0;
   if (v.gate > 0) {
     v.gate -= n;
     if (v.gate <= 0) release(v, at);
     else if (v.one_shot && v.env.idle()) v.track = -1;
-    else if (v.instrument == InstrumentType::Macro) v.asleep = v.settled > settle_blocks_ && decayed(v, pc, false);
+    else if (v.instrument == InstrumentType::Macro) v.asleep = v.settled > settle_blocks_ && decayed(v, pc, false, kDecayedCeiling);
     return;
   }
-  v.quiet = inaudible || (excess_gain_ <= 1 && peak < kQuietLevel) ? v.quiet + 1 : 0;
-  bool finished = v.settled > settle_blocks_ && decayed(v, pc, true);
+  v.quiet = inaudible || (peak < kQuietLevel && level * post_gain_ < kFaintestCut) ? v.quiet + 1 : 0;
+  bool finished = v.settled > settle_blocks_ && decayed(v, pc, true, kDecayedCeiling);
   if (v.instrument == InstrumentType::Sampler) finished |= v.done || v.env.idle();
   else if (pc.tone.amp_mode == 1) finished |= v.env.idle();
   else finished |= v.quiet > quiet_blocks_;
@@ -1750,7 +1754,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     if (gains_move && j > first) set_gains(j);
     const uint64_t voice_clock = clock_ + uint64_t(j * n);
     if (v.asleep && (v.cut_left > 0 || !grid_start ||
-                     (v.gate > 0 && decayed(v, pc, false) && v.params.engine == macro.engine))) {
+                     (v.gate > 0 && decayed(v, pc, false, kDecayedCeiling) && v.params.engine == macro.engine))) {
       out.tl = -1;
       v.last_peak = 0;
       if (v.cut_left > 0) {
@@ -1759,7 +1763,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       }
       if (grid_start) {
         v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
-        if (tone.amp_mode == 1) v.env.advance(tone, kSubBlock, float(sample_rate_));
+        if (tone.amp_mode == 1) v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor_);
       }
       if (v.gate > 0) {
         v.gate -= n;
@@ -1778,7 +1782,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     float env_from = 1, env_to = 1;
     const bool use_adsr = v.instrument == InstrumentType::Sampler || tone.amp_mode == 1;
     if (use_adsr && grid_start) {
-      env_from = v.env.advance(tone, kSubBlock, float(sample_rate_));
+      env_from = v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor_);
       env_to = v.env.level();
     } else if (use_adsr) {
       env_from = env_to = v.env.level();
@@ -2761,6 +2765,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
   post_gain_ = std::max(1.0f, snap_->loudest_master_gain * output_boost_.load(std::memory_order_relaxed));
   excess_gain_ = std::max(1.0f, post_gain_ / kPostGainRoom);
   effects_->set_excess_gain(excess_gain_);
+  envelope_floor_ = std::min(Adsr::kSilence, kFaintestCut / post_gain_);
   const bool playing = playing_.load();
   const double tps = tempo() * kTicksPerQuarter / (60.0 * sample_rate_);
   const float glide_step = glide_step_;
@@ -2780,11 +2785,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     // A callback can end partway through a grid block; the rest of it comes next callback. Work
     // that happens once per block runs at its start (grid_start) or end (grid_end) only, so a
     // split block behaves exactly like a whole one.
-#ifdef TWILL_VITA_DEV
-    const auto grid_clock = clock_ - grid_origin_;
-#else
-    const auto grid_clock = clock_;
-#endif
+    const uint64_t grid_clock = this->grid_clock();
     const int n = std::min(int(kSubBlock - grid_clock % kSubBlock), frames - pos);
     const bool grid_start = grid_clock % kSubBlock == 0;
     const bool grid_end = (grid_clock + uint64_t(n)) % kSubBlock == 0;

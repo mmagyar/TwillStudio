@@ -41,6 +41,7 @@ PlaitsVoice::~PlaitsVoice() {
 }
 
 float PlaitsVoice::loudest_gate_gain() const {
+  if (gate_ && (retrigger_ || !rendered_high_)) return 1;
   return at_rate(sample_rate_, [&](auto dsp) { return dsp.loudest_gate_gain(*this); });
 }
 
