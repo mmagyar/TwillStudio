@@ -6690,6 +6690,126 @@ double level_db(const std::vector<float>& st, int rate, double from, double to) 
   return 10 * std::log10(sum / double(std::max<size_t>(1, n)));
 }
 
+void test_decayed_voice_stops_rendering() {
+  for (int engine : {6, 8, 13}) {
+    twill::Project p = make_project();
+    p.tracks[0].macro.engine = engine;
+    p.tracks[0].macro.decay = 0.2f;
+    p.clips[0].notes = {note_at(0, 60, 16 * Q), note_at(12 * Q, 67, Q)};
+    twill::Engine e(16);
+    e.submit(twill::build_snapshot(p, 16, 1));
+    e.play();
+    std::vector<float> out(size_t(8 * kRate) * 2);
+    int early = -1, late = -1;
+    for (int at = 0; at < 8 * kRate; at += 240) {
+      e.render(&out[size_t(at) * 2], 240);
+      if (at == kRate / 5) early = e.active_voices();
+      if (at == 11 * kRate / 2) late = e.active_voices();
+    }
+    CHECK_MSG(early == 1, "engine %d: %d voices", engine, early);
+    CHECK_MSG(late == 0, "engine %d: %d voices", engine, late);
+    const float first = peak_between(out, kRate, 0, 0.3), second = peak_between(out, kRate, 6, 6.3);
+    CHECK_MSG(second > first * 0.5f, "engine %d: %g then %g", engine, first, second);
+  }
+}
+
+void test_quiet_voices_come_back() {
+  {
+    twill::Project p = make_project();
+    p.tracks[0].tone.amp_mode = 1;
+    p.tracks[0].tone.decay = 0.4f;
+    twill::Lane sustain;
+    sustain.param = twill::kParamSustain;
+    sustain.set_point(0, 0);
+    sustain.set_point(8 * Q, 0);
+    sustain.set_point(8 * Q + 1, 1);
+    p.clips[0].lanes = {sustain};
+    p.clips[0].notes = {note_at(0, 60, 16 * Q)};
+    const std::vector<float> out = render(p, 7);
+    CHECK_MSG(peak_between(out, kRate, 3, 3.9) < 1e-4f, "%g", peak_between(out, kRate, 3, 3.9));
+    CHECK_MSG(peak_between(out, kRate, 6, 7) > 0.05f, "sustain raised: %g", peak_between(out, kRate, 6, 7));
+  }
+  {
+    twill::Project p = make_project();
+    p.tracks[0].macro.decay = 1;
+    twill::Lane level;
+    level.param = twill::kParamLevel;
+    level.set_point(0, 0);
+    level.set_point(4 * Q, 0);
+    level.set_point(4 * Q + 1, 1);
+    p.clips[0].lanes = {level};
+    p.clips[0].notes = {note_at(0, 60, 16 * Q)};
+    const std::vector<float> out = render(p, 4);
+    CHECK(peak_between(out, kRate, 0.5, 1.9) < 1e-6f);
+    CHECK_MSG(peak_between(out, kRate, 2.1, 2.5) > 0.02f, "level raised: %g", peak_between(out, kRate, 2.1, 2.5));
+  }
+  {
+    twill::Project p = make_project();
+    p.tracks[0].tone.amp_mode = 1;
+    p.tracks[0].tone.attack = 1;
+    p.tracks[0].level = 0.1f;
+    p.clips[0].notes = {note_at(0, 60, 16 * Q)};
+    p.clips[0].notes[0].velocity = 2;
+    const std::vector<float> out = render(p, 7);
+    const float early = peak_between(out, kRate, 1.5, 2), late = peak_between(out, kRate, 5.5, 6);
+    CHECK_MSG(late > 2.5f * early && early > 0, "slow attack: %g then %g", early, late);
+  }
+  auto sample = std::make_shared<twill::SampleData>();
+  sample->channels = 1;
+  sample->frames = 2 * kRate;
+  sample->source_rate = kRate;
+  for (int i = 0; i < sample->frames; ++i)
+    sample->pcm.push_back(i < kRate / 5 || i > 3 * kRate / 2 ? int16_t(16000 * std::sin(0.05 * i)) : int16_t(0));
+  for (Tick length : {Q / 2, 8 * Q}) {
+    twill::Project p = make_project();
+    p.tracks[0].instrument = twill::InstrumentType::Sampler;
+    p.tracks[0].sampler.sample = "gap";
+    p.tracks[0].tone.release = 1;
+    p.clips[0].notes = {note_at(0, 60, length)};
+    const std::vector<float> out = render_at(kRate, p, 2, nullptr, sample.get());
+    CHECK(peak_between(out, kRate, 0.5, 1.4) == 0);
+    CHECK_MSG(peak_between(out, kRate, 1.6, 1.9) > 0.05f, "after the gap: %g", peak_between(out, kRate, 1.6, 1.9));
+  }
+}
+
+void test_delay_sleep_matches_awake() {
+  twill::Effects sleeping, awake;
+  twill::MixSettings mix;
+  mix.delay_feedback = 0.3f;
+  constexpr int frames = 240;
+  std::vector<float> none(2 * frames, 0.0f), in(2 * frames), faint(2 * frames), a(2 * frames), b(2 * frames);
+  std::vector<float> slept_peaks, awake_peaks;
+  int slept = 0;
+  for (int block = 0; block < 6000; ++block) {
+    const bool burst = block % 1700 == 0;
+    mix.delay_time = block < 380 ? 0.375f : block < 3000 ? 1.0f : 0.25f;
+    for (int i = 0; i < 2 * frames; ++i) {
+      in[size_t(i)] = burst ? 0.5f * std::sin(0.1f * float(i / 2)) : 0;
+      faint[size_t(i)] = in[size_t(i)] + 1e-12f;
+      a[size_t(i)] = b[size_t(i)] = 0;
+    }
+    slept += !sleeping.add_delay(mix, 120, in.data(), a.data(), frames, 4);
+    awake.add_delay(mix, 120, faint.data(), b.data(), frames, 4);
+    float peak_a = 0, peak_b = 0;
+    for (int i = 0; i < 2 * frames; ++i) {
+      peak_a = std::max(peak_a, std::fabs(a[size_t(i)]));
+      peak_b = std::max(peak_b, std::fabs(b[size_t(i)]));
+    }
+    slept_peaks.push_back(peak_a);
+    awake_peaks.push_back(peak_b);
+  }
+  CHECK_MSG(slept > 1000, "asleep for %d of 6000 blocks", slept);
+  auto follows = [](const std::vector<float>& x, const std::vector<float>& y) {
+    int wrong = 0;
+    for (size_t i = 1; i + 1 < x.size(); ++i)
+      wrong += x[i] > 1.1f * std::max(y[i - 1], std::max(y[i], y[i + 1])) + 1e-4f;
+    return wrong;
+  };
+  CHECK(*std::max_element(awake_peaks.begin(), awake_peaks.end()) > 0.1f);
+  CHECK_MSG(follows(slept_peaks, awake_peaks) == 0, "%d blocks only when slept", follows(slept_peaks, awake_peaks));
+  CHECK_MSG(follows(awake_peaks, slept_peaks) == 0, "%d blocks lost", follows(awake_peaks, slept_peaks));
+}
+
 double pitch_near(const std::vector<float>& st, int rate, double from, double seconds, double near_hz) {
   const int start = int(from * rate), n = int(seconds * rate), centre = int(10 * rate / near_hz);
   std::vector<double> match;
@@ -8292,6 +8412,9 @@ int main(int argc, char** argv) {
       {"fast_tanh", test_fast_tanh},
       {"dry_span_wake", test_dry_span_wake},
       {"effects_sleep_and_wake", test_effects_sleep_and_wake},
+      {"decayed_voice_stops_rendering", test_decayed_voice_stops_rendering},
+      {"quiet_voices_come_back", test_quiet_voices_come_back},
+      {"delay_sleep_matches_awake", test_delay_sleep_matches_awake},
       {"master_compressor", test_master_compressor},
       {"master_limiter", test_master_limiter},
       {"golden_render", test_golden_render},

@@ -15,7 +15,8 @@ namespace twill {
 
 namespace {
 constexpr int kChorusFrames = 4096;  // 85 ms at 48 kHz
-constexpr int kDelaySeconds = 8;     // a bar of 4/4 down to 30 BPM (longer ones are held to it)
+constexpr float kInaudibleReturn = 3.1623e-5f;
+constexpr int kDelaySeconds = 8;    // a bar of 4/4 down to 30 BPM (longer ones are held to it)
 
 void shelf_or_peak(float* b, float* a, int kind, float freq, float gain_db, float rate) {
   // RBJ cookbook: kind 0 low shelf, 1 peak (Q 0.7), 2 high shelf.
@@ -350,7 +351,7 @@ bool silent(const float* x, int n) {
 
 bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids) {
   if (m.eq_low != 0 || m.eq_mid != 0 || m.eq_high != 0 || m.comp_threshold > 0 ||
-      chorus_quiet_ <= kChorusFrames || reverb_quiet_ < int(rate_.hz) || reverb_lofi_ != m.reverb_lofi ||
+      chorus_quiet_ <= kChorusFrames || !reverb_asleep() || reverb_lofi_ != m.reverb_lofi ||
       (!delay_pristine_ && !delay_asleep_)) return false;
   const int kDelayFrames = rate_.delay_frames;
   const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
@@ -362,16 +363,10 @@ bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, in
   for (int i = 0; i < grids; ++i) {
     chorus_phase_ += step;
     if (chorus_phase_ >= 1.0f) chorus_phase_ -= 1.0f;
-    if (delay_quiet_ <= kDelayFrames) delay_quiet_ += frames;
-    else if (!delay_asleep_) {
-      delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;
-      delay_asleep_ = true;
-    }
   }
+  skip_delay(frames * grids);
   chorus_quiet_ = std::min(chorus_quiet_ + frames * grids, 1 << 30);
   chorus_pos_ = (chorus_pos_ + frames * grids) % kChorusFrames;
-  delay_pos_ += frames * grids;
-  while (delay_pos_ >= kDelayFrames) delay_pos_ -= kDelayFrames;
   return true;
 }
 
@@ -384,8 +379,8 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
 
 int Effects::sounding(const float* chorus_in, const float* delay_in, const float* reverb_in, int n) const {
   return int(chorus_quiet_ <= kChorusFrames || !silent(chorus_in, n)) +
-         int((!delay_pristine_ && delay_quiet_ <= rate_.delay_frames) || !silent(delay_in, n)) +
-         int(reverb_quiet_ < int(rate_.hz) || !silent(reverb_in, n));
+         int((!delay_pristine_ && !delay_asleep_) || !silent(delay_in, n)) +
+         int(!reverb_asleep() || !silent(reverb_in, n));
 }
 
 void Effects::add_returns(const float* chorus, const float* delay, const float* reverb, float* out, int n) {
@@ -478,6 +473,18 @@ bool Effects::add_chorus(const MixSettings& m, const float* chorus_in, float* ou
   return true;
 }
 
+void Effects::skip_delay(int frames) {
+  const bool clear = !delay_pristine_ && delay_quiet_ <= rate_.delay_frames;
+  delay_quiet_ = std::min(delay_quiet_ + frames, 1 << 30);
+  while (frames > 0) {
+    const int run = std::min(frames, rate_.delay_frames - delay_pos_);
+    if (clear) std::fill_n(delay_buf_.data() + 3 * delay_pos_, 3 * run, 0.0f);
+    delay_pos_ += run;
+    if (delay_pos_ == rate_.delay_frames) delay_pos_ = 0;
+    frames -= run;
+  }
+}
+
 bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in, float* out, int n, float bar_beats) {
   // Delay: the time a division of the beat, smoothed so changes glide. The first echo is in the
   // centre; from the second they ping-pong, left then right, as far apart as the width says (0: all
@@ -485,27 +492,23 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
   {
     const int kDelayFrames = rate_.delay_frames;
     const float glide = rate_.delay_glide, damping = rate_.delay_damping;
-    const auto skip = [&] {
-      delay_pos_ += n;
-      while (delay_pos_ >= kDelayFrames) delay_pos_ -= kDelayFrames;
-    };
     const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
     const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * rate_.hz);
     if (delay_time_ <= 0) delay_time_ = target;
     const float fb = m.delay_feedback * 0.9f;
     const bool in_silent = silent(delay_in, n);
     if (!in_silent) delay_pristine_ = false;
+    const int quiet_needed = delay_pristine_ ? kDelayFrames : int(std::max(delay_time_, target)) + n + 2;
     if (delay_pristine_ && delay_time_ == target && delay_quiet_ <= kDelayFrames) {
-      skip();
-      delay_quiet_ += n;
+      skip_delay(n);
       return false;
-    } else if (in_silent && delay_quiet_ > kDelayFrames) {
-      if (!delay_asleep_) {  // what's left in the ring is below -140 dB (not cleared: 4.6 MB is a while
-        delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;  // on the audio thread, and it can't be heard)
+    } else if (in_silent && delay_quiet_ > std::min(quiet_needed, kDelayFrames)) {
+      if (!delay_asleep_) {
+        delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;
         delay_asleep_ = true;
       }
       if (target != delay_time_) delay_time_ += (target - delay_time_) * (1 - std::pow(1 - glide, float(n)));
-      skip();
+      skip_delay(n);
       return false;
     } else {
       delay_asleep_ = false;
@@ -550,21 +553,20 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
         out[2 * i + 1] += tap[0] * kCentre + mid * sum - side * diff;
         if (++delay_pos_ == kDelayFrames) delay_pos_ = 0;
       }
-      delay_quiet_ = loudest < 1e-7f ? std::min(delay_quiet_ + n, 1 << 30) : 0;
+      delay_quiet_ = loudest < kInaudibleReturn ? std::min(delay_quiet_ + n, 1 << 30) : 0;
     }
   }
   return true;
 }
 
 bool Effects::add_reverb(const MixSettings& m, const float* reverb_in, float* out, int n) {
-  // Reverb: asleep a second after its input stopped and its tail fell below -120 dB.
   {
     if (m.reverb_lofi != reverb_lofi_) {  // the other one starts empty, not with an old tail
       reverb_lofi_ = m.reverb_lofi;
       with_reverb([](auto& r, auto* mem) { init_reverb(r, mem); });
     }
     if (!silent(reverb_in, n)) reverb_quiet_ = 0;
-    if (reverb_quiet_ < int(rate_.hz)) {
+    if (!reverb_asleep()) {
       clouds::FloatFrame* frames = reinterpret_cast<clouds::FloatFrame*>(reverb_frames_.data());
       for (int i = 0; i < n; ++i) frames[i] = clouds::FloatFrame{reverb_in[2 * i], reverb_in[2 * i + 1]};
       with_reverb([&](auto& r, auto*) {
@@ -589,7 +591,7 @@ bool Effects::add_reverb(const MixSettings& m, const float* reverb_in, float* ou
         out[2 * i + 1] += frames[i].r;
         loudest = std::max(loudest, std::max(std::fabs(frames[i].l), std::fabs(frames[i].r)));
       }
-      if (loudest < 1e-6f) reverb_quiet_ += n;
+      if (loudest < kInaudibleReturn) reverb_quiet_ += n;
       else reverb_quiet_ = 0;
       return true;
     }

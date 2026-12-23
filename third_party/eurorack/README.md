@@ -19,6 +19,8 @@ it; each `PlaitsVoice` keeps its own and puts it in place while it renders. And 
 (`ChiptuneEngine::restart_arpeggio()`, reached through `Voice::chiptune_engine()`), so that each note
 begins on its own pitch. Upstream, every trigger steps the arpeggio on from wherever it was.
 
+`Voice::loudest_gate_gain()` and `LPGEnvelope::loudest_gain()` report the most the low-pass gate can still let through, so the engine can stop rendering a decayed voice.
+
 A third change lets `plaits/dsp/` run at 24 and 32 kHz. The build compiles those sources again for each
 rate with `PLAITS_SAMPLE_RATE` set and `src/engine/PlaitsRate.h` included first, which renames the
 namespace to `plaits_24000` or `plaits_32000`. `plaits/resources.cc`, its tables and `stmlib/` are

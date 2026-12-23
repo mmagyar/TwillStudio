@@ -175,6 +175,8 @@ class Effects {
   template <typename Fn>
   void with_reverb(Fn&& fn);
   void update_eq(const MixSettings& m);
+  void skip_delay(int frames);
+  bool reverb_asleep() const { return reverb_quiet_ >= int(rate_.hz * 0.5f); }
   const Rate rate_;
   float comp_gr_db_ = 0;  // current gain reduction, dB (positive)
   // Master level and limiter.
@@ -202,10 +204,10 @@ class Effects {
   int delay_pos_ = 0;
   float delay_lp_[3] = {};
   float delay_time_ = 0;           // smoothed, in samples
-  int delay_quiet_ = 0;            // frames since it last wrote anything above -140 dB
+  int delay_quiet_ = 0;            // frames since it last wrote anything above -90 dB
   bool delay_asleep_ = false;
   bool delay_pristine_ = true;
-  alignas(64) int reverb_quiet_ = 0;           // frames since it last had input or played above -120 dB
+  alignas(64) int reverb_quiet_ = 0;           // frames since it last had input or played above -90 dB
   // The reverb, clean and Lo-fi (MixSettings::reverb_lofi), each built in zeroed memory: it reads
   // some of its state before setting it. Switching clears the one switched to.
   struct Reverbs;
