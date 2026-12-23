@@ -40,6 +40,11 @@ PlaitsVoice::~PlaitsVoice() {
   at_rate(sample_rate_, [&](auto dsp) { dsp.destroy(*this); });
 }
 
+float PlaitsVoice::loudest_gate_gain() const {
+  if (gate_ && (retrigger_ || !rendered_high_)) return 1;
+  return at_rate(sample_rate_, [&](auto dsp) { return dsp.loudest_gate_gain(*this); });
+}
+
 #ifdef TWILL_VITA_NEON
 int PlaitsVoice::string_reject_reason() {
   return at_rate(sample_rate_, [&](auto dsp) { return dsp.string_reject_reason(*this); });

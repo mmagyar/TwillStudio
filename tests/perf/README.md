@@ -152,9 +152,9 @@ Each tape line is the deterministic cost estimate from a preceding unmeasured id
   with 600 completions and 600 distinct `(batch, job)` pairs. Balanced batches finish in 4 ticks,
   serial batches in 1,500 ticks and single jobs in 7 ticks.
 - `demo-costs.txt` is the frozen cost tape for Demo bars 5–8: 460,800 stereo frames rendered in 1,024-frame
-  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 19,164 jobs.
-  Reference cost is 1,539,979 ticks with maximum batch 4,250; candidate cost is 1,412,210 ticks with maximum
-  batch 3,910. The tape must be at most the reference total.
+  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 18,319 jobs.
+  Reference cost is 1,403,644 ticks with maximum batch 3,910; candidate cost is 1,287,660 ticks with maximum
+  batch 3,655. The tape must be at most the reference total.
 - The cost estimate gives a sampler weight 1 and a macro voice weight 9, 7, 6, 3, 2 or 2 for engines
   19, 6, 13, 8, 11 or any other engine, multiplied by the grid batch size and floored at 1.
 - The Demo render also runs without helpers and must produce the same sample buffer.
@@ -245,7 +245,7 @@ The master render has no instruction limit because the host path does not build 
 track voice counts, levels, pans, sends and master processing, and enables every track.
 The case renders 921,600 frames in 900 blocks of 1,024 frames at 48 kHz stereo through the production `Engine`.
 It requires six model-19 macro tracks with note events and nonzero audio on every track, zero non-Pluck engine events,
-297 note-on events, and the full master digest `fnv1a64:da608401c403347a` in `pluck-song-expected.txt`.
+297 note-on events, and the full master digest `fnv1a64:62bb7a2f60956599` in `pluck-song-expected.txt`.
 The output contains the header and all 921,600 stereo frames, like `pluck-master`; the reference output digest is
 `sha256:d2c1bfa42bd4f00cce02e72fd329b992de5a141c39bf0829a3abbe2271ef7fb0`.
 Elapsed time is excluded from this deterministic case and from its canonical result; hardware timing is reported separately.
@@ -415,8 +415,8 @@ The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a0
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for every Chords budget.
 
 `chords-demo` renders the full eight-bar Demo loop (921,600 frames) and a following 1,024-frame block through the production host `Engine`.
-It checks the frozen header and master digest `fnv1a64:7d4ec0e6513be4e1` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
-The case output file digest is `sha256:3e232d0661e489b20a61b60807a5df47f80a7a5b0b24b76e177d5a8da7a2317e`.
+It checks the frozen header and master digest `fnv1a64:55ee1e9ac0908f13` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
+The case output file digest is `sha256:921d12f3fea36299082597542d5a7a716f01d1551f6df62daf08e045e9318d44`.
 
 ## The rank 18 cases
 
@@ -743,7 +743,7 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | One lost formatted event | The first formatted stage line is removed after formatting | `counters.trace_events_lost` 0 → 1 and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
-| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,412,210 → 1,527,514, `counters.demo_batch_max_ticks` 3,910 → 4,335, `counters.demo_claims` 12,529 → 9,034, and the output digest |
+| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,287,660 → 1,403,110, `counters.demo_batch_max_ticks` 3,655 → 3,995, `counters.demo_claims` 12,564 → 8,894, and the output digest |
 | Missing demo cost tape | Rank 01 demo cost path absent | `inputs.demo_costs` expected hash, actual `missing` |
 | Altered pluck sample | One low bit flipped in the Pluck host output | `output_digest` differs from the reference |
 | Altered master sample | One low bit flipped in the Demo master output | `output_digest` differs from the reference |
@@ -812,17 +812,19 @@ The reference file of each case also pins its input hashes:
 | `references/00/audio-kernel.json` | `7bf65cd7e278bcb3bfde8023637f97970bd6b350d056a57404a432e83a0f8016` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
-| `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
+| `references/01/dispatch.json` | `4bc1d268a6e2bb7024a7684b5957008c7dfd4d91bec7d3affab4c27e37ff397d` |
 | `references/01/subdivision.json` | `5031cf5f26990b4b7785876bbca63e17777b5f7786e84992bd24f911c20093f9` |
 | `references/02/pluck.json` | `2dfda6d2ce14db0efa266d6d6b629e9d99ec3469a030f41125bf16b000a63524` |
-| `references/02/pluck-master.json` | `a6cb40a1fab500025f4c28893351e12b1ce54fc801866ba830ffa298ea6dcf24` |
-| `references/02/pluck-song.json` | `0fa58bd14ee12f2ef029e0113ce71d375f13b5e64742ce9bdeccba12199b8fa9` |
+| `references/02/pluck-master.json` | `ea2c730eceecfd927e0c5e85a0731aaa3f03c5ab7c0a9b3b368dd9347f90cfda` |
+| `references/02/pluck-song.json` | `7187c2ef7105fc857977098dd3e276f883b98a3a65c8da0b68316c28aebedc2f` |
+| `references/03/pad.json` | `5ccf6fed8469305fb651972222c3f69c37009e0848d0907801c71a148d6c5893` |
 | `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
-| `references/04/chords-demo.json` | `abbf74142482d83d2965c42dda2877a303fc8bef2926bfeadbac4134192bc1d2` |
+| `references/04/chords-demo.json` | `65c935db3abd389175a03677dbb3af411569c86aacc48fdfc408e5950a5567cc` |
+| `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
-| `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
-| `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
+| `references/17/realtime-audio.json` | `b4e2669c2697e3beb6cd66e123dca2a53fac4495c0550b753eabc9248799014d` |
+| `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
 | `references/18/kernel-bounds.json` | `9c9d7be290e5fd9af79bbff7fdb9d25a2fc2b81759d5cb48eec2a752fef4eae1` |

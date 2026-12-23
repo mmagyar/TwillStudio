@@ -95,6 +95,7 @@ class Effects {
   // look-ahead peak limiter with its ceiling at -0.3 dBFS, or with the limiter off, a tanh soft
   // clip. Either way the audio is delayed by kLimiterDelay frames, so switching doesn't jump.
   // `boost` multiplies the master level, before the limiter (the device's output boost).
+  void set_excess_gain(float gain) { inaudible_return_ = kInaudibleReturn / gain; }
   static constexpr int kLimiterDelay = 64;  // 1.3 ms at 48 kHz, 2.7 ms at 24 kHz
   static constexpr float kCeiling = 0.966f;
   void master_out(const MixSettings& m, float* io, int n, float boost = 1);
@@ -175,7 +176,11 @@ class Effects {
   template <typename Fn>
   void with_reverb(Fn&& fn);
   void update_eq(const MixSettings& m);
+  void skip_delay(int frames);
+  bool reverb_asleep() const { return reverb_quiet_ >= int(rate_.hz * 0.5f); }
   const Rate rate_;
+  static constexpr float kInaudibleReturn = 3.1623e-5f;
+  float inaudible_return_ = kInaudibleReturn;
   float comp_gr_db_ = 0;  // current gain reduction, dB (positive)
   // Master level and limiter.
   float master_gain_ = -1;                 // smoothed; -1 until the first block
@@ -202,10 +207,10 @@ class Effects {
   int delay_pos_ = 0;
   float delay_lp_[3] = {};
   float delay_time_ = 0;           // smoothed, in samples
-  int delay_quiet_ = 0;            // frames since it last wrote anything above -140 dB
+  int delay_quiet_ = 0;            // frames since it last wrote anything above -90 dB
   bool delay_asleep_ = false;
   bool delay_pristine_ = true;
-  alignas(64) int reverb_quiet_ = 0;           // frames since it last had input or played above -120 dB
+  alignas(64) int reverb_quiet_ = 0;           // frames since it last had input or played above -90 dB
   // The reverb, clean and Lo-fi (MixSettings::reverb_lofi), each built in zeroed memory: it reads
   // some of its state before setting it. Switching clears the one switched to.
   struct Reverbs;

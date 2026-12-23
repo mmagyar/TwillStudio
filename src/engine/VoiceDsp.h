@@ -50,9 +50,12 @@ class Adsr {
   }
   bool idle() const { return stage_ == kIdle; }
   float level() const { return level_; }
+  float loudest_level() const { return stage_ == kDuck || stage_ == kAttack ? 1.0f : level_; }
+
+  static constexpr float kSilence = 1e-4f;
 
   // Advances `n` samples; returns the level at the start of the block (ramp from it to level()).
-  float advance(const ToneSettings& t, int n, float sample_rate) {
+  float advance(const ToneSettings& t, int n, float sample_rate, float silence = kSilence) {
     const float start = level_;
     const float dt = n / sample_rate;
     switch (stage_) {
@@ -108,7 +111,7 @@ class Adsr {
           release_k_ = std::exp(-4.6f * dt / seconds);
         }
         level_ *= release_k_;
-        if (level_ < 1e-4f) {
+        if (level_ < silence) {
           level_ = 0;
           stage_ = kIdle;
           force_release_ = 0;

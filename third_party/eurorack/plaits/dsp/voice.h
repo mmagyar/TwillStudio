@@ -225,6 +225,7 @@ class Voice {
   }
   // Twill Studio: the chiptune engine, to restart its arpeggio at each note.
   ChiptuneEngine& chiptune_engine() { return chiptune_engine_; }
+  float loudest_gate_gain() const { return lpg_envelope_.loudest_gain(); }
 
   void Render(
       const Patch& patch,

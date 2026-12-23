@@ -198,7 +198,11 @@ class Engine {
     float glide_note = 60;     // the pitch, sliding towards pitch_target when gliding
     float pitch_target = 60;
     int quiet = 0;             // consecutive quiet grid blocks after release
+    int settled = 0;
+    bool asleep = false;
     float block_peak = 0;      // loudest sample so far in the current grid block
+    float block_low = 0, block_high = 0;
+    float residue_low = 0, residue_high = 0;
     float last_peak = 0;       // the loudest sample in the last whole grid block
     // Sampler.
     const SampleData* sample = nullptr;
@@ -326,6 +330,17 @@ class Engine {
     bool macro_valid = false;
     bool filter_valid = false;
   };
+  bool decayed(const Voice& v, const PreparedVoice& pc, bool ending, float limit) const;
+  uint64_t grid_clock() const {
+#ifdef TWILL_VITA_DEV
+    return clock_ - grid_origin_;
+#else
+    return clock_;
+#endif
+  }
+  void watch_residue(Voice& v, const VoiceOut& out, float gain, int n, bool grid_start);
+  bool leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const;
+  void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {
     bool valid = false;
     uint32_t hash = 0;
@@ -454,6 +469,7 @@ class Engine {
   const int sample_rate_;
   const int cut_samples_;  // 5 ms
   const int quiet_blocks_;
+  const int settle_blocks_;
   const uint64_t ring_samples_;
   const double sample_step_;
   const float glide_step_;
@@ -535,6 +551,7 @@ class Engine {
   std::unique_ptr<Effects> effects_;
   bool master_bypass_ = false;
   std::atomic<float> output_boost_{1.0f};
+  float post_gain_ = 1, excess_gain_ = 1, envelope_floor_ = Adsr::kSilence;
   const SampleData* preview_ = nullptr;
   int preview_pos_ = 0;
   double preview_at_ = 0;

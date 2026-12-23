@@ -7,6 +7,22 @@
 
 namespace twill {
 
+namespace {
+constexpr float kLowestLiveLevel = 0.25f;
+
+void note_movement(SnapTrack& t, ParamId id) {
+  if (id == kParamLevel) t.loudest_level = 1;
+  t.drive_moves |= id == kParamDrive;
+  t.resonance_moves |= id == kParamResonance;
+}
+
+float master_gain(const MixSettings& m) {
+  const float eq = 12 * (std::max(0.0f, m.eq_low) + std::max(0.0f, m.eq_mid) + std::max(0.0f, m.eq_high));
+  const float makeup = m.comp_threshold > 0 ? comp_makeup_db(m.comp_threshold, m.comp_ratio) : 0;
+  return m.master * std::pow(10.0f, (eq + makeup) / 20);
+}
+}
+
 void SnapSampler::set(ParamId id, float v) {
   SamplerSettings s;
   s.mode = mode, s.root = root, s.fine = fine, s.start = start, s.end = end, s.loop = loop;
@@ -55,6 +71,7 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
   };
 
   const int n = std::min<int>(int(p.tracks.size()), max_tracks);
+  MixSettings loudest = p.mix;
   bool any_solo = false;
   for (int i = 0; i < n; ++i) any_solo |= p.tracks[i].solo;
   for (int i = 0; i < n; ++i) {
@@ -125,6 +142,7 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
         }
     }
     st.level = t.level;
+    st.loudest_level = std::max(t.level, kLowestLiveLevel);
     st.pan = t.pan;
     st.send_chorus = t.send_chorus;
     st.send_delay = t.send_delay;
@@ -143,11 +161,19 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
       const SnapClip* c = snap_clip(pl.clip_id);
       if (!c || pl.length <= 0) continue;
       st.placements.push_back(SnapPlacement{pl.start, pl.length, pl.offset, c});
+      for (const Lane& l : c->lanes) {
+        note_movement(st, l.param);
+        if (l.param < kParamMasterLevel) continue;
+        for (const LanePoint& point : l.points) loudest.set(l.param, std::max(loudest.get(l.param), point.value));
+      }
     }
+    for (const Modulator& m : st.mods)
+      if (m.type != ModType::Off) note_movement(st, m.dest);
     std::sort(st.placements.begin(), st.placements.end(),
               [](const SnapPlacement& a, const SnapPlacement& b) { return a.start < b.start; });
     s->tracks.push_back(std::move(st));
   }
+  s->loudest_master_gain = master_gain(loudest);
   return s;
 }
 

@@ -308,8 +308,13 @@ fixed-size arrays with the UI. Instead:
   calls to them cost far more there than on a Mac. Changes: the drive's `fast_tanh`; the chorus turns
   one sweep (a rotating sine and cosine) instead of four `sin` calls a sample; the compressor takes
   its logs only above the threshold; each send effect sleeps once nothing is sent to it and its
-  tail has died away (the chorus after its 85 ms ring, the delay once its echoes fall below
-  -140 dB, the reverb a second after it falls below -120 dB) and wakes with the next block sent;
+  tail has died away (the chorus after its 85 ms ring, the delay once its echoes have stayed below
+  -90 dB for one delay time, the reverb half a second after it falls below -90 dB) and wakes with the next block sent;
+  a voice that stays below -90 dB after the track's level for 25 ms, and whose envelope can't bring it back above -70 dB,
+  (the EQ, compressor makeup, master and output boost, at their loudest with automation, lower the -70 dB limit by all
+  they add and the -90 dB limits by what they add beyond 12 dB; a released note's envelope or tail runs on until it is
+  below -76 dBFS after them, and a leftover that holds one value counts as silence)
+  ends if released and stops rendering if held;
   a sample voice reads a run of frames with no edge, loop point or crossfade in reach without the
   per-frame checks; the envelope ramp has no divide; a track with no sends skips the send mixing.
   Results: nothing playing 5.4% to 2.2%; Misty Kite (20 multisample voices) 14% to 7.4%; 16 choir
@@ -625,8 +630,8 @@ open the filter is), with how long the note lasts. Chiptune Arp shows the app's 
 - *As built (after 0.8.1):* **Delay time** runs from 1/32 to a bar: 1/32, 1/16, 1/8 T, 1/8, 1/8 dotted,
   1/4, 1/4 dotted, 1/2, 1 bar (a bar from the time signature: 3 beats in 3/4). PROJ version 9; older
   songs' settings and lanes are moved onto the same times when loaded. The ring is 8 s, a bar of 4/4
-  down to 30 BPM; a longer bar is held to it. It is no longer cleared when the delay sleeps (its
-  content is below -140 dB, and clearing 4.6 MB would hold up the audio thread).
+  down to 30 BPM; a longer bar is held to it. A sleeping delay clears the ring
+  as time passes over it, a block at a time (clearing 4.6 MB at once would hold up the audio thread).
 - *As built (after 0.8.1):* the delay's first echo is in the centre; from the second the echoes
   ping-pong (left first) as far apart as **Delay width** says (Mix effects panel and automation
   lanes; 0% all in the centre, 100% hard left and right; 70% for a new song, 100% for songs from

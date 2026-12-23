@@ -94,6 +94,8 @@ struct SnapTrack {
   std::vector<int> slice_points;  // slicing at transients: each slice's first frame, then the last's end
   std::vector<SnapZone> zones;    // multi mode: the preset's zones whose samples are loaded
   float level = 0.8f, pan = 0;
+  float loudest_level = 1;
+  bool drive_moves = false, resonance_moves = false;
   float send_chorus = 0, send_delay = 0, send_reverb = 0;
   int timing_ms = 0;  // Track::timing_ms
   int swing = kSwingStraight;  // the track's own or the song's (Track::swing)
@@ -117,6 +119,7 @@ struct Snapshot {
   bool loop = false;
   Tick loop_start = 0, loop_end = 0;
   MixSettings mix;
+  float loudest_master_gain = 1;
   std::vector<SnapClip> clips;    // placements point into this; never resized after building
   std::vector<SnapTrack> tracks;
 };

@@ -12,7 +12,7 @@
   },
   "inputs": {
     "pluck_song": "sha256:07100b9abea4b87525269f10fbbde90e71b9a91a0576b890d9d08f6d85da141d",
-    "pluck_song_expected": "sha256:daa358b05e81547b684e075f80ea7ad5c993977ffd9642d1772d913e3bc02c3a"
+    "pluck_song_expected": "sha256:01445f321e56efed16bacc71cebd84d532bbe6f2b4e1f0d54e0e9a9f8fb4c998"
   },
   "limits": {
     "audio_frames": 921600,
@@ -21,9 +21,9 @@
     "other_engine_events": 0,
     "tracks": 6
   },
-  "output_digest": "sha256:d2c1bfa42bd4f00cce02e72fd329b992de5a141c39bf0829a3abbe2271ef7fb0",
+  "output_digest": "sha256:0cf565de1bb81fef095070aa1aab737af7ec92be2cab126b38cc0d0b7a707662",
   "provenance": {
-    "revision": "70d255954b1db7a42ff9cf39635d29a07e5e9865",
+    "revision": "f94ff340a6dfb99f8e73d157f3b8e4261f350e56",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }

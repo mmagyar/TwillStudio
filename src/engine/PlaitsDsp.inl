@@ -45,6 +45,11 @@ void PlaitsDsp<Rate>::destroy(PlaitsVoice& v) {
   ::operator delete(v.voice_);
 }
 
+template <int Rate>
+float PlaitsDsp<Rate>::loudest_gate_gain(const PlaitsVoice& v) {
+  return dsp(v.voice_).loudest_gate_gain();
+}
+
 #ifdef TWILL_VITA_NEON
 template <int Rate>
 int PlaitsDsp<Rate>::string_reject_reason(const PlaitsVoice& v) {
