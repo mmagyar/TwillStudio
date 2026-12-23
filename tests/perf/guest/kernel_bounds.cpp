@@ -219,6 +219,68 @@ void mixed_tone(int rate) {
   emit("mixed-tone", samples);
 }
 
+void mixed_filters(int rate) {
+  constexpr Tick kLength = 4 * kTicksPerQuarter;
+  struct Part {
+    FilterType filter;
+    float cutoff, drive, harmonics, timbre;
+  };
+  constexpr Part kParts[] = {
+      {FilterType::HighPass, 0.4f, 0, 0.2f, 0.35f},
+      {FilterType::LowHighPass, 0.7f, 0.6f, 0.45f, 0.8f},
+      {FilterType::Off, 1, 0.9f, 0.7f, 0.15f},
+      {FilterType::BandPass, 0.55f, 0.3f, 0.95f, 0.6f},
+      {FilterType::LowPass, 0.6f, 0.8f, 0.3f, 0.5f},
+  };
+  Project project;
+  project.loop = false;
+  for (const Part& part : kParts) {
+    const int index = int(project.tracks.size());
+    Track track;
+    track.voices = 2;
+    track.level = 0.25f;
+    track.pan = 0.4f * float(index - 2);
+    track.macro.engine = 13;
+    track.macro.decay = 0.8f;
+    track.macro.harmonics = part.harmonics;
+    track.macro.timbre = part.timbre;
+    track.tone.filter = part.filter;
+    track.tone.cutoff = part.cutoff;
+    track.tone.resonance = 0.3f;
+    track.tone.hp_cutoff = 0.3f;
+    track.tone.drive = part.drive;
+    project.tracks.push_back(track);
+    Clip& clip = project.add_clip(index, kLength);
+    project.tracks[size_t(index)].arrangement.push_back({0, clip.id, 0, kLength});
+    if (index % 2) {
+      Lane& lane = clip.lanes.emplace_back();
+      lane.param = kParamTimbre;
+      lane.set_point(0, part.timbre);
+      lane.set_point(kLength / 4, part.timbre);
+      lane.set_point(kLength / 4 + 40, 0.3f);
+      lane.set_point(kLength - 1, 0.3f);
+    }
+    for (int i = 0; i < 2; ++i) {
+      Note note;
+      note.id = clip.next_note_id++;
+      note.length = kLength - 1;
+      note.pitch = uint8_t(43 + 5 * index + 12 * i);
+      clip.notes.push_back(note);
+    }
+  }
+  Engine engine(16, 0, rate);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(build_snapshot(project, kMaxTracks, 1));
+  engine.play();
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  for (int block = 0; block < 3 * rate / 2 / kMostFrames; ++block) {
+    engine.render(out, kMostFrames);
+    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+  }
+  emit("mixed-filters", samples);
+}
+
 void metal_bach(int rate) {
   constexpr int kSeconds = 3;
   constexpr Tick kBusiestBar = 12 * 4 * kTicksPerQuarter;
@@ -305,6 +367,7 @@ int main(int argc, char** argv) {
   shaped("shaped-analog", 8, rate);
   moving_tone(rate);
   mixed_tone(rate);
+  mixed_filters(rate);
   metal_bach(rate);
   voices("swarm", 16, rate);
   voices("virtual-analog", 8, rate);
