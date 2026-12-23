@@ -34,7 +34,9 @@ stay the same. The edits:
   chiptune, string machine and VCF engines. `stmlib/dsp/limiter.h` takes its rise and fall as parameters.
 - The limits that thin a sound as its pitch rises follow the pitch in Hz: `waveshaping_engine.cc`,
   `wave_terrain_engine.cc`, `chord_engine.cc`, `string_machine_engine.cc`, `wavetable_engine.cc`,
-  `grain_engine.cc`, `bass_drum_engine.cc`, `phase_distortion_engine.cc`.
+  `grain_engine.cc`, `bass_drum_engine.cc`, `phase_distortion_engine.cc`, `oscillator/wavetable_oscillator.h`, and
+  the sine pair in `oscillator/sine_oscillator.h` that draws the wave terrain path. The other sines there keep fading
+  out at a quarter of the rate, so Swarm's sines are silent from 6 kHz at 24 kHz and 8 kHz at 32 kHz.
 - `kMaxFrequency` in `oscillator/oscillator.h` stays at a quarter of the rate. Above it a saw's second harmonic
   aliases into the audible band at -15 dB, and the pulse-width limits (`2 * frequency` to `1 - 2 * frequency`) have no
   valid range.
