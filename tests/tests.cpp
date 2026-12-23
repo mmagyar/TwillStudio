@@ -1921,6 +1921,14 @@ void test_ui_stall_guard() {
   });
   guard.audio_block([] { return 2191u; }, raise);
   CHECK(raised);
+
+  guard.frame_started(2200, [&] {
+    raised = false;
+    guard.audio_block([] { return 2260u; }, raise);
+  });
+  CHECK(raised);
+  guard.frame_started(2270, lower);
+  CHECK(!raised);
 }
 
 void test_ui_blocked_audio_yields() {

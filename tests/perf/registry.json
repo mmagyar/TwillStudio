@@ -29,6 +29,7 @@
     "helper_lanes_tape_header": "tests/perf/HelperLanesTape.h",
     "helper_lanes_image": "tests/perf/Dockerfile.threads",
     "chord_wake_adapter": "tests/perf/guest/chord_wake.cpp",
+    "kernel_bounds_adapter": "tests/perf/guest/kernel_bounds.cpp",
     "realtime_tape": "tests/perf/fixtures/17/realtime-tape.txt",
     "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt",
     "worker_tape": "tests/perf/fixtures/05/worker-tape.txt",
@@ -364,6 +365,13 @@
           "description": "Chords voices that start sounding after a silent stretch, with the Main-only NEON path held to the path that also renders Aux.",
           "fixtures": [
             "chord_wake_adapter"
+          ]
+        },
+        {
+          "id": "kernel-bounds",
+          "description": "The NEON send reverb, compressor, Additive, Modal, Swarm and Virtual analog held to scalar rendering at 24, 32 and 48 kHz.",
+          "fixtures": [
+            "kernel_bounds_adapter"
           ]
         }
       ]

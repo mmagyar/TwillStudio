@@ -3947,7 +3947,7 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
 }
 
 void run_chord_wake(const std::string& output_path, const std::string& guest_path, const std::string& inject) {
-  constexpr uint64_t kWakes = 72;
+  constexpr uint64_t kWakes = 144;
   constexpr double kLoudestDifference = 0.03;
   constexpr double kQuietestPeak = 0.1;
   if (!inject.empty() && inject != "click" && inject != "empty-run")
@@ -3994,10 +3994,98 @@ void run_chord_wake(const std::string& output_path, const std::string& guest_pat
   print_measurement("chord-wake", units, counts, {}, output.bytes);
 }
 
+struct KernelBound {
+  const char* scene;
+  double rms, peak;
+  bool same_kernel;
+};
+
+constexpr KernelBound kKernelBounds[] = {
+    {"reverb-clean", 6e-7, 6e-7, false},         {"reverb-lofi", 8e-3, 8e-3, false},
+    {"compressor-audio", 2e-7, 8e-7, false},     {"compressor-reduction", 1e-7, 3e-7, false},
+    {"additive", 1.2e-3, 3.5e-3, false},         {"modal", 1e-4, 1.5e-4, false},
+    {"swarm", 1e-6, 1e-6, true},                 {"virtual-analog", 1e-6, 1e-6, true},
+};
+constexpr size_t kKernelSceneCount = std::size(kKernelBounds);
+
+std::vector<std::vector<float>> kernel_scenes(const std::string& text, int rate, const char* build) {
+  std::vector<std::vector<float>> scenes;
+  size_t at = text.find("scene ");
+  for (const KernelBound& bound : kKernelBounds) {
+    char name[32] = {};
+    size_t samples = 0;
+    const size_t line = at == std::string::npos ? at : text.find('\n', at);
+    if (line == std::string::npos ||
+        std::sscanf(text.substr(at, line - at).c_str(), "scene %31s %zu", name, &samples) != 2 ||
+        std::strcmp(name, bound.scene) != 0 || samples == 0 ||
+        samples > (text.size() - line - 1) / sizeof(float))
+      fail("kernel-bounds: missing scene rate=%d build=%s scene=%s", rate, build, bound.scene);
+    std::vector<float> scene(samples);
+    std::memcpy(scene.data(), text.data() + line + 1, samples * sizeof(float));
+    scenes.push_back(std::move(scene));
+    at = line + 1 + samples * sizeof(float);
+  }
+  if (text.compare(at, std::string::npos, "end\n") != 0)
+    fail("kernel-bounds: no end line rate=%d build=%s", rate, build);
+  return scenes;
+}
+
+void run_kernel_bounds(const std::string& output_path, const std::string& guest_path, const std::string& inject) {
+  if (!inject.empty() && inject != "altered-sample" && inject != "scalar-twice" && inject != "empty-run")
+    fail("kernel-bounds: unknown injection %s", inject.c_str());
+  if (guest_path.empty()) infra("kernel-bounds: no guest directory was given");
+  constexpr double kQuietestPeak = 0.1;
+  std::string text = "twill-perf/kernel-bounds/1\n";
+  uint64_t compared_scenes = 0, compared_samples = 0;
+  for (const int rate : {24000, 32000, 48000}) {
+    const auto render = [&](const char* build) {
+      const std::string elf = guest_path + "/" + build + "/kernel_bounds";
+      return run_guest("kernel-bounds", elf, {"qemu-arm", "-cpu", "cortex-a15", elf, std::to_string(rate)});
+    };
+    const std::string vector_text =
+        inject == "empty-run" ? "" : render(inject == "scalar-twice" ? "scalar" : "vector");
+    const auto scalar = kernel_scenes(render("scalar"), rate, "scalar");
+    auto vector = kernel_scenes(vector_text, rate, "vector");
+    if (inject == "altered-sample" && rate == 48000) vector.back().back() += 0.001f;
+    for (size_t scene = 0; scene < kKernelSceneCount; ++scene) {
+      const KernelBound& bound = kKernelBounds[scene];
+      const std::vector<float>&expected = scalar[scene], &actual = vector[scene];
+      if (expected.size() != actual.size())
+        fail("kernel-bounds: different lengths rate=%d scene=%s", rate, bound.scene);
+      double peak = 0, power = 0, worst = 0, error_power = 0;
+      for (size_t i = 0; i < expected.size(); ++i) {
+        const double error = double(actual[i]) - double(expected[i]);
+        if (!std::isfinite(error)) fail("kernel-bounds: not a number rate=%d scene=%s", rate, bound.scene);
+        peak = std::max(peak, std::fabs(double(expected[i])));
+        worst = std::max(worst, std::fabs(error));
+        power += double(expected[i]) * double(expected[i]);
+        error_power += error * error;
+      }
+      if (!(peak > kQuietestPeak)) fail("kernel-bounds: silent run rate=%d scene=%s", rate, bound.scene);
+      if (!bound.same_kernel && worst == 0)
+        fail("kernel-bounds: no difference between the builds rate=%d scene=%s", rate, bound.scene);
+      if (!(worst <= bound.peak * peak))
+        fail("kernel-bounds: peak error above the bound rate=%d scene=%s", rate, bound.scene);
+      if (!(error_power <= bound.rms * bound.rms * power))
+        fail("kernel-bounds: rms error above the bound rate=%d scene=%s", rate, bound.scene);
+      ++compared_scenes;
+      compared_samples += expected.size();
+      text += "rate=" + std::to_string(rate) + " scene=" + bound.scene +
+              " samples=" + std::to_string(expected.size()) + "\n";
+    }
+  }
+  Output output(output_path);
+  output.text(text);
+  output.close();
+  const std::vector<Count> counts = {{"compared_scenes", compared_scenes}, {"compared_samples", compared_samples}};
+  const std::vector<Unit> units = {{"compared_scenes", "scene"}, {"compared_samples", "sample"}};
+  print_measurement("kernel-bounds", units, counts, {}, output.bytes);
+}
+
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|helper-lanes|chord-wake|steady-voices> "
+               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|helper-lanes|chord-wake|kernel-bounds|steady-voices> "
                "--output PATH [--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
@@ -4046,6 +4134,7 @@ int main(int argc, char** argv) {
     run_audio_equivalence(output, fixture, expected, guest, inject);
   else if (name == "helper-lanes") run_helper_lanes(output, guest, inject);
   else if (name == "chord-wake") run_chord_wake(output, guest, inject);
+  else if (name == "kernel-bounds") run_kernel_bounds(output, guest, inject);
   else if (name == "steady-voices") run_steady_voices(output, tape, expected, inject);
   else return usage();
   return 0;

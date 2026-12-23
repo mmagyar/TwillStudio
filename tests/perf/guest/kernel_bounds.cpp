@@ -1,0 +1,134 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <vector>
+
+#include "engine/Effects.h"
+#include "engine/Engine.h"
+#include "engine/Snapshot.h"
+#include "model/Project.h"
+
+namespace {
+
+using namespace twill;
+
+constexpr int kMostFrames = 240;
+
+void emit(const char* scene, const std::vector<float>& samples) {
+  std::printf("scene %s %zu\n", scene, samples.size());
+  std::fwrite(samples.data(), sizeof(float), samples.size(), stdout);
+}
+
+struct Noise {
+  uint32_t state = 1;
+  float next() {
+    state = state * 1664525u + 1013904223u;
+    return float(int32_t(state)) / 2147483648.0f;
+  }
+};
+
+void voices(const char* scene, int model, int rate) {
+  struct Setting {
+    float harmonics, timbre, morph;
+  };
+  constexpr Setting kSettings[] = {{0.5f, 0.5f, 0.5f}, {0.2f, 0.3f, 0.75f}, {0.75f, 0.7f, 0.2f}, {0.3f, 0.95f, 0.0f}};
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  for (const Setting& setting : kSettings) {
+    for (const int pitch : {36, 57, 79}) {
+      Project project;
+      project.loop = false;
+      Track track;
+      track.instrument = InstrumentType::Macro;
+      track.voices = 2;
+      track.level = 0.5f;
+      track.macro.engine = model;
+      track.macro.harmonics = setting.harmonics;
+      track.macro.timbre = setting.timbre;
+      track.macro.morph = setting.morph;
+      track.macro.decay = 0.75f;
+      project.tracks.push_back(track);
+      Engine engine(2, 0, rate);
+      engine.start_workers(0, nullptr, nullptr, true);
+      engine.submit(build_snapshot(project, kMaxTracks, 1));
+      engine.render(out, kMostFrames);
+      engine.live_note(0, uint8_t(pitch), 105);
+      const int blocks = rate / 4 / kMostFrames;
+      for (int block = 0; block < blocks; ++block) {
+        if (block == blocks * 3 / 4) engine.live_note(0, uint8_t(pitch), 0);
+        engine.render(out, kMostFrames);
+        for (int i = 0; i < kMostFrames; ++i) samples.push_back(out[2 * i]);
+      }
+    }
+  }
+  emit(scene, samples);
+}
+
+void reverb(const char* scene, bool lofi, int rate) {
+  constexpr int kSizes[] = {240, 64, 7, 128, 33};
+  auto effects = std::make_unique<Effects>(rate);
+  Noise noise;
+  std::vector<float> samples;
+  float in[2 * kMostFrames], out[2 * kMostFrames];
+  int at = 0;
+  for (int call = 0; at < 2 * rate; ++call) {
+    MixSettings mix;
+    mix.reverb_lofi = lofi;
+    mix.reverb_size = at < rate ? 0.6f : 0.95f;
+    mix.reverb_tone = at < rate ? 0.5f : 0.8f;
+    const int frames = kSizes[call % 5];
+    for (int i = 0; i < frames; ++i) {
+      const bool sounding = (at + i) % rate < rate / 4;
+      in[2 * i] = sounding ? 0.5f * noise.next() : 0;
+      in[2 * i + 1] = sounding ? 0.25f * noise.next() : 0;
+      out[2 * i] = out[2 * i + 1] = 0;
+    }
+    effects->add_reverb(mix, in, out, frames);
+    samples.insert(samples.end(), out, out + 2 * frames);
+    at += frames;
+  }
+  emit(scene, samples);
+}
+
+void compressor(int rate) {
+  constexpr float kLevels[] = {0, 0.5f, 0.02f, 0, 16.0f, 0, 1.0f, 0.1f};
+  std::vector<float> samples, reductions;
+  for (const float ratio : {0.1f, 1.0f}) {
+    auto effects = std::make_unique<Effects>(rate);
+    MixSettings mix;
+    mix.comp_threshold = 0.6f;
+    mix.comp_ratio = ratio;
+    mix.comp_release = 0;
+    Noise noise;
+    float io[2 * kMostFrames];
+    for (const float level : kLevels) {
+      for (int at = 0; at < rate / 4; at += kMostFrames) {
+        for (float& sample : io) sample = level * noise.next();
+        effects->master_compressor(mix, io, kMostFrames);
+        const float scale = level > 0 ? 1 / level : 1;
+        for (const float sample : io) samples.push_back(sample * scale);
+        reductions.push_back(effects->gain_reduction_db());
+      }
+    }
+  }
+  emit("compressor-audio", samples);
+  emit("compressor-reduction", reductions);
+}
+
+}
+
+int main(int argc, char** argv) {
+  if (argc != 2) return 2;
+  const int rate = std::atoi(argv[1]);
+  reverb("reverb-clean", false, rate);
+  reverb("reverb-lofi", true, rate);
+  compressor(rate);
+  voices("additive", 12, rate);
+  voices("modal", 20, rate);
+  voices("swarm", 16, rate);
+  voices("virtual-analog", 8, rate);
+  std::printf("end\n");
+}

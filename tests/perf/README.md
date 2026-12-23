@@ -27,7 +27,7 @@ The containers run with `--network none`.
 ./tools/perf check 06                    # steady voice parameter and filter coefficient reuse
 ./tools/perf check 07                    # sampler interpolation and stereo mixing instruction budgets
 ./tools/perf check 17                    # real-time callback audit in direct and Safe playback
-./tools/perf check 18                    # scalar and NEON audio equivalence, helper lanes against serial rendering, and Chords voices waking from silence
+./tools/perf check 18                    # scalar and NEON audio equivalence, helper lanes, Chords voices waking from silence, and NEON kernels within error bounds
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
@@ -82,7 +82,7 @@ The lock is the source for the host build type and the guest kernel flags.
 The guest kernel, the QEMU plugin and the host cases are built on every run, so a stale object cannot be measured.
 The image is built locally from the digest-pinned base image; the repository does not publish its own image digest.
 
-`helper-lanes` and `chord-wake` run in a second image, built from `tests/perf/Dockerfile.threads` on top of the first, which adds `qemu-user` at the locked QEMU version.
+`helper-lanes`, `chord-wake` and `kernel-bounds` run in a second image, built from `tests/perf/Dockerfile.threads` on top of the first, which adds `qemu-user` at the locked QEMU version.
 Its tag also covers that file, and `helper-lanes` pins the file's hash as an input.
 Only rank 18, `all` and `selfcheck` build it.
 
@@ -469,9 +469,27 @@ The reference was frozen at `f694147` with the measurement adapter applied.
 `chord-wake` checks that a Chords voice does not click when it starts sounding again.
 With Main output only, the NEON path skips a voice whose gain is zero and restores its state when the gain returns.
 The guest renders two `ChordEngine` instances in 12-frame blocks at 48 kHz. One also renders Aux, which keeps every voice running, and the other renders Main only.
-Timbre or morph jumps after 400, 407 or 431 blocks, at four pitches and for six changes, which gives 72 wakes.
+Timbre or morph jumps after 400, 407 or 431 blocks, at four pitches and for ten changes. Two of them also change pitch halfway through the silence.
+Two others sound first and then hold timbre at zero for 2,000 more blocks. Smoothing never brings timbre back to exactly zero there, so those voices keep rendering.
+`again-wave` and `again-saw` therefore drive the two oscillators directly through three rounds of sound and silence, with a pitch change in each silence. A skipped oscillator is compared with one that keeps rendering at zero gain.
+These 12 changes give 144 wakes.
 The Main outputs may differ by at most 3% of the peak, both while the first setting is held and for 24 blocks after the jump.
-The stale state this guards against gave differences up to 66%, and restored state stays below 1.4%.
+The stale state this guards against gave differences up to 66%, and restored state stays below 1.7%.
+
+`kernel-bounds` compares scalar and NEON builds of the same program at 24, 32 and 48 kHz.
+The scalar build runs the original code. The host requires the RMS error, relative to the scalar RMS, and the largest error, relative to the scalar peak, to stay within these bounds:
+
+| Scene | Content | Largest measured RMS / peak | RMS bound | Peak bound |
+| --- | --- | ---: | ---: | ---: |
+| `reverb-clean` | noise bursts and tails, two sizes and tones, calls of 7 to 240 frames | 1.9e-7 / 2.0e-7 | 6e-7 | 6e-7 |
+| `reverb-lofi` | the same with the 12-bit tail | 3.6e-3 / 3.7e-3 | 8e-3 | 8e-3 |
+| `compressor-audio` | silence and noise from 0.02 to 16 times full scale, two ratios | 6.9e-8 / 2.8e-7 | 2e-7 | 8e-7 |
+| `compressor-reduction` | the reduction meter after each call | 3.3e-8 / 8.9e-8 | 1e-7 | 3e-7 |
+| `additive` | four settings at three pitches, with note off | 5.5e-4 / 1.7e-3 | 1.2e-3 | 3.5e-3 |
+| `modal` | the same | 4.2e-5 / 6.1e-5 | 1e-4 | 1.5e-4 |
+| `swarm`, `virtual-analog` | the same, where the NEON build skips Aux | 0 / 0 | 1e-6 | 1e-6 |
+
+A run also fails when a scene is missing or silent. The first six scenes must differ at least slightly, which proves that the two builds ran different kernels.
 
 ## Counter definitions
 
@@ -651,7 +669,9 @@ The stale state this guards against gave differences up to 66%, and restored sta
 | `compared_callbacks` | audio_callback | callbacks with helpers compared with the serial run |
 | `rendered_frames` | frame | stereo frames summed over the nine `helper-lanes` runs |
 | `chord_wakes` | wake | parameter jumps rendered by `chord-wake` |
-| `compared_frames` | frame | frames `chord-wake` compared between its two engines |
+| `compared_frames` | frame | frames `chord-wake` compared between its two renders |
+| `compared_scenes` | scene | scenes `kernel-bounds` compared over three rates |
+| `compared_samples` | sample | samples `kernel-bounds` compared between its scalar and NEON builds |
 | `wet_mix_dispatches` | dispatch | voice mixes with effect sends shared out to the helpers |
 | `effect_dispatches` | dispatch | callbacks whose chorus, delay and reverb were shared out to the helpers |
 | `constant_parameter_evaluations` / `changed_parameter_evaluations` / `automated_parameter_evaluations` | evaluation | cache misses computing base track macro and tone settings with automation and locks |
@@ -804,7 +824,8 @@ The reference file of each case also pins its input hashes:
 | `references/17/realtime-audio.json` | `8cbfa0e3451aeb330c570eab314af9754aa14a222192791e6dc65e58542e755e` |
 | `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
-| `references/18/chord-wake.json` | `31fbf294afdb3f66c44f5560864f6babdfc481bc40bb4c96c0e3b3191334bb84` |
+| `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
+| `references/18/kernel-bounds.json` | `9c9d7be290e5fd9af79bbff7fdb9d25a2fc2b81759d5cb48eec2a752fef4eae1` |
 
 ## Runner profiles
 
