@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -7,6 +8,7 @@
 #include "engine/PlaitsVoice.h"
 #include "engine/PluckBatch.h"
 #include "engine/Snapshot.h"
+#include "engine/VoiceDsp.h"
 #include "perf/Counters.h"
 
 extern "C" void semihost_write0(const char*);
@@ -48,11 +50,12 @@ __attribute__((noinline)) void print_error(const char* label, int stage) {
   semihost_write0(g_text);
 }
 
-alignas(16) unsigned char g_engine_storage[8][sizeof(Engine)];
+alignas(16) unsigned char g_engine_storage[9][sizeof(Engine)];
 alignas(16) unsigned char g_voice_storage[2][sizeof(PlaitsVoice)];
 alignas(16) float g_out[2 * 192];
 alignas(16) float g_ref[192];
 alignas(16) float g_ref_aux[192];
+alignas(16) float g_ref_stereo[2 * 192];
 alignas(16) float g_span_main[12];
 
 struct RefState {
@@ -203,15 +206,30 @@ int engine_non_pluck_check() {
   return 0;
 }
 
-int engine_filter_fallback_check() {
+int engine_filter_grouped_check() {
+  constexpr float kLargestDifference = 2e-6f;
   Engine* engine = make_engine_for(6, 0.5f, 19, twill::FilterType::LowHighPass);
   twill::perf::reset();
   engine->render(g_out, 192, false);
-  if (twill::perf::read(twill::perf::kPluckScalarGrids) != 16) return 1;
-  if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 16) return 2;
-  if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 0) return 3;
-  if (twill::perf::read(twill::perf::kPluckGroupAttempts) != 0) return 4;
-  if (!has_variation(g_out, 2 * 192)) return 5;
+  if (twill::perf::read(twill::perf::kPluckGroupedGrids) != 8) return 1;
+  if (twill::perf::read(twill::perf::kPluckScalarGrids) != 8) return 2;
+  if (twill::perf::read(twill::perf::kPluckFallbackUnsupported) != 0) return 3;
+  if (!has_variation(g_out, 2 * 192)) return 4;
+  Engine* unfiltered = make_engine_for(8, 0.5f, 19, twill::FilterType::Off);
+  unfiltered->render(g_ref_stereo, 192, false);
+  const auto coefficients =
+      twill::compute_tone_filter(make_track_for(0.5f, 19, twill::FilterType::LowHighPass).tone, 48000);
+  stmlib::Svf low, high;
+  low.Init();
+  high.Init();
+  low.set_g_r_h(coefficients.svf.g, coefficients.svf.r, coefficients.svf.h);
+  high.set_g_r_h(coefficients.hp.g, coefficients.hp.r, coefficients.hp.h);
+  for (int i = 0; i < 192; ++i) {
+    const float expected = high.Process<stmlib::FILTER_MODE_HIGH_PASS>(
+        low.Process<stmlib::FILTER_MODE_LOW_PASS>(g_ref_stereo[2 * i]));
+    if (std::fabs(g_out[2 * i] - expected) > kLargestDifference) return 5;
+    if (g_out[2 * i + 1] != 0) return 6;
+  }
   return 0;
 }
 
@@ -285,7 +303,7 @@ extern "C" int guest_main() {
     print_error("non_pluck", stage);
     return 0;
   }
-  stage = engine_filter_fallback_check();
+  stage = engine_filter_grouped_check();
   if (stage != 0) {
     print_error("filter", stage);
     return 0;

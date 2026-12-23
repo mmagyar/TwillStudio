@@ -17,6 +17,7 @@ namespace {
 using namespace twill;
 
 constexpr int kMostFrames = 240;
+constexpr int kStereoStride = 5;
 
 void emit(const char* scene, const std::vector<float>& samples) {
   std::printf("scene %s %zu\n", scene, samples.size());
@@ -87,6 +88,7 @@ void shaped(const char* scene, int model, int rate) {
     track.instrument = InstrumentType::Macro;
     track.voices = 4;
     track.level = 0.3f;
+    track.pan = 0.3f;
     track.macro.engine = model;
     track.macro.decay = 0.75f;
     track.tone.filter = shape.filter;
@@ -104,16 +106,76 @@ void shaped(const char* scene, int model, int rate) {
     for (int block = 0; block < blocks; ++block) {
       if (block == blocks * 3 / 4) engine.live_note(0, 45, 0);
       engine.render(out, kMostFrames);
-      for (int i = 0; i < kMostFrames; ++i) samples.push_back(out[2 * i]);
+      for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
     }
   }
   emit(scene, samples);
 }
 
+void moving_tone(int rate) {
+  constexpr Tick kLength = 4 * kTicksPerQuarter;
+  SampleData tone;
+  tone.channels = 1;
+  tone.source_rate = 48000;
+  tone.frames = 48000;
+  for (int i = 0; i < tone.frames; ++i) tone.pcm.push_back(int16_t(9000 * std::sin(i * 0.03) + 5000 * std::sin(i * 0.17)));
+  Project project;
+  project.loop = false;
+  for (const int model : {13, 19, -1}) {
+    const int index = int(project.tracks.size());
+    Track track;
+    track.voices = 4;
+    track.level = 0.3f;
+    track.pan = 0.4f * float(index - 1);
+    track.tone.filter = index == 1 ? FilterType::HighPass : FilterType::LowPass;
+    track.tone.cutoff = 0.55f;
+    track.tone.resonance = 0.3f;
+    track.tone.drive = 0.4f;
+    if (model < 0) {
+      track.instrument = InstrumentType::Sampler;
+      track.sampler.sample = "tone";
+    } else {
+      track.macro.engine = model;
+      track.macro.decay = 0.8f;
+    }
+    track.mods[0].type = ModType::Lfo;
+    track.mods[0].dest = kParamCutoff;
+    track.mods[0].depth = 0.3f;
+    project.tracks.push_back(track);
+    Clip& clip = project.add_clip(index, kLength);
+    project.tracks[size_t(index)].arrangement.push_back({0, clip.id, 0, kLength});
+    Lane& lane = clip.lanes.emplace_back();
+    lane.param = kParamDrive;
+    lane.set_point(0, 0);
+    lane.set_point(kLength / 2, 1);
+    lane.set_point(kLength - 1, 0);
+    for (const Tick start : {Tick(0), kLength / 2})
+      for (const int pitch : {48, 55, 60, 64}) {
+        Note note;
+        note.id = clip.next_note_id++;
+        note.start = start;
+        note.length = kLength / 2 - 1;
+        note.pitch = uint8_t(pitch);
+        clip.notes.push_back(note);
+      }
+    clip.sort();
+  }
+  Engine engine(16, 0, rate);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(build_snapshot(project, kMaxTracks, 1, [&](const std::string&) { return &tone; }));
+  engine.play();
+  std::vector<float> samples;
+  float out[2 * kMostFrames];
+  for (int block = 0; block < 2 * rate / kMostFrames; ++block) {
+    engine.render(out, kMostFrames);
+    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
+  }
+  emit("moving-tone", samples);
+}
+
 void metal_bach(int rate) {
   constexpr int kSeconds = 3;
   constexpr Tick kBusiestBar = 11 * 4 * kTicksPerQuarter;
-  constexpr int kStride = 4;
   Track drums;
   drums.instrument = InstrumentType::Sampler;
   const Project project = twill_tests::metal_bach_song(drums);
@@ -126,7 +188,7 @@ void metal_bach(int rate) {
   float out[2 * kMostFrames];
   for (int block = 0; block < kSeconds * rate / kMostFrames; ++block) {
     engine.render(out, kMostFrames);
-    for (int i = 0; i < 2 * kMostFrames; i += kStride) samples.push_back(out[i]);
+    for (int i = 0; i < 2 * kMostFrames; i += kStereoStride) samples.push_back(out[i]);
   }
   emit("metal-bach", samples);
 }
@@ -195,6 +257,7 @@ int main(int argc, char** argv) {
   shaped("shaped-wavetable", 13, rate);
   shaped("shaped-pluck", 19, rate);
   shaped("shaped-analog", 8, rate);
+  moving_tone(rate);
   metal_bach(rate);
   voices("swarm", 16, rate);
   voices("virtual-analog", 8, rate);
