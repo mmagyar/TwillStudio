@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <memory>
 #include <cstdio>
 #include <cstring>
@@ -5548,6 +5549,138 @@ void test_automated_batches() {
   CHECK(high > 0);
 }
 
+void fft(std::vector<std::complex<double>>& x) {
+  const size_t n = x.size();
+  if (n == 1) return;
+  std::vector<std::complex<double>> even(n / 2), odd(n / 2);
+  for (size_t i = 0; i < n / 2; ++i) even[i] = x[2 * i], odd[i] = x[2 * i + 1];
+  fft(even);
+  fft(odd);
+  for (size_t i = 0; i < n / 2; ++i) {
+    const std::complex<double> turned = std::polar(1.0, -2 * M_PI * double(i) / double(n)) * odd[i];
+    x[i] = even[i] + turned;
+    x[i + n / 2] = even[i] - turned;
+  }
+}
+
+std::vector<double> magnitudes(const std::vector<float>& audio, size_t from, size_t size) {
+  std::vector<std::complex<double>> x(size);
+  for (size_t i = 0; i < size; ++i)
+    x[i] = double(audio[from + i]) * (0.5 - 0.5 * std::cos(2 * M_PI * double(i) / double(size))) * 4.0 / double(size);
+  fft(x);
+  std::vector<double> out(size / 2);
+  for (size_t i = 0; i < out.size(); ++i) out[i] = std::abs(x[i]);
+  return out;
+}
+
+double loudest_unmasked_db(const std::vector<float>& exact, const std::vector<float>& played) {
+  constexpr size_t size = 2048;
+  constexpr int bands = 25;
+  auto bark = [](double hz) { return 13 * std::atan(0.00076 * hz) + 3.5 * std::atan(hz * hz / (7500.0 * 7500.0)); };
+  double worst = -200;
+  for (size_t from = 2 * size; from + size <= exact.size(); from += size / 2) {
+    const std::vector<double> a = magnitudes(exact, from, size), b = magnitudes(played, from, size);
+    double signal[bands] = {}, change[bands] = {};
+    for (size_t i = 0; i < a.size(); ++i) {
+      const int band = std::min(bands - 1, int(bark(double(i) * 48000 / double(size))));
+      signal[band] += a[i] * a[i];
+      change[band] += (a[i] - b[i]) * (a[i] - b[i]);
+    }
+    for (int band = 0; band < bands; ++band) {
+      double masked = 0;
+      for (int by = 0; by < bands; ++by)
+        masked += signal[by] * std::pow(10.0, (band >= by ? -10.0 * (band - by) : -27.0 * (by - band)) / 10);
+      const double audible = masked * std::pow(10.0, -1.6) + 1e-10;
+      worst = std::max(worst, 10 * std::log10((change[band] + 1e-20) / audible));
+    }
+  }
+  return worst;
+}
+
+twill::Project one_held_note(int engine) {
+  twill::Project p;
+  p.tempo = 120;
+  twill::Track t;
+  t.voices = 1;
+  t.level = 0.6f;
+  t.macro.engine = engine;
+  t.macro.harmonics = 0.3f;
+  t.tone.amp_mode = 1;
+  p.tracks.push_back(t);
+  twill::Clip& c = p.add_clip(0, 8 * Q);
+  c.notes = {note_at(0, 48, 8 * Q - 10)};
+  p.tracks[0].arrangement.push_back(twill::Placement{0, c.id, 0, 8 * Q});
+  return p;
+}
+
+void play_exact_and_batched(const twill::Project& p, int blocks, std::vector<float>& exact, std::vector<float>& batched) {
+  twill::Engine unbatched(9), helped(9);
+  helped.start_workers(2, nullptr, nullptr, true);
+  float out[2048];
+  for (auto [engine, audio] : {std::pair{&unbatched, &exact}, std::pair{&helped, &batched}}) {
+    audio->clear();
+    engine->submit(twill::build_snapshot(p, 16, 1));
+    engine->play();
+    for (int block = 0; block < blocks; ++block) {
+      engine->render(out, 1024);
+      for (int i = 0; i < 1024; ++i) audio->push_back((out[2 * i] + out[2 * i + 1]) / 2);
+    }
+  }
+}
+
+void test_batched_modulation_sounds_exact() {
+  std::vector<float> exact, batched;
+  struct Case {
+    int engine;
+    twill::ParamId dest;
+    float depth;
+  };
+  for (const Case& c : {Case{13, twill::kParamTimbre, 0.4f}, Case{13, twill::kParamMorph, 0.4f},
+                        Case{19, twill::kParamMorph, 0.3f}, Case{10, twill::kParamTimbre, 0.4f},
+                        Case{8, twill::kParamTimbre, 0.4f}, Case{8, twill::kParamPitch, 0.02f},
+                        Case{8, twill::kParamCutoff, 0.3f}}) {
+    twill::Project p = one_held_note(c.engine);
+    twill::Track& t = p.tracks[0];
+    if (c.dest == twill::kParamCutoff) {
+      t.tone.filter = twill::FilterType::LowPass;
+      t.tone.cutoff = 0.55f;
+      t.tone.resonance = 0.7f;
+    }
+    t.mods[0].type = twill::ModType::Lfo;
+    t.mods[0].dest = c.dest;
+    t.mods[0].depth = c.depth;
+    t.mods[0].rate = 0.8f;
+    play_exact_and_batched(p, 60, exact, batched);
+    const double unmasked = loudest_unmasked_db(exact, batched);
+    if (unmasked >= 0) std::printf("engine %d parameter %d: %.1f dB above masking\n", c.engine, int(c.dest), unmasked);
+    CHECK(unmasked < 0);
+  }
+}
+
+void test_batched_automation_settles() {
+  std::vector<float> exact, batched;
+  double worst = -200;
+  for (int k = 0; k < 6; ++k) {
+    twill::Project p = one_held_note(13);
+    twill::Lane lane;
+    lane.param = twill::kParamTimbre;
+    lane.set_point(0, 0.6f);
+    lane.set_point(Q, 0.65f + 0.0137f * float(k));
+    lane.set_point(8 * Q - 1, 0.65f + 0.0137f * float(k));
+    p.clips[0].lanes.push_back(lane);
+    play_exact_and_batched(p, 30, exact, batched);
+    double error = 0, signal = 0;
+    for (size_t i = 24000 + 960; i < 24000 + 960 + 960; ++i) {
+      error += std::pow(double(exact[i]) - double(batched[i]), 2);
+      signal += double(exact[i]) * double(exact[i]);
+    }
+    CHECK(signal > 0);
+    worst = std::max(worst, 10 * std::log10((error + 1e-20) / signal));
+  }
+  if (worst >= -80) std::printf("%.1f dB away 20 ms after the automation stops\n", worst);
+  CHECK(worst < -80);
+}
+
 void test_pluck_string_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -8420,6 +8553,8 @@ int main(int argc, char** argv) {
       {"main_output_continuity", test_main_output_continuity},
       {"pluck_batch_releases", test_pluck_batch_releases},
       {"automated_batches", test_automated_batches},
+      {"batched_modulation_sounds_exact", test_batched_modulation_sounds_exact},
+      {"batched_automation_settles", test_batched_automation_settles},
       {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},
