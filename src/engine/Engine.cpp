@@ -144,6 +144,15 @@ Settings locked(const SnapTrack& t, const Note& n, const LaneValue* lanes = null
   return s;
 }
 
+bool shapes_voice(ParamId id) { return id < 20 || (id >= 40 && id < 60); }
+
+float hold_tolerance(const SnapTrack& t, ParamId id) {
+  if (id == kParamCutoff || id == kParamResonance) return 1.0f / 8192;
+  if (t.instrument != InstrumentType::Macro || (t.macro.engine != 13 && t.macro.engine != 19)) return 0;
+  if (id == kParamTimbre || id == kParamMorph) return 1.0f / 1024;
+  return id == kParamHarmonics ? 1.0f / 8192 : 0;
+}
+
 MacroParams macro_params_for(const MacroSettings& s, const ToneSettings& tone, float note) {
   MacroParams p;
   p.engine = s.engine;
@@ -336,15 +345,15 @@ void Engine::send_cc(int track, int which, int value) {
   midi_out(MidiMessage{uint8_t(0xB0 | (t.midi_channel & 15)), uint8_t(t.midi_cc[which] & 127), uint8_t(value)}, clock_);
 }
 
-void Engine::update_midi_cc() {
+void Engine::update_midi_cc(int row) {
   for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti) {
     if (snap_->tracks[size_t(ti)].instrument != InstrumentType::MidiOut) continue;
     for (int li = 0; li < lane_counts_[ti]; ++li) {
-      const LaneValue& lv = lane_values_[ti][li];
-      if (lv.id != kParamMidiCcA && lv.id != kParamMidiCcB) continue;
-      const int which = lv.id - kParamMidiCcA;
+      const ParamId id = lane_ids_[ti][li];
+      if (id != kParamMidiCcA && id != kParamMidiCcB) continue;
+      const int which = id - kParamMidiCcA;
       if (clock_ < cc_held_until_[ti][which]) continue;
-      send_cc(ti, which, int(std::lround(lv.value)));
+      send_cc(ti, which, int(std::lround(lane_values_[ti][li][row])));
     }
   }
 }
@@ -470,6 +479,7 @@ void Engine::apply_command(const Command& c) {
       tempo_override_ = c.value;
       anchor_tick_ = tick_;  // the new tempo takes effect from here
       anchor_clock_ = clock_;
+      if (snap_ && moving_) refresh_lfo_steps();
       break;
     case Command::Preview:
       preview_ = c.sample;
@@ -723,9 +733,10 @@ void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool 
       rng_ = rng_ * 1664525u + 1013904223u;
       v.mod_random[m] = (rng_ >> 8) / float(1 << 24) * 2 - 1;
       v.mod_out[m] = 0;
+      v.mod_age[m] = kHoldGrids;
     }
   }
-  if (!legato) update_modulators(v, t);  // a legato note's are already running
+  if (!legato) update_modulators(v, t, clock_);  // a legato note's are already running
   const Settings s = locked(t, n);
   if (t.instrument == InstrumentType::Sampler) {
     v.tone.reset();
@@ -1060,19 +1071,43 @@ void Engine::render_sampler_frame(Voice& v, float& l, float& r) {
   }
 }
 
-void Engine::update_lanes(double tick) {
-  for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti) {
-    int& count = lane_counts_[ti];
-    count = 0;
-    for (const SnapPlacement& pl : snap_->tracks[size_t(ti)].placements) {
-      if (pl.start > tick) break;
-      if (tick >= pl.start + pl.length || pl.clip->lanes.empty()) continue;
-      const Tick ct = Tick(std::fmod(tick - pl.start + pl.offset, double(pl.clip->length)));
-      for (const Lane& l : pl.clip->lanes)
-        if (count < kMaxLanesPerClip) lane_values_[ti][count++] = LaneValue{l.param, l.value_at(ct)};
-      break;
+const SnapClip* Engine::lanes_at(int track, double tick, Tick& clip_tick) const {
+  for (const SnapPlacement& pl : snap_->tracks[size_t(track)].placements) {
+    if (pl.start > tick) break;
+    if (tick >= pl.start + pl.length || pl.clip->lanes.empty()) continue;
+    clip_tick = Tick(std::fmod(tick - pl.start + pl.offset, double(pl.clip->length)));
+    return pl.clip;
+  }
+  return nullptr;
+}
+
+bool Engine::update_lanes(double tick, int row) {
+  const int tracks = std::min(int(snap_->tracks.size()), kMaxTracks);
+  const SnapClip* clips[kMaxTracks];
+  Tick ticks[kMaxTracks] = {};
+  for (int ti = 0; ti < tracks; ++ti) {
+    clips[ti] = lanes_at(ti, tick, ticks[ti]);
+    if (row > 0 && clips[ti] != lane_clips_[ti]) return false;
+  }
+  for (int ti = 0; ti < tracks; ++ti) {
+    lane_clips_[ti] = clips[ti];
+    const int held = lane_counts_[ti];
+    lane_counts_[ti] = clips[ti] ? int(std::min(clips[ti]->lanes.size(), size_t(kMaxLanesPerClip))) : 0;
+    for (int li = 0; li < lane_counts_[ti]; ++li) {
+      const Lane& lane = clips[ti]->lanes[size_t(li)];
+      const float value = lane.value_at(ticks[ti]);
+      float& kept = lane_held_[ti][li];
+      int& age = lane_ages_[ti][li];
+      if (!batch_voices_ || li >= held || lane_ids_[ti][li] != lane.param || ++age >= kHoldGrids ||
+          std::fabs(value - kept) > hold_tolerance(snap_->tracks[size_t(ti)], lane.param)) {
+        kept = value;
+        age = 0;
+      }
+      lane_ids_[ti][li] = lane.param;
+      lane_values_[ti][li][row] = kept;
     }
   }
+  return true;
 }
 
 namespace {
@@ -1092,7 +1127,7 @@ float Engine::lfo_hz_now(const Modulator& m) const {
   return m.sync ? float(tempo() / 60.0 / lfo_sync_beats(m.rate, snap_->bar_beats)) : lfo_hz(m.rate);
 }
 
-void Engine::update_track_lfos(bool playing) {
+void Engine::update_track_lfos(bool playing, double tick) {
   for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti) {
     const SnapTrack& t = snap_->tracks[size_t(ti)];
     for (int i = 0; i < kModulators; ++i) {
@@ -1102,9 +1137,9 @@ void Engine::update_track_lfos(bool playing) {
       const float before = ph;
       if (m.sync && playing) {  // where the song is in the cycle: lines up with the bars
         const double cycle = lfo_sync_beats(m.rate, snap_->bar_beats) * kTicksPerQuarter;
-        ph = float(tick_ / cycle - std::floor(tick_ / cycle));
+        ph = float(tick / cycle - std::floor(tick / cycle));
       } else {
-        ph += lfo_hz_now(m) * kSubBlock / float(sample_rate_);
+        ph += lfo_steps_[ti][i];
         ph -= std::floor(ph);
       }
       if (ph < before) {  // a new cycle: a new random value
@@ -1115,9 +1150,9 @@ void Engine::update_track_lfos(bool playing) {
   }
 }
 
-void Engine::update_modulators(Voice& v, const SnapTrack& t) {
+void Engine::update_modulators(Voice& v, const SnapTrack& t, uint64_t clock) {
   const float sr = float(sample_rate_);
-  const float elapsed = float(clock_ - v.mod_started) / sr;
+  const float elapsed = float(clock - v.mod_started) / sr;
   for (int i = 0; i < kModulators; ++i) {
     const Modulator& m = t.mods[i];
     float out = 0;
@@ -1135,7 +1170,7 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t) {
           break;
         }
         float& ph = v.mod_phase[i];
-        ph += lfo_hz_now(m) * kSubBlock / sr;
+        ph += v.track < kMaxTracks ? lfo_steps_[v.track][i] : lfo_hz_now(m) * kSubBlock / sr;
         if (ph >= 1) {
           ph -= std::floor(ph);
           rng_ = rng_ * 1664525u + 1013904223u;
@@ -1151,8 +1186,125 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t) {
         out = std::max(-1.0f, std::min(1.0f, (v.note.pitch - 60) / 48.0f));
         break;
     }
-    v.mod_out[i] = out;
+    if (!batch_voices_ || ++v.mod_age[i] >= kHoldGrids ||
+        std::fabs(m.depth * (out - v.mod_out[i])) > hold_tolerance(t, m.dest)) {
+      v.mod_out[i] = out;
+      v.mod_age[i] = 0;
+    }
   }
+}
+
+void Engine::refresh_lfo_steps() {
+  for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti)
+    for (int i = 0; i < kModulators; ++i) {
+      const Modulator& m = snap_->tracks[size_t(ti)].mods[i];
+      if (m.type == ModType::Lfo) lfo_steps_[ti][i] = lfo_hz_now(m) * kSubBlock / float(sample_rate_);
+    }
+}
+
+bool Engine::voice_modulator_wraps() const {
+  for (int k = 0; k < n_jobs_; ++k) {
+    const Voice& v = *voices_[size_t(jobs_[size_t(k)])];
+    const SnapTrack& t = snap_->tracks[size_t(v.track)];
+    for (int i = 0; i < kModulators; ++i) {
+      const Modulator& m = t.mods[i];
+      if (m.type != ModType::Lfo || (!m.retrigger && v.track < kMaxTracks)) continue;
+      const float step = v.track < kMaxTracks ? lfo_steps_[v.track][i] : lfo_hz_now(m) * kSubBlock / float(sample_rate_);
+      if (v.mod_phase[i] + step >= 1) return true;
+    }
+  }
+  return false;
+}
+
+void Engine::store_modulators(int vi, int row) {
+  const Voice& v = *voices_[size_t(vi)];
+  std::copy(std::begin(v.mod_out), std::end(v.mod_out),
+            mod_rows_.begin() + (std::ptrdiff_t(vi) * kSpanRows + row) * kModulators);
+}
+
+int Engine::prepare_rows(int grids, bool playing, double tps) {
+  mix_moves_ = false;
+  if (!moving_ || grids <= 1) return grids;
+  grids = std::min(grids, kSpanRows);
+  for (int k = 0; k < n_jobs_; ++k) store_modulators(jobs_[size_t(k)], 0);
+  int row = 1;
+  for (; row < grids; ++row) {
+    if (voice_modulator_wraps()) break;
+    const uint64_t end = clock_ + uint64_t(row + 1) * kSubBlock;
+    const double tick = playing ? anchor_tick_ + double(end - anchor_clock_) * tps : tick_;
+    if (playing && !update_lanes(tick, row)) break;
+    update_track_lfos(playing, tick);
+    for (int k = 0; k < n_jobs_; ++k) {
+      Voice& v = *voices_[size_t(jobs_[size_t(k)])];
+      update_modulators(v, snap_->tracks[size_t(v.track)], clock_ + uint64_t(row) * kSubBlock);
+      store_modulators(jobs_[size_t(k)], row);
+    }
+  }
+  for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti)
+    for (int li = 0; li < lane_counts_[ti]; ++li) {
+      if (lane_ids_[ti][li] < 300) continue;
+      const float* values = lane_values_[ti][li];
+      mix_moves_ = mix_moves_ || std::any_of(values + 1, values + row, [&](float x) { return x != values[0]; });
+    }
+  return row;
+}
+
+int Engine::steady_until(int vi, int row) const {
+  const int track = voices_[size_t(vi)]->track;
+  if (!moving_ || batch_size_ == 1 || track < 0) return batch_size_;
+  const Modulator* mods = snap_->tracks[size_t(track)].mods;
+  const float* outs = mod_rows_.data() + size_t(vi) * kSpanRows * kModulators;
+  const int lanes = track < kMaxTracks ? lane_counts_[track] : 0;
+  for (int next = row + 1; next < batch_size_; ++next) {
+    for (int li = 0; li < lanes; ++li)
+      if (shapes_voice(lane_ids_[track][li]) &&
+          lane_values_[track][li][next] != lane_values_[track][li][row]) return next;
+    for (int m = 0; m < kModulators; ++m)
+      if (mods[m].type != ModType::Off && mods[m].dest != kParamNone &&
+          outs[next * kModulators + m] != outs[row * kModulators + m]) return next;
+  }
+  return batch_size_;
+}
+
+bool Engine::timbre_moves_only(int track) const {
+  auto timbre = [](ParamId id) { return !shapes_voice(id) || (id >= kParamHarmonics && id <= kParamPitch); };
+  const Modulator* mods = snap_->tracks[size_t(track)].mods;
+  return (track >= kMaxTracks || std::all_of(lane_ids_[track], lane_ids_[track] + lane_counts_[track], timbre)) &&
+         std::all_of(mods, mods + kModulators, [&](const Modulator& m) {
+           return m.type == ModType::Off || m.dest == kParamNone || timbre(m.dest);
+         });
+}
+
+bool Engine::mixer_moves(int track) const {
+  return batch_size_ > 1 && track < kMaxTracks &&
+         std::any_of(lane_ids_[track], lane_ids_[track] + lane_counts_[track],
+                     [](ParamId id) { return id >= kParamLevel && id <= kParamSendReverb; });
+}
+
+void Engine::set_mix(int row) {
+  mix_ = snap_->mix;
+  for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti)
+    for (int li = 0; li < lane_counts_[ti]; ++li) {
+      const ParamId id = lane_ids_[ti][li];
+      if (id >= 300) mix_.set(id, lane_values_[ti][li][row]);
+    }
+}
+
+Engine::TrackMix Engine::track_mix(int track, int row) const {
+  const SnapTrack& t = snap_->tracks[size_t(track)];
+  TrackMix mix{t.level, t.pan, t.send_chorus, t.send_delay, t.send_reverb};
+  for (int li = 0; track < kMaxTracks && li < lane_counts_[track]; ++li) {
+    const float value = lane_values_[track][li][row];
+    switch (lane_ids_[track][li]) {
+      case kParamLevel: mix.level = value; break;
+      case kParamPan: mix.pan = value; break;
+      case kParamSendChorus: mix.send_c = value; break;
+      case kParamSendDelay: mix.send_d = value; break;
+      case kParamSendReverb: mix.send_r = value; break;
+      default: break;
+    }
+  }
+  return mix;
 }
 
 #ifdef TWILL_VITA_NEON
@@ -1212,11 +1364,20 @@ void Engine::collect_mix_tiles(float* peaks, int& active) {
   }
 }
 
+bool Engine::span_sends() const {
+  for (int k = 0; k < n_jobs_; ++k) {
+    const VoiceOut* rows = &job_out_[size_t(k) * batch_size_];
+    if (rows->tl < 0) continue;
+    const int checked = mixer_moves(rows->tl) ? batch_size_ : 1;
+    if (std::any_of(rows, rows + checked, [](const VoiceOut& row) { return row.tl >= 0 && row.sends; })) return true;
+  }
+  return false;
+}
+
 bool Engine::mix_wet_span(float* out, int pos, float* peaks, int& active) {
   if (batch_size_ < 8 || n_jobs_ == 0) return false;
-  bool wet = deferred_grids_ > 0 || effects_->sounding(nullptr, nullptr, nullptr, 0) > 0;
-  for (int k = 0; k < n_jobs_ && !wet; ++k) wet = job_out_[size_t(k) * batch_size_].sends;
-  if (!wet) return false;
+  const bool wet = deferred_grids_ > 0 || effects_->sounding(nullptr, nullptr, nullptr, 0) > 0;
+  if (!wet && !span_sends()) return false;
   wet_out_ = out;
   wet_pos_ = pos;
   perf::add(perf::kWetMixDispatches);
@@ -1270,9 +1431,10 @@ void Engine::finish_effects(float* out, float& master_peak) {
 }
 
 bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& active) {
-  if (pending_count_ || snap_->midi_clock_out || preview_ || master_bypass_) return false;
-  for (int k = 0; k < n_jobs_; ++k)
-    if (job_out_[k * batch_size_].sends) return false;
+  if (pending_count_ || snap_->midi_clock_out || preview_ || master_bypass_ || mix_moves_) return false;
+  for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti)
+    if (lane_counts_[ti] && snap_->tracks[size_t(ti)].instrument == InstrumentType::MidiOut) return false;
+  if (span_sends()) return false;
   if (!effects_->advance_dry(mix_, float(tempo()), snap_->bar_beats, kSubBlock, batch_size_)) return false;
   const int lanes = 1 + int(workers_.size());
   const bool parallel = mix_parallel_ok_ && lanes > 1 && batch_size_ >= 8 &&
@@ -1318,9 +1480,11 @@ void Engine::pack_groups() {
     auto& v = *voices_[jobs_[i]];
     if (v.instrument != InstrumentType::Macro || v.cut_left || v.note.num_locks ||
         v.glide_note != v.pitch_target || v.fade_per_block < 1 || !v.synth.aligned()) continue;
-    const auto& t = snap_->tracks[v.track];
-    if (t.macro.engine == 13 && t.macro.output == MacroOutput::Main && t.tone.amp_mode == 0 &&
-        t.tone.filter == FilterType::Off && t.tone.drive <= 0.001f) indices[count++] = i;
+    const auto& p = prepared_[size_t(jobs_[i])];
+    if (p.macro.engine == 13 && p.macro.output == MacroOutput::Main && p.tone.amp_mode == 0 &&
+        p.tone.filter == FilterType::Off && p.tone.drive <= 0.001f &&
+        (timbre_moves_only(v.track) || steady_until(jobs_[i], 0) == batch_size_))
+      indices[count++] = i;
   }
   if (count < 3) return;
   for (int k = 0; count - k >= 3;) {
@@ -1353,41 +1517,66 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
   PlaitsVoice* synth[4];
   MacroParams* params[4];
   float gl[4], gr[4], peak[4], *left[4], *right[4];
-  for (int i = 0; i < group.count; ++i) {
-    const int job = group.first[i];
-    const int vi = jobs_[job];
-    auto& v = *voices_[size_t(vi)];
+  TrackMix mix[4];
+  int next[4];
+  auto set_gains = [&](int i, int row) {
+    const Voice& v = *active[i];
+    mix[i] = track_mix(v.track, row);
+    gl[i] = std::cos((mix[i].pan + 1) * 0.785398f) * (mix[i].level * v.gain);
+    gr[i] = std::sin((mix[i].pan + 1) * 0.785398f) * (mix[i].level * v.gain);
+  };
+  auto set_params = [&](int i, int row) {
+    Voice& v = *active[i];
+    const int vi = jobs_[group.first[i]];
     const PreparedVoice& pc = prepared_[size_t(vi)];
+    if (pc.filter_valid) v.tone.apply(pc.filter, pc.tone);
+    else v.tone.set(pc.tone, float(sample_rate_));
+    v.params = prepared_macro_params(vi, v.glide_note + pc.pitch_offset);
+    v.params.level = v.params.envelope = 1;
+    v.params.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(pc.macro.arp_rate)));
+    next[i] = steady_until(vi, row);
+  };
+  auto unmodulated = [&] {
+    return std::all_of(params, params + group.count, [](const MacroParams* p) {
+      return p->fm_amount == 0 && p->timbre_amount == 0 && p->morph_amount == 0;
+    });
+  };
+  for (int i = 0; i < group.count; ++i) {
+    auto& v = *voices_[size_t(jobs_[group.first[i]])];
     active[i] = &v;
     synth[i] = &v.synth;
     params[i] = &v.params;
-    const auto& t = snap_->tracks[v.track];
-    if (pc.filter_valid) v.tone.apply(pc.filter, pc.tone);
-    else v.tone.set(t.tone, float(sample_rate_));
-    v.params = prepared_macro_params(vi, v.glide_note + pc.pitch_offset);
-    v.params.level = v.params.envelope = 1;
-    waves.unmodulated &= v.params.fm_amount == 0 && v.params.timbre_amount == 0 && v.params.morph_amount == 0;
-    v.params.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(pc.macro.arp_rate)));
-    gl[i] = std::cos((t.pan + 1) * 0.785398f) * (t.level * v.gain);
-    gr[i] = std::sin((t.pan + 1) * 0.785398f) * (t.level * v.gain);
+    set_gains(i, 0);
+    set_params(i, 0);
   }
+  waves.unmodulated = unmodulated();
   int j = 0;
   for (; j < batch_size_; ++j) {
+    bool moved = false;
     for (int i = 0; i < group.count; ++i) {
+      if (j > 0 && mixer_moves(active[i]->track)) set_gains(i, j);
+      if (j == next[i]) {
+        prepare_controls(jobs_[group.first[i]], *active[i], snap_->tracks[size_t(active[i]->track)], gs, glide, j);
+        set_params(i, j);
+        moved = true;
+      }
       auto& o = job_out_[group.first[i] * batch_size_ + j];
       left[i] = o.l;
       right[i] = o.r;
     }
-    PlaitsVoice::render_group(waves, synth, params, group.count, gl, gr, left, right, peak, j != 0);
+    if (moved) {
+      waves.unmodulated = unmodulated();
+      waves.cached = false;
+    }
+    PlaitsVoice::render_group(waves, synth, params, group.count, gl, gr, left, right, peak, j != 0 && !moved);
     bool retired = false;
     for (int i = 0; i < group.count; ++i) {
       auto& v = *active[i];
       auto& o = job_out_[group.first[i] * batch_size_ + j];
-      const auto& t = snap_->tracks[v.track];
       o.tl = v.track < kMaxTracks ? v.track : 0;
-      o.send_c = std::min(1.0f, t.send_chorus + v.send_add[0]);
-      o.send_d = std::min(1.0f, t.send_delay + v.send_add[1]);
-      o.send_r = std::min(1.0f, t.send_reverb + v.send_add[2]);
+      o.send_c = std::min(1.0f, mix[i].send_c + v.send_add[0]);
+      o.send_d = std::min(1.0f, mix[i].send_d + v.send_add[1]);
+      o.send_r = std::min(1.0f, mix[i].send_r + v.send_add[2]);
       o.sends = o.send_c || o.send_d || o.send_r;
       o.meter = std::max(std::fabs(peak[i] * gl[i]), std::fabs(peak[i] * gr[i]));
       v.last_peak = std::max(peak[i], v.block_peak);
@@ -1419,7 +1608,19 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
 }
 
 void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start) {
-  const int limit = batch_size_;
+  const int vi = jobs_[k];
+  const Voice& v = *voices_[size_t(vi)];
+  for (int from = start; from < batch_size_;) {
+    const int until = steady_until(vi, from);
+    if (moving_ && from > 0 && v.track >= 0)
+      prepare_controls(vi, v, snap_->tracks[size_t(v.track)], grid_start, glide_step, from);
+    render_steady(k, n, grid_start, grid_end, glide_step, from, until, moving_ ? from : 0);
+    from = until;
+  }
+}
+
+void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int limit,
+                           int origin) {
   const int vi = jobs_[k];
   Voice& v = *voices_[size_t(vi)];
   if (v.track < 0) {
@@ -1427,47 +1628,41 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     return;
   }
   float main[kSubBlock], aux[kSubBlock], vl[kSubBlock], vr[kSubBlock];
-  const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const int tl = v.track < kMaxTracks ? v.track : 0;
   const PreparedVoice& pc = prepared_[size_t(vi)];
   const MacroSettings& macro = pc.macro;
   const ToneSettings& tone = pc.tone;
   const float pitch_offset = pc.pitch_offset;
-  // Mixer automation: level and pan.
-  float track_level = t.level, track_pan = t.pan;
-  float send_c = t.send_chorus, send_d = t.send_delay, send_r = t.send_reverb;
-  for (int li = 0; v.track < kMaxTracks && li < lane_counts_[tl]; ++li) {
-    const LaneValue& lv = lane_values_[tl][li];
-    if (lv.id == kParamLevel) track_level = lv.value;
-    if (lv.id == kParamPan) track_pan = lv.value;
-    if (lv.id == kParamSendChorus) send_c = lv.value;
-    if (lv.id == kParamSendDelay) send_d = lv.value;
-    if (lv.id == kParamSendReverb) send_r = lv.value;
-  }
-  // A kit drum's own sends on top (zero for every other voice).
-  send_c = std::min(1.0f, send_c + v.send_add[0]);
-  send_d = std::min(1.0f, send_d + v.send_add[1]);
-  send_r = std::min(1.0f, send_r + v.send_add[2]);
-  // Mix. The macro oscillator is mono: equal-power pan. Samples are stereo: balance, plus
-  // the kit slot's own pan.
-  float gl, gr;
-  if (v.instrument == InstrumentType::Macro) {
-    const float pan_arg = (track_pan + 1) * 0.785398f;
-    if (!v.pan_cache_valid || pan_arg != v.pan_cache_arg) {
-      v.pan_cache_arg = pan_arg;
-      v.pan_cache_cos = std::cos(pan_arg);
-      v.pan_cache_sin = std::sin(pan_arg);
-      v.pan_cache_valid = true;
+  TrackMix mix{};
+  float send_c = 0, send_d = 0, send_r = 0, gl = 0, gr = 0;
+  auto set_gains = [&](int row) {
+    mix = track_mix(v.track, row);
+    // A kit drum's own sends on top (zero for every other voice).
+    send_c = std::min(1.0f, mix.send_c + v.send_add[0]);
+    send_d = std::min(1.0f, mix.send_d + v.send_add[1]);
+    send_r = std::min(1.0f, mix.send_r + v.send_add[2]);
+    // Mix. The macro oscillator is mono: equal-power pan. Samples are stereo: balance, plus
+    // the kit slot's own pan.
+    if (v.instrument == InstrumentType::Macro) {
+      const float pan_arg = (mix.pan + 1) * 0.785398f;
+      if (!v.pan_cache_valid || pan_arg != v.pan_cache_arg) {
+        v.pan_cache_arg = pan_arg;
+        v.pan_cache_cos = std::cos(pan_arg);
+        v.pan_cache_sin = std::sin(pan_arg);
+        v.pan_cache_valid = true;
+      }
+      gl = v.pan_cache_cos;
+      gr = v.pan_cache_sin;
+    } else {
+      const float pan = std::max(-1.0f, std::min(1.0f, mix.pan + v.pan));
+      gl = pan > 0 ? 1 - pan : 1;
+      gr = pan < 0 ? 1 + pan : 1;
     }
-    gl = v.pan_cache_cos;
-    gr = v.pan_cache_sin;
-  } else {
-    const float pan = std::max(-1.0f, std::min(1.0f, track_pan + v.pan));
-    gl = pan > 0 ? 1 - pan : 1;
-    gr = pan < 0 ? 1 + pan : 1;
-  }
-  gl *= track_level * v.gain;
-  gr *= track_level * v.gain;
+    gl *= mix.level * v.gain;
+    gr *= mix.level * v.gain;
+  };
+  set_gains(start);
+  const bool gains_move = mixer_moves(v.track);
   const int model = macro.engine;
   if (grid_start && grid_end && v.instrument == InstrumentType::Macro && v.synth.aligned() &&
       macro.output == MacroOutput::Main && tone.amp_mode == 0 &&
@@ -1485,8 +1680,9 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       for (int j = start; j < limit; ++j) job_out_[k * batch_size_ + j].tl = -1;
       return;
     }
-    batch.render_span_ranged(v.synth, v.params, model, v, start, limit, n, clock_, main, 0,
+    batch.render_span_ranged(v.synth, v.params, model, v, start, limit, n, clock_, main, origin,
                       [&](int j, uint64_t voice_clock, const PluckGridBatch::Input&, const float* mono) {
+      if (gains_move && j > start) set_gains(j);
       VoiceOut& out = job_out_[k * batch_size_ + j];
       float peak = 0;
 #ifdef TWILL_VITA_NEON
@@ -1528,6 +1724,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       out.tl = -1;
       continue;
     }
+    if (gains_move && j > start) set_gains(j);
     const uint64_t voice_clock = clock_ + uint64_t(j * n);
     if (grid_start) {
       if (pc.filter_valid) v.tone.apply(pc.filter, tone);
@@ -1685,6 +1882,7 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
         plan_mix_lanes_[lane].reserve(2 * kMaxPlanLanes);
       }
 #endif
+      mod_rows_.resize(voices_.size() * kSpanRows * kModulators);
       batch_voices_ = true;
     }
 #else
@@ -2175,16 +2373,21 @@ void Engine::prepare_voices(bool grid_start, float glide_step) {
     }
     // Track settings can change while a note sounds; the note keeps its pitch and locks.
     // Modulators go on top.
-    if (grid_start) update_modulators(v, t);
-    prepare_controls(int(vi), v, t, grid_start, glide_step);
+    if (grid_start) update_modulators(v, t, clock_);
+    prepare_controls(int(vi), v, t, grid_start, glide_step, 0);
     jobs_[n_jobs_++] = int(vi);
   }
 }
 
-void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_start, float glide_step) {
+void Engine::prepare_controls(int vi, const Voice& v, const SnapTrack& t, bool grid_start, float glide_step,
+                              int row) {
   const int tl = v.track < kMaxTracks ? v.track : 0;
-  const LaneValue* lanes = lane_values_[tl];
-  const int lane_count = v.track < kMaxTracks ? lane_counts_[tl] : 0;
+  int lane_count = 0;
+  LaneValue lanes[kMaxLanesPerClip];
+  for (int i = 0; v.track < kMaxTracks && i < lane_counts_[tl]; ++i)
+    if (shapes_voice(lane_ids_[tl][i])) lanes[lane_count++] = LaneValue{lane_ids_[tl][i], lane_values_[tl][i][row]};
+  const float* mod_out = row ? mod_rows_.data() + (size_t(vi) * kSpanRows + size_t(row)) * kModulators : v.mod_out;
+  const bool shared = row == 0;
   auto same_control = [&](const ControlCacheEntry& e) {
     if (!e.valid || e.lane_count != lane_count || e.lock_count != v.note.num_locks) return false;
     if (!(e.base_macro == t.macro) || !(e.base_tone == t.tone)) return false;
@@ -2210,7 +2413,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
       h = hash_f32(h, v.note.locks[i].value);
     }
     bool found = false;
-    for (size_t j = 0; j < control_cache_.size(); ++j) {
+    for (size_t j = 0; shared && j < control_cache_.size(); ++j) {
       if (int(j) == vi) continue;
       const ControlCacheEntry& other = control_cache_[j];
       if (!other.valid || other.hash != h || !same_control(other)) continue;
@@ -2251,7 +2454,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
   for (int m = 0; m < kModulators; ++m) {
     const Modulator& mod = t.mods[m];
     if (mod.type == ModType::Off || mod.dest == kParamNone) continue;
-    const float amount = mod.depth * v.mod_out[m];
+    const float amount = mod.depth * mod_out[m];
     if (mod.dest == kParamPitch) {
       p.pitch_offset += amount * 24;
     } else if (const ParamInfo* info = param_info(mod.dest)) {
@@ -2274,7 +2477,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
       h = hash_f32(h, p.tone.hp_cutoff);
       h = hash_f32(h, sr);
       bool found = false;
-      for (size_t j = 0; j < filter_cache_.size(); ++j) {
+      for (size_t j = 0; shared && j < filter_cache_.size(); ++j) {
         if (int(j) == vi) continue;
         const FilterCacheEntry& other = filter_cache_[j];
         if (!other.valid || other.hash != h || !same_filter(other)) continue;
@@ -2304,7 +2507,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
     h = hash_u32(h, uint32_t(p.tone.amp_mode));
     h = hash_f32(h, note);
     bool found = false;
-    for (size_t j = 0; j < macro_cache_.size(); ++j) {
+    for (size_t j = 0; shared && j < macro_cache_.size(); ++j) {
       if (int(j) == vi) continue;
       const MacroCacheEntry& other = macro_cache_[j];
       if (!other.valid || other.hash != h || !same_macro(other)) continue;
@@ -2365,7 +2568,7 @@ void Engine::record_dispatch(int tasks) {
 void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_step) {
 #ifdef TWILL_VITA_NEON
   grouped_ = 0;
-  if (batchable_ && grid_start && grid_end && n_jobs_ <= kGroupSlots && batch_size_ >= 4) pack_groups();
+  if (batch_voices_ && grid_start && grid_end && n_jobs_ <= kGroupSlots && batch_size_ >= 4) pack_groups();
 #endif
   const int tasks = task_count();
   estimate_task_costs(tasks);
@@ -2473,14 +2676,12 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
       anchor_clock_ = clock_;
     }
     snap_ = s;
-    batchable_ = batch_voices_;
-    if (batchable_) {
-      for (const auto& clip : s->clips)
-        if (!clip.lanes.empty()) batchable_ = false;
-      for (const auto& track : s->tracks)
-        for (const auto& mod : track.mods)
-          if (mod.type != ModType::Off) batchable_ = false;
-    }
+    moving_ = std::any_of(s->clips.begin(), s->clips.end(), [](const SnapClip& clip) { return !clip.lanes.empty(); }) ||
+              std::any_of(s->tracks.begin(), s->tracks.end(), [](const SnapTrack& track) {
+                return std::any_of(std::begin(track.mods), std::end(track.mods),
+                                   [](const Modulator& mod) { return mod.type != ModType::Off; });
+              });
+    if (moving_) refresh_lfo_steps();
     for (auto& v : voices_) {
       if (v->track < 0 || v->instrument != InstrumentType::Sampler || !v->sample) continue;
       bool used = false;
@@ -2599,24 +2800,14 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
         next_midi_clock_ += every;
       }
     }
-    if (grid_start && batchable_) {
+    if (grid_start) {
       if (!batch_at) {
-        std::fill(std::begin(lane_counts_), std::end(lane_counts_), 0);
-        mix_ = snap_->mix;
+        if (!playing || !moving_) std::fill(std::begin(lane_counts_), std::end(lane_counts_), 0);
+        else update_lanes(tick_, 0);
+        if (moving_) update_track_lfos(playing, tick_);
       }
-    } else if (grid_start) {
-      if (playing) {
-        update_lanes(tick_);
-        update_midi_cc();
-      } else {
-        std::fill(std::begin(lane_counts_), std::end(lane_counts_), 0);
-      }
-      // The effects and master: the project's settings, then any lane for them on any track.
-      update_track_lfos(playing);
-      mix_ = snap_->mix;
-      for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti)
-        for (int li = 0; li < lane_counts_[ti]; ++li)
-          if (lane_values_[ti][li].id >= 300) mix_.set(lane_values_[ti][li].id, lane_values_[ti][li].value);
+      if (playing && moving_) update_midi_cc(batch_at);
+      if (!batch_at || mix_moves_) set_mix(batch_at);
     }
 
     bool cleared = false;
@@ -2638,7 +2829,9 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
 #endif
     if (!batch_at) {
       prepare_voices(grid_start, glide_step);
-      batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
+      batch_size_ = batch_voices_ && grid_start && grid_end
+                        ? prepare_rows(span_length(frames - pos, playing, tps), playing, tps)
+                        : 1;
       render_voices(n, grid_start, grid_end, glide_step);
 #ifdef TWILL_VITA_NEON
       const bool mixed = batch_size_ > 1 && !deferred_grids_ && mix_dry_span(out + 2 * pos, peaks, master_peak, active);
@@ -2702,17 +2895,9 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti) {
       PluginTrack& pt = plugin_[ti];
       if (!pt.inst) continue;
-      const SnapTrack& t = snap_->tracks[size_t(ti)];
-      float track_level = t.level, track_pan = t.pan;
-      float send_c = t.send_chorus, send_d = t.send_delay, send_r = t.send_reverb;
-      for (int li = 0; li < lane_counts_[ti]; ++li) {
-        const LaneValue& lv = lane_values_[ti][li];
-        if (lv.id == kParamLevel) track_level = lv.value;
-        if (lv.id == kParamPan) track_pan = lv.value;
-        if (lv.id == kParamSendChorus) send_c = lv.value;
-        if (lv.id == kParamSendDelay) send_d = lv.value;
-        if (lv.id == kParamSendReverb) send_r = lv.value;
-      }
+      const TrackMix mix = track_mix(ti, batch_at);
+      const float track_level = mix.level, track_pan = mix.pan;
+      const float send_c = mix.send_c, send_d = mix.send_d, send_r = mix.send_r;
       const float pan = std::max(-1.0f, std::min(1.0f, track_pan));
       const float gl = (pan > 0 ? 1 - pan : 1) * track_level, gr = (pan < 0 ? 1 + pan : 1) * track_level;
       const int at = int(clock_ % kPluginBlock);

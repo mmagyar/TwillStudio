@@ -678,6 +678,12 @@ open the filter is), with how long the note lasts. Chiptune Arp shows the app's 
   at the tempo). A legato note (one-voice macro track, legato or glide) carries its modulators on
   as it does the amp envelope: the LFOs keep their phase and the envelope modulator does not
   restart.
+- Lanes and modulators are read every grid block. In live playback on PS Vita, where voices render in
+  batches, a sounding voice holds some values until they differ from the held one: timbre and morph of
+  the Wavetable and Pluck engines by 1/1024, their harmonics by 1/8192, and the filter's cutoff and
+  resonance by 1/8192. A held value is refreshed at least every 32 grid blocks (8 ms at 48 kHz). The
+  steps stay below what the sound itself masks. Everything else follows every grid block, and renders
+  to a file take every value as it is.
 
 ### Mixer and effects
 

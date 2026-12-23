@@ -10,19 +10,19 @@
     "wet_mix_dispatches": "dispatch"
   },
   "inputs": {
-    "helper_lanes_adapter": "sha256:66c71b3b419cefc06850a9252655991b59e0ba92e34996c89a4f25c87566a6fb",
+    "helper_lanes_adapter": "sha256:46d1906a9a6e568c55cd7d3ed7fd1a0474d41da0f0a4786fda0fc6a16775b313",
     "helper_lanes_image": "sha256:42db6966fbaf561fb9cff1cb6be11ba8cd7b46034e53ce9bcc10cca52a4f14b7",
-    "helper_lanes_tape_header": "sha256:b1d1c26e60c3b24ac7fba3d24cb1043fb60ba69f8a8feeccad6f11115d6ec36d"
+    "helper_lanes_tape_header": "sha256:9967ed6b439b96add7f405d44fa2b3ffd62c0112af64dcaead1e386ec8a730f2"
   },
   "limits": {
-    "compared_callbacks": 504,
-    "effect_dispatches": 300,
-    "rendered_frames": 501552,
-    "wet_mix_dispatches": 314
+    "compared_callbacks": 756,
+    "effect_dispatches": 422,
+    "rendered_frames": 752328,
+    "wet_mix_dispatches": 738
   },
-  "output_digest": "sha256:d0db50beed8e0478e7127d5b9a8eaa67c00be30f9ea9378b20f6f428c620661c",
+  "output_digest": "sha256:e47cf01ca2724b0f3a223792c5f5fd16ad8ce15baec47170c125ebfb4928c700",
   "provenance": {
-    "revision": "985046e0b73053b7f52020daa37a8fd0cdb15596",
+    "revision": "f69414731c1ef1245352ad76bf17c143c45ae2f6",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }

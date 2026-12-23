@@ -1,5 +1,6 @@
 #include "engine/PlaitsDsp.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -84,9 +85,13 @@ void PlaitsDsp<Rate>::render_span(PlaitsVoice& v, const MacroParams& p, float* o
 #ifdef TWILL_VITA_NEON
   if (p.engine == 19) {
     if (!v.have_params_ || !same_synth_params(p, v.last_params_)) {
+      MacroParams shaped = v.last_params_;
+      shaped.timbre = p.timbre;
+      shaped.morph = p.morph;
+      const bool shape_only = v.have_params_ && same_synth_params(p, shaped);
       v.last_params_ = p;
       v.have_params_ = true;
-      v.string_warmup_ = PlaitsVoice::kStringWarmup;
+      v.string_warmup_ = shape_only ? std::max(v.string_warmup_, PlaitsVoice::kShapeWarmup) : PlaitsVoice::kStringWarmup;
     }
     if (v.string_warmup_ > 0) --v.string_warmup_;
   } else if (v.have_params_) {

@@ -450,12 +450,13 @@ and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling n
 
 `helper-lanes` compares the production `Engine` with 0, 1 and 2 helper threads at 24, 32 and 48 kHz.
 The guest is an ARM Linux program with real threads under `qemu-arm`, built with the locked guest flags.
-Each of the nine runs is a separate process that renders two scenes of 42 callbacks from 1 to 2,048 frames:
+Each of the nine runs is a separate process that renders three scenes of 42 callbacks from 1 to 2,048 frames:
 
 - `steady` starts with reverb sends only and sends to all three effects from callback 13.
 - `automated` moves reverb size, delay time, low EQ, compressor threshold and master level, so neighbouring grids use different settings.
+- `rising-send` holds two notes while their reverb and delay sends rise from zero with the effects silent. Without helpers it renders one 12-frame grid at a time, so it also checks batched rendering, and it leaves out the voice count, which is averaged over a callback.
 
-Both scenes change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
+`steady` and `automated` change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
 The guest digests the audio, meters, compressor reduction, voice count and position of every callback.
 The host requires each digest with 1 and 2 helpers to equal the one without helpers, and names the first callback that differs.
 
@@ -463,7 +464,7 @@ A run fails when it lacks a callback, frame or its end line, is silent, or repor
 `wet_mix_dispatches` and `effect_dispatches` must be above zero with helpers and zero without them.
 The output holds no audio digest, so an intended sound change leaves the reference valid as long as it does not move note spans or effect tails.
 Those decide how often work goes to the helpers, which the reference counts exactly.
-The reference was frozen at `985046e` with the measurement adapter applied.
+The reference was frozen at `f694147` with the measurement adapter applied.
 
 `chord-wake` checks that a Chords voice does not click when it starts sounding again.
 With Main output only, the NEON path skips a voice whose gain is zero and restores its state when the gain returns.
@@ -822,7 +823,7 @@ The reference file of each case also pins its input hashes:
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
-| `references/18/helper-lanes.json` | `dc90d26d34a9859d5bec938c65c9c9aad98e1e5f63eb0b6bb79105d9b951db0e` |
+| `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
 | `references/18/kernel-bounds.json` | `9c9d7be290e5fd9af79bbff7fdb9d25a2fc2b81759d5cb48eec2a752fef4eae1` |
 
