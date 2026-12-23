@@ -43,6 +43,8 @@ enum Counter : int {
   kParameterSetupEvaluations,
   kMacroParamEvaluations,
   kFilterCoefficientEvaluations,
+  kWetMixDispatches,
+  kEffectDispatches,
   kCounterCount,
 };
 

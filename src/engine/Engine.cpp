@@ -1219,6 +1219,7 @@ bool Engine::mix_wet_span(float* out, int pos, float* peaks, int& active) {
   if (!wet) return false;
   wet_out_ = out;
   wet_pos_ = pos;
+  perf::add(perf::kWetMixDispatches);
   dispatch_batch(BatchPhase::Mix);
   wet_out_ = nullptr;
   collect_mix_tiles(peaks, active);
@@ -1252,8 +1253,12 @@ void Engine::finish_effects(float* out, float& master_peak) {
   const int sounding = effects_->sounding(lanes[kChorusLane].send + 2 * start, lanes[kDelayLane].send + 2 * start,
                                           lanes[kReverbLane].send + 2 * start, last.pos + last.frames - start);
   next_effect_.store(0, std::memory_order_relaxed);
-  if (sounding > 1) dispatch_batch(BatchPhase::Effects);
-  else run_effects();
+  if (sounding > 1) {
+    perf::add(perf::kEffectDispatches);
+    dispatch_batch(BatchPhase::Effects);
+  } else {
+    run_effects();
+  }
   for (int g = 0; g < deferred_grids_; ++g) {
     const int at = 2 * grids[g].pos;
     auto wet = [&](int effect) { return lanes[effect].played[g] ? lanes[effect].wet + at : nullptr; };
