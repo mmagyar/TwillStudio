@@ -92,7 +92,61 @@ class ReverbT {
     float lp_1 = lp_decay_1_;
     float lp_2 = lp_decay_2_;
 
-    while (size--) {
+#ifdef TWILL_VITA_NEON
+    const auto low_pass = [klp](float32x4_t x, float& state) {
+      const float keep = 1.0f - klp;
+      const float keep2 = keep * keep;
+      const float32x4_t zero = vdupq_n_f32(0.0f);
+      const float32x4_t fade = {keep2 * keep2, keep2 * keep, keep2, keep};
+      x = vmlaq_n_f32(x, vextq_f32(x, zero, 1), keep);
+      x = vmlaq_n_f32(x, vextq_f32(x, zero, 2), keep2);
+      x = vmlaq_n_f32(vmulq_n_f32(x, klp), fade, state);
+      state = vgetq_lane_f32(x, 0);
+      return x;
+    };
+    const auto reversed = [](float32x4_t x) {
+      x = vrev64q_f32(x);
+      return vcombine_f32(vget_high_f32(x), vget_low_f32(x));
+    };
+    const auto run_four = [&] {
+      typename E::Four four;
+      if (!engine_.StartFour(&four)) return false;
+      const float32x4_t smear = four.Interpolate(ap1, 10.0f * kRatio, clouds::LFO_1, 60.0f * kRatio);
+      const float32x4_t loop = four.Interpolate(del2, 4680.0f * kRatio, clouds::LFO_2, 100.0f * kRatio);
+      four.Store(ap1, scaled(100), smear);
+
+      float32x4x2_t io = vld2q_f32(&in_out->l);
+      float32x4_t x = vmulq_n_f32(reversed(vaddq_f32(io.val[0], io.val[1])), gain);
+      x = four.AllPass(ap1, x, kap);
+      x = four.AllPass(ap2, x, kap);
+      x = four.AllPass(ap3, x, kap);
+      const float32x4_t diffused = four.AllPass(ap4, x, kap);
+
+      x = low_pass(vmlaq_n_f32(diffused, loop, krt), lp_1);
+      x = four.AllPass(dap1a, x, -kap);
+      x = four.AllPass(dap1b, x, kap);
+      four.Store(del1, 0, x);
+      io.val[0] = vmlaq_n_f32(io.val[0], vsubq_f32(reversed(vaddq_f32(x, x)), io.val[0]), amount);
+
+      x = low_pass(vmlaq_n_f32(diffused, four.Tail(del1), krt), lp_2);
+      x = four.AllPass(dap2a, x, kap);
+      x = four.AllPass(dap2b, x, -kap);
+      four.Store(del2, 0, x);
+      io.val[1] = vmlaq_n_f32(io.val[1], vsubq_f32(reversed(vaddq_f32(x, x)), io.val[1]), amount);
+      vst2q_f32(&in_out->l, io);
+      in_out += 4;
+      return true;
+    };
+#endif
+
+    while (size) {
+#ifdef TWILL_VITA_NEON
+      if (size >= 4 && run_four()) {
+        size -= 4;
+        continue;
+      }
+#endif
+      --size;
       float wet;
       float apout = 0.0f;
       engine_.Start(&c);
