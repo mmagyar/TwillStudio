@@ -464,7 +464,7 @@ A run fails when it lacks a callback, frame or its end line, is silent, or repor
 `wet_mix_dispatches` and `effect_dispatches` must be above zero with helpers and zero without them.
 The output holds no audio digest, so an intended sound change leaves the reference valid as long as it does not move note spans or effect tails.
 Those decide how often work goes to the helpers, which the reference counts exactly.
-The reference was frozen at `985046e` with the measurement adapter applied.
+The reference was frozen at `f694147` with the measurement adapter applied.
 
 ## Counter definitions
 
@@ -794,7 +794,7 @@ The reference file of each case also pins its input hashes:
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
-| `references/18/helper-lanes.json` | `dc90d26d34a9859d5bec938c65c9c9aad98e1e5f63eb0b6bb79105d9b951db0e` |
+| `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 
 ## Runner profiles
 
