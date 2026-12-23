@@ -1638,10 +1638,10 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
 void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow,
                            bool batch_voices) {
 #ifndef __EMSCRIPTEN__
-#ifndef TWILL_PERF_GUEST
+#if !defined(TWILL_PERF_GUEST) && !defined(__vita__)
   if (count > 0 && set_priority) {
     unsigned cpus = std::thread::hardware_concurrency();
-#if defined(__linux__) && !defined(__vita__)
+#ifdef __linux__
     cpu_set_t mask;
     if (sched_getaffinity(0, sizeof mask, &mask) == 0) cpus = unsigned(CPU_COUNT(&mask));
 #endif

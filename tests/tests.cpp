@@ -45,6 +45,7 @@
 #include "engine/Effects.h"
 #include "engine/Engine.h"
 #include "audio/SafeSlotQueue.h"
+#include "audio/UiStallGuard.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/VoiceDsp.h"
 #include "model/Multisample.h"
@@ -1862,6 +1863,55 @@ void test_subdivision_dispatch() {
       CHECK(e.block_count == 3 || e.block_count == 2);
     }
   CHECK(mix_entries == 6);
+}
+
+struct UiRun {
+  int frames = 0, raises = 0;
+  bool raised = false;
+};
+
+UiRun run_guarded_ui(uint32_t start_ms, int block_ms, int frame_cpu_ms, bool helpers_starve_ui) {
+  twill::UiStallGuard guard;
+  UiRun run;
+  int work_left = 0;
+  for (uint32_t elapsed = 0; elapsed < 10000; ++elapsed) {
+    const uint32_t now = start_ms + elapsed;
+    if (work_left == 0) {
+      guard.frame_started(now, [&] { run.raised = false; });
+      work_left = frame_cpu_ms;
+      ++run.frames;
+    }
+    if (elapsed % uint32_t(block_ms) == 0)
+      guard.audio_block([&] { return now; }, [&] {
+        run.raised = true;
+        ++run.raises;
+      });
+    if (run.raised || !helpers_starve_ui) --work_left;
+  }
+  return run;
+}
+
+void test_ui_stall_guard() {
+  for (const int block_ms : {11, 21, 25}) {
+    const UiRun starved = run_guarded_ui(5000, block_ms, 20, true);
+    CHECK(starved.frames >= 100);
+    CHECK(starved.raises <= starved.frames);
+  }
+  CHECK(run_guarded_ui(5000, 21, 33, false).raises == 0);
+  CHECK(run_guarded_ui(0xffffffffu - 4000, 21, 33, false).raises == 0);
+  CHECK(run_guarded_ui(0xffffffffu - 4000, 21, 20, true).frames >= 100);
+
+  twill::UiStallGuard guard;
+  bool raised = false;
+  const auto lower = [&] { raised = false; };
+  guard.frame_started(1000, lower);
+  guard.audio_block([] { return 2000u; }, [&] {
+    guard.frame_started(2000, lower);
+    raised = true;
+  });
+  CHECK(raised);
+  guard.frame_started(2020, lower);
+  CHECK(!raised);
 }
 
 void test_safe_slot_queue() {
@@ -8316,6 +8366,7 @@ int main(int argc, char** argv) {
       {"worker_cpu_cap", test_worker_cpu_cap},
       {"subdivision_dispatch", test_subdivision_dispatch},
       {"subdivision_worker_plan", test_subdivision_worker_plan},
+      {"ui_stall_guard", test_ui_stall_guard},
       {"safe_slot_queue", test_safe_slot_queue},
       {"worker_wake_after_idle", test_worker_wake_after_idle},
       {"delay_divisions", test_delay_divisions},
