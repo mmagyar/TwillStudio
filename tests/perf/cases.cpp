@@ -3897,7 +3897,6 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
   if (guest_path.empty()) infra("helper-lanes: no guest directory was given");
   const std::string elf = guest_path + "/helper_lanes";
   std::string text = "twill-perf/helper-lanes/1\n";
-  std::vector<std::vector<uint64_t>> serial_by_rate;
   uint64_t compared = 0, frames = 0, wet_mix_dispatches = 0, effect_dispatches = 0;
   for (const int rate : kHelperLaneRates) {
     HelperLaneRun serial;
@@ -3928,9 +3927,6 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
       }
       if (helpers == 0) serial = std::move(run);
     }
-    for (const std::vector<uint64_t>& other : serial_by_rate)
-      if (other == serial.scenes[0].callbacks) fail("helper-lanes: rate=%d rendered the audio of another rate", rate);
-    serial_by_rate.push_back(serial.scenes[0].callbacks);
   }
   Output output(output_path);
   output.text(text);

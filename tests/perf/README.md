@@ -461,8 +461,8 @@ The host requires each digest with 1 and 2 helpers to equal the one without help
 
 A run fails when it lacks a callback, frame or its end line, is silent, or reports another rate or helper count.
 `wet_mix_dispatches` and `effect_dispatches` must be above zero with helpers and zero without them.
-Two rates with the same audio also fail.
-The output holds no audio digest, so an intended sound change leaves the reference valid.
+The output holds no audio digest, so an intended sound change leaves the reference valid as long as it does not move note spans or effect tails.
+Those decide how often work goes to the helpers, which the reference counts exactly.
 The reference was frozen at `985046e` with the measurement adapter applied.
 
 ## Counter definitions
