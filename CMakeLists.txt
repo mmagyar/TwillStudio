@@ -225,7 +225,7 @@ if(VITA)
   foreach(target eurorack plaits_24000 plaits_32000)
     target_compile_options(${target} PRIVATE "${TWILL_VITA_UNSAFE_MATH}")
   endforeach()
-  set_source_files_properties(src/engine/PlaitsVoice.cpp PROPERTIES COMPILE_OPTIONS "${TWILL_VITA_UNSAFE_MATH}")
+  set_property(SOURCE src/engine/PlaitsVoice.cpp APPEND PROPERTY COMPILE_OPTIONS "${TWILL_VITA_UNSAFE_MATH}")
   target_link_options(twill PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-flto=auto>" "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
   set_property(TARGET twill APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
   target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp
