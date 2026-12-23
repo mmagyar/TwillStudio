@@ -52,7 +52,7 @@ void ModalEngine::Render(
     size_t size,
     bool* already_enveloped) {
   fill(&out[0], &out[size], 0.0f);
-  fill(&aux[0], &aux[size], 0.0f);
+  if (aux) fill(&aux[0], &aux[size], 0.0f);
   
   ONE_POLE(harmonics_lp_, parameters.harmonics, ScaleCoefficient(0.01f));
   

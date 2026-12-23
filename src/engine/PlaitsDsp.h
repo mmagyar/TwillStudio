@@ -8,7 +8,7 @@ struct PlaitsDsp {
   static void create(PlaitsVoice& v);
   static void destroy(PlaitsVoice& v);
   static void render_span(PlaitsVoice& v, const MacroParams& p, float* out, void* pending, bool repeat);
-  static void render_block(PlaitsVoice& v, const MacroParams& p);
+  static void render_block(PlaitsVoice& v, const MacroParams& p, bool with_aux);
 #ifdef TWILL_VITA_NEON
   static bool run_strings(PlaitsVoice& v, float* dst, int blocks);
   static int string_reject_reason(const PlaitsVoice& v);

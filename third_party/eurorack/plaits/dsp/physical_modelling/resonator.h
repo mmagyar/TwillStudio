@@ -29,6 +29,10 @@
 #ifndef PLAITS_DSP_PHYSICAL_MODELLING_RESONATOR_H_
 #define PLAITS_DSP_PHYSICAL_MODELLING_RESONATOR_H_
 
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
+
 #include "stmlib/dsp/filter.h"
 
 namespace plaits {
@@ -58,6 +62,12 @@ class ResonatorSvf {
       const float* in,
       float* out,
       size_t size) {
+#ifdef TWILL_VITA_NEON
+    if (batch_size == 4 && mode == stmlib::FILTER_MODE_BAND_PASS && add) {
+      ProcessBandPass(f, q, gain, in, out, size);
+      return;
+    }
+#endif
     float g[batch_size];
     float r[batch_size];
     float r_plus_g[batch_size];
@@ -99,6 +109,52 @@ class ResonatorSvf {
   }
   
  private:
+#ifdef TWILL_VITA_NEON
+  static float32x4_t Reciprocal(float32x4_t x) {
+    float32x4_t y = vrecpeq_f32(x);
+    y = vmulq_f32(y, vrecpsq_f32(x, y));
+    return vmulq_f32(y, vrecpsq_f32(x, y));
+  }
+
+  void ProcessBandPass(
+      const float* f,
+      const float* q,
+      const float* gain,
+      const float* in,
+      float* out,
+      size_t size) {
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t frequency = vld1q_f32(f);
+    const float32x4_t f2 = vmulq_f32(frequency, frequency);
+    const float a = 3.260e-01f * M_PI_POW_3;
+    const float b = 1.823e-01f * M_PI_POW_5;
+    float32x4_t g = vmlaq_n_f32(vdupq_n_f32(a), f2, b);
+    g = vmlaq_f32(vdupq_n_f32(M_PI_F), f2, g);
+    g = vmulq_f32(frequency, g);
+    const float32x4_t r_plus_g = vaddq_f32(Reciprocal(vld1q_f32(q)), g);
+    const float32x4_t h = Reciprocal(vmlaq_f32(one, r_plus_g, g));
+    const float32x4_t g_h = vmulq_f32(g, h);
+    const float32x4_t gains = vld1q_f32(gain);
+    float32x4_t state_1 = vld1q_f32(state_1_);
+    float32x4_t state_2 = vld1q_f32(state_2_);
+    for (size_t i = 0; i < size; ++i) {
+      float32x4_t hp = vsubq_f32(vld1q_dup_f32(in + i), state_2);
+      hp = vmlsq_f32(hp, r_plus_g, state_1);
+      const float32x4_t step = vmulq_f32(g_h, hp);
+      const float32x4_t bp = vaddq_f32(step, state_1);
+      state_1 = vaddq_f32(step, bp);
+      const float32x4_t rise = vmulq_f32(g, bp);
+      state_2 = vaddq_f32(state_2, vaddq_f32(rise, rise));
+      const float32x4_t scaled = vmulq_f32(gains, bp);
+      float32x2_t sum = vadd_f32(vget_low_f32(scaled), vget_high_f32(scaled));
+      sum = vpadd_f32(sum, sum);
+      vst1_lane_f32(out + i, vadd_f32(sum, vld1_dup_f32(out + i)), 0);
+    }
+    vst1q_f32(state_1_, state_1);
+    vst1q_f32(state_2_, state_2);
+  }
+
+#endif
   float state_1_[batch_size];
   float state_2_[batch_size];
   
