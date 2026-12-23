@@ -230,7 +230,8 @@ class Voice {
       const Patch& patch,
       const Modulations& modulations,
       Frame* frames,
-      size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr);
+      size_t size, uint32_t* direct = nullptr, WaveInput* pending = nullptr,
+      bool main_only = false);
   void ContinueMain(float trigger, Frame* frames, WaveInput* pending);
 #ifdef TWILL_VITA_NEON
   int StringRejectReason() const { return string_engine_.RejectReason(held_.params); }
@@ -254,6 +255,16 @@ class Voice {
   inline int active_engine() const { return previous_engine_index_; }
     
  private:
+#ifdef TWILL_VITA_NEON
+  static constexpr uint32_t kMainOnlyEngines =
+      1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 |
+      1u << 12 | 1u << 13 | 1u << 14 | 1u << 16 | 1u << 17 | 1u << 19 | 1u << 20 | 1u << 21 | 1u << 22 | 1u << 23;
+#else
+  static constexpr uint32_t kMainOnlyEngines = 1u << 19;
+#endif
+  float* AuxBuffer(int engine, bool main_only) {
+    return main_only && (kMainOnlyEngines >> engine & 1) ? nullptr : aux_buffer_;
+  }
   WaveInput held_;
   bool AdvanceTrigger(const Modulations& modulations);
   

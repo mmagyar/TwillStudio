@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "rank": "18",
+  "case": "kernel-bounds",
+  "seed": 20260100,
+  "units": {
+    "compared_samples": "sample",
+    "compared_scenes": "scene"
+  },
+  "inputs": {
+    "kernel_bounds_adapter": "sha256:55fe5cc8cb4ffa2b2ec409c9c6dfe65afdd72ee7321393f588e1995dd52ef23f"
+  },
+  "limits": {
+    "compared_samples": 2915788,
+    "compared_scenes": 24
+  },
+  "output_digest": "sha256:dcf75163153c9be01134bf4878fb63428b60be8bf5da9b6d72c3a7463ffa64ea",
+  "provenance": {
+    "revision": "18c349b3717a8f71d90ece4f5864d09d91c5f141",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}

@@ -230,16 +230,18 @@ void VirtualAnalogEngine::Render(
   const float pw = cache_.pw;
 
   // Render monster sync to AUX.
-  primary_.Render(primary_f, primary_sync_f, pw, shape, out, size);
-  auxiliary_.Render(auxiliary_f, auxiliary_sync_f, pw, shape, aux, size);
   size_t i = 0;
+  if (aux) {
+    primary_.Render(primary_f, primary_sync_f, pw, shape, out, size);
+    auxiliary_.Render(auxiliary_f, auxiliary_sync_f, pw, shape, aux, size);
 #ifdef TWILL_VITA_NEON
-  for (; i + 4 <= size; i += 4) {
-    auto difference = vsubq_f32(vld1q_f32(aux + i), vld1q_f32(out + i));
-    vst1q_f32(aux + i, vmulq_n_f32(difference, 0.5f));
-  }
+    for (; i + 4 <= size; i += 4) {
+      auto difference = vsubq_f32(vld1q_f32(aux + i), vld1q_f32(out + i));
+      vst1q_f32(aux + i, vmulq_n_f32(difference, 0.5f));
+    }
 #endif
-  for (; i < size; ++i) aux[i] = (aux[i] - out[i]) * 0.5f;
+    for (; i < size; ++i) aux[i] = (aux[i] - out[i]) * 0.5f;
+  }
 
   // Render double varishape to OUT.
   const float square_pw = cache_.square_pw;

@@ -296,6 +296,122 @@ class StringSynthOscillator {
 #endif
     return true;
   }
+
+  bool Silent() const {
+    const float32x4_t gains = {saw_8_gain_, saw_4_gain_, saw_2_gain_, saw_1_gain_};
+    const uint32x4_t audible = vcagtq_f32(gains, vdupq_n_f32(1.0e-6f));
+    const uint32x2_t pair = vorr_u32(vget_low_u32(audible), vget_high_u32(audible));
+    return vget_lane_u32(vpmax_u32(pair, pair), 0) == 0;
+  }
+
+  void Skip(float frequency, size_t size) {
+    frequency *= 8.0f;
+    const float frames = static_cast<float>(size);
+    phase_ += frames * frequency_ + 0.5f * (frames + 1.0f) * (frequency - frequency_);
+    frequency_ = frequency;
+    phase_ -= 8.0f * static_cast<float>(static_cast<int>(phase_ * 0.125f));
+    segment_ = static_cast<int>(phase_);
+    next_sample_ = 0.0f;
+  }
+
+  __attribute__((noinline)) static void AddFour(
+      StringSynthOscillator* const* voices,
+      const float* frequencies,
+      const float* registration,
+      const float* gains,
+      float* out,
+      size_t size) {
+    alignas(16) float load[7][4];
+    alignas(16) int32_t segments[4];
+    for (int i = 0; i < 4; ++i) {
+      const StringSynthOscillator& voice = *voices[i];
+      load[0][i] = voice.frequency_;
+      load[1][i] = voice.saw_8_gain_;
+      load[2][i] = voice.saw_4_gain_;
+      load[3][i] = voice.saw_2_gain_;
+      load[4][i] = voice.saw_1_gain_;
+      load[5][i] = voice.phase_;
+      load[6][i] = voice.next_sample_;
+      segments[i] = voice.segment_;
+    }
+    const float mix[4] = {
+        registration[0] + 2.0f * registration[1],
+        registration[2] - registration[1] + 2.0f * registration[3],
+        registration[4] - registration[3] + 2.0f * registration[5],
+        registration[6] - registration[5]};
+    const float per_sample = 1.0f / static_cast<float>(size);
+    const float32x4_t gain = vld1q_f32(gains);
+    float32x4_t value[5], step[5];
+    for (int i = 0; i < 5; ++i) {
+      value[i] = vld1q_f32(load[i]);
+      const float32x4_t target = i == 0
+          ? vmulq_n_f32(vld1q_f32(frequencies), 8.0f)
+          : vmulq_n_f32(gain, mix[i - 1]);
+      step[i] = vmulq_n_f32(vsubq_f32(target, value[i]), per_sample);
+    }
+    float32x4_t frequency = value[0], gain8 = value[1], gain4 = value[2], gain2 = value[3], gain1 = value[4];
+    float32x4_t phase = vld1q_f32(load[5]);
+    float32x4_t next = vld1q_f32(load[6]);
+    int32x4_t segment = vld1q_s32(segments);
+    float32x4_t half, quarter, eighth;
+    const auto update_offsets = [&] {
+      half = vaddq_f32(vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(4))), vdupq_n_f32(2.0f));
+      quarter = vaddq_f32(vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(6))), vdupq_n_f32(1.0f));
+      eighth = vaddq_f32(vcvtq_f32_s32(segment), vdupq_n_f32(0.5f));
+    };
+    update_offsets();
+    for (size_t j = 0; j < size; ++j) {
+      float32x4_t current = next;
+      next = vdupq_n_f32(0.0f);
+      frequency = vaddq_f32(frequency, step[0]);
+      gain8 = vaddq_f32(gain8, step[1]);
+      gain4 = vaddq_f32(gain4, step[2]);
+      gain2 = vaddq_f32(gain2, step[3]);
+      gain1 = vaddq_f32(gain1, step[4]);
+      phase = vaddq_f32(phase, frequency);
+      const int32x4_t upcoming = vcvtq_s32_f32(phase);
+      const uint32x4_t same = vceqq_s32(upcoming, segment);
+      const uint32x2_t pair = vand_u32(vget_low_u32(same), vget_high_u32(same));
+      if (vget_lane_u32(vpmin_u32(pair, pair), 0) == 0) {
+        const CorrectionResult result = CorrectSettled(
+            phase, current, next, upcoming, segment, frequency, gain8, gain4, gain2, gain1);
+        phase = result.phase;
+        current = result.current;
+        next = result.next;
+        segment = result.segment;
+        update_offsets();
+      }
+      const auto saw = [&](float32x4_t offset, float32x4_t level) {
+        return vmulq_f32(vsubq_f32(phase, offset), level);
+      };
+      next = vmlaq_n_f32(next, saw(vdupq_n_f32(4.0f), gain8), 0.125f);
+      next = vmlaq_n_f32(next, saw(half, gain4), 0.25f);
+      next = vmlaq_n_f32(next, saw(quarter, gain2), 0.5f);
+      next = vaddq_f32(next, saw(eighth, gain1));
+      float32x2_t sum = vadd_f32(vget_low_f32(current), vget_high_f32(current));
+      sum = vpadd_f32(sum, sum);
+      vst1_lane_f32(out + j, vadd_f32(vld1_dup_f32(out + j), vadd_f32(sum, sum)), 0);
+    }
+    vst1q_f32(load[0], frequency);
+    vst1q_f32(load[1], gain8);
+    vst1q_f32(load[2], gain4);
+    vst1q_f32(load[3], gain2);
+    vst1q_f32(load[4], gain1);
+    vst1q_f32(load[5], phase);
+    vst1q_f32(load[6], next);
+    vst1q_s32(segments, segment);
+    for (int i = 0; i < 4; ++i) {
+      StringSynthOscillator& voice = *voices[i];
+      voice.frequency_ = load[0][i];
+      voice.saw_8_gain_ = load[1][i];
+      voice.saw_4_gain_ = load[2][i];
+      voice.saw_2_gain_ = load[3][i];
+      voice.saw_1_gain_ = load[4][i];
+      voice.phase_ = load[5][i];
+      voice.next_sample_ = load[6][i];
+      voice.segment_ = segments[i];
+    }
+  }
 #endif
 
   inline void Render(

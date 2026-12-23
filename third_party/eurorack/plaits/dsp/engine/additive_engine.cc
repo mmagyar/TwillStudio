@@ -29,6 +29,9 @@
 #include "plaits/dsp/engine/additive_engine.h"
 
 #include <algorithm>
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 #include "stmlib/dsp/cosine_oscillator.h"
 #include "plaits/dsp/oscillator/sine_oscillator.h"
@@ -52,6 +55,11 @@ void AdditiveEngine::Reset() {
       0.0f);
 }
 
+const int integer_harmonics[24] = {
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  16, 17, 18, 19, 20, 21, 22, 23
+};
+
 void AdditiveEngine::UpdateAmplitudes(
     float centroid,
     float slope,
@@ -64,6 +72,35 @@ void AdditiveEngine::UpdateAmplitudes(
   const float center = centroid * (n + margin) - 0.5f * margin;
 
   float sum = 0.001f;
+
+#ifdef TWILL_VITA_NEON
+  if (harmonic_indices == integer_harmonics) {
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float coefficient = ScaleCoefficient(0.001f);
+    float32x4_t index = {0.0f, 1.0f, 2.0f, 3.0f};
+    float32x4_t total = vdupq_n_f32(0.0f);
+    for (size_t i = 0; i < num_harmonics; i += 4) {
+      const float32x4_t order = vmulq_n_f32(vabsq_f32(vsubq_f32(index, vdupq_n_f32(center))), slope);
+      float32x4_t gain = vsubq_f32(one, order);
+      gain = vaddq_f32(gain, vabsq_f32(gain));
+      gain = vmulq_f32(gain, gain);
+      const float32x4_t turns = vmlaq_n_f32(vdupq_n_f32(0.25f), order, bumps);
+      gain = vmulq_f32(gain, vaddq_f32(one, SineOfPositive(turns)));
+      gain = vmulq_f32(gain, gain);
+      gain = vmulq_f32(gain, gain);
+      float32x4_t level = vld1q_f32(amplitudes + i);
+      level = vmlaq_n_f32(level, vsubq_f32(gain, level), coefficient);
+      vst1q_f32(amplitudes + i, level);
+      total = vaddq_f32(total, level);
+      index = vaddq_f32(index, vdupq_n_f32(4.0f));
+    }
+    const float32x2_t pair = vadd_f32(vget_low_f32(total), vget_high_f32(total));
+    const float scale = 1.0f / (sum + vget_lane_f32(vpadd_f32(pair, pair), 0));
+    for (size_t i = 0; i < num_harmonics; i += 4)
+      vst1q_f32(amplitudes + i, vmulq_n_f32(vld1q_f32(amplitudes + i), scale));
+    return;
+  }
+#endif
 
   for (size_t i = 0; i < num_harmonics; ++i) {
     float order = fabsf(static_cast<float>(i) - center) * slope;
@@ -105,11 +142,6 @@ inline float Bump(float x, float centroid, float slope) {
   return bump + fabsf(bump);
 }
 
-const int integer_harmonics[24] = {
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-  16, 17, 18, 19, 20, 21, 22, 23
-};
-
 const int organ_harmonics[8] = {
   0, 1, 2, 3, 5, 7, 9, 11
 };
@@ -134,8 +166,15 @@ void AdditiveEngine::Render(
       &amplitudes_[0],
       integer_harmonics,
       24);
+#ifdef TWILL_VITA_NEON
+  if (!aux && size == 12) {
+    harmonic_oscillator_[0].RenderPair(harmonic_oscillator_[0], harmonic_oscillator_[1], f0, &amplitudes_[0], out);
+    return;
+  }
+#endif
   harmonic_oscillator_[0].Render<1>(f0, &amplitudes_[0], out, size);
   harmonic_oscillator_[1].Render<13>(f0, &amplitudes_[12], out, size);
+  if (!aux) return;
 
   UpdateAmplitudes(
       centroid,
