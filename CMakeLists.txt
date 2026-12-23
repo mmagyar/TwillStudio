@@ -69,6 +69,9 @@ foreach(rate 24000 32000)
   target_compile_options(plaits_${rate} PRIVATE -w -include ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/PlaitsRate.h)
 endforeach()
 
+set_property(SOURCE src/engine/PlaitsVoice.cpp src/engine/PlaitsDspRate.cpp src/engine/Effects.cpp
+  APPEND PROPERTY COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-lifetime-dse>")
+
 # XML, for sample library presets (third_party/pugixml/README.md).
 add_library(pugixml STATIC third_party/pugixml/pugixml.cpp)
 target_include_directories(pugixml SYSTEM PUBLIC third_party/pugixml)
