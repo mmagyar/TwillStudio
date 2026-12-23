@@ -351,7 +351,7 @@ class Engine {
 #ifdef TWILL_VITA_NEON
   enum class BatchPhase { Voices, Mix, Effects };
   void dispatch_batch(BatchPhase phase);
-  void run_batch_lane(int lane);
+  void run_batch_lane();
   void render_mix_tile(int tile, int start, int end);
   void collect_mix_tiles(float* peaks, int& active);
   bool mix_wet_span(float* out, int pos, float* peaks, int& active);
@@ -398,10 +398,16 @@ class Engine {
   alignas(64) std::atomic<int> job_done_{0};
 #ifdef TWILL_VITA_NEON
   BatchPhase batch_phase_ = BatchPhase::Voices;
-  alignas(64) std::atomic<int> next_voice_task_{0};
+  static constexpr uint32_t kBatchHelpers = 0x7f, kBatchOpen = 0x80, kBatchStep = 0x100;
+  static constexpr int kMaxMixTiles = 2 * kMaxPlanLanes;
+  alignas(64) std::atomic<int> next_batch_task_{0};
   std::atomic<int> next_effect_{0};
-  alignas(64) std::atomic<int> helpers_left_{0};
-  alignas(64) std::atomic<uint32_t> batch_epoch_{0};
+  alignas(64) std::atomic<uint32_t> batch_gate_{0};
+  bool batch_unseen(uint32_t gate, uint32_t seen) const {
+    return (gate & kBatchOpen) && gate / kBatchStep != seen;
+  }
+  bool join_batch(uint32_t& seen);
+  int mix_tiles() const { return 2 * (1 + int(workers_.size())); }
   std::vector<float> parallel_mix_;
   std::vector<float> parallel_mix_peaks_;
   std::vector<float> parallel_tile_peaks_;

@@ -52,6 +52,13 @@ namespace twill {
 namespace {
 
 #ifdef __vita__
+constexpr int kDevicePriority = 157;
+constexpr int kStalledUiPriority = 158;
+constexpr int kHelperPriority = 159;
+constexpr int kUiPriority = 160;
+
+void set_own_priority(int priority) { sceKernelChangeThreadPriority(sceKernelGetThreadId(), priority); }
+
 void request_cpu_clock(Platform& platform) {
   constexpr int requested_mhz = 444;
   const int result = scePowerSetArmClockFrequency(requested_mhz);
@@ -251,6 +258,8 @@ bool Sdl2Platform::init() {
   log_file_ = std::fopen((data_dir_ + "log.txt").c_str(), "w");
 #endif
   request_cpu_clock(*this);
+  ui_thread_ = sceKernelGetThreadId();
+  set_own_priority(kUiPriority);
   const SceUID power_callback = sceKernelCreateCallback("twill-power", 0, on_power_event, static_cast<Platform*>(this));
   const int registered = power_callback < 0 ? power_callback : scePowerRegisterCallback(power_callback);
   if (registered < 0) log("CPU clock: no resume notice (result 0x%08x)", unsigned(registered));
@@ -543,6 +552,7 @@ uint32_t Sdl2Platform::read_pad() const {
 void Sdl2Platform::poll_input(InputState& out) {
 #ifdef __vita__
   sceKernelCheckCallback();
+  ui_guard_.frame_started(SDL_GetTicks(), [] { set_own_priority(kUiPriority); });
 #endif
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
@@ -713,6 +723,9 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
   audio_late_run_ = audio_ok_run_ = 0;
 #endif
   audio_real_time_.store(false, std::memory_order_relaxed);
+#ifdef __vita__
+  device_priority_set_ = direct_block_late_ = false;
+#endif
   audio_dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, allow);
   if (!audio_dev_) {
     log("SDL_OpenAudioDevice failed: %s", SDL_GetError());
@@ -776,6 +789,11 @@ bool Sdl2Platform::audio_open(int rate, int block, AudioCallback cb, void* user)
 }
 
 #ifdef __vita__
+void Sdl2Platform::yield_to_blocked_ui(bool audio_behind) {
+  constexpr Uint32 yield_ms = 4;
+  if (ui_guard_.yield_before_block([] { return uint32_t(SDL_GetTicks()); }, audio_behind)) SDL_Delay(yield_ms);
+}
+
 int Sdl2Platform::render_ahead(void* platform) {
   auto& self = *static_cast<Sdl2Platform*>(platform);
   perf::AuditRoleScope role(perf::AuditRole::SafeProducer);
@@ -791,6 +809,7 @@ int Sdl2Platform::render_ahead(void* platform) {
       continue;
     }
     float* samples = self.render_pcm_.get() + slot * frames * 2;
+    self.yield_to_blocked_ui(self.render_queue_.ready() <= 1);
     self.audio_cb_(self.audio_user_, samples, frames);
     self.render_queue_.commit_write();
     SDL_SemPost(self.render_ready_);
@@ -1224,6 +1243,8 @@ Platform::HelperPriority Sdl2Platform::audio_helper_priority() const {
 #ifdef __linux__
   // Just below the audio thread (70), so it always gets its core back from a helper.
   return [](bool real_time) { set_real_time(real_time, 69); };
+#elif defined(__vita__)
+  return [](bool) { set_own_priority(kHelperPriority); };
 #else
   return nullptr;
 #endif
@@ -1245,6 +1266,12 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
 #endif
   int frames = len / int(2 * sizeof(float));
 #ifdef __vita__
+  if (!self->device_priority_set_) {
+    set_own_priority(kDevicePriority);
+    self->device_priority_set_ = true;
+  }
+  self->ui_guard_.audio_block([] { return uint32_t(SDL_GetTicks()); },
+                              [self] { sceKernelChangeThreadPriority(self->ui_thread_, kStalledUiPriority); });
   if (self->render_thread_.joinable()) {
     auto silence = [&] {
       std::memset(stream, 0, len);
@@ -1274,8 +1301,14 @@ void Sdl2Platform::sdl_audio_callback(void* user, Uint8* stream, int len) {
     SDL_SemPost(self->render_space_);
     return;
   }
+  self->yield_to_blocked_ui(self->direct_block_late_);
+  const uint64_t render_start = self->micros();
 #endif
   self->audio_cb_(self->audio_user_, reinterpret_cast<float*>(stream), frames);
+#ifdef __vita__
+  self->direct_block_late_ =
+      (self->micros() - render_start) * uint64_t(self->audio_info_.sample_rate) >= uint64_t(frames) * 1000000;
+#endif
   self->mix_monitor(reinterpret_cast<float*>(stream), frames);
 #ifdef __linux__
   // Not while it can't keep up, though: a real-time thread with more work than a core can do would

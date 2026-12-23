@@ -77,7 +77,7 @@ void App::init_engine() {
   engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices(), engine_rate_);
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
 #ifdef __vita__
-    engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time(), true);
+    engine_->start_workers(helpers, p_.audio_helper_priority(), nullptr, true);
 #else
     engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time());
 #endif
