@@ -201,6 +201,8 @@ class Engine {
     int settled = 0;
     bool asleep = false;
     float block_peak = 0;      // loudest sample so far in the current grid block
+    float block_low = 0, block_high = 0;
+    float residue_low = 0, residue_high = 0;
     float last_peak = 0;       // the loudest sample in the last whole grid block
     // Sampler.
     const SampleData* sample = nullptr;
@@ -336,6 +338,8 @@ class Engine {
     return clock_;
 #endif
   }
+  void watch_residue(Voice& v, const VoiceOut& out, float gain, float peak, int n, bool grid_start);
+  bool residue_holds(Voice& v, float gain) const;
   void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {
     bool valid = false;
