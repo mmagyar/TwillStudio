@@ -521,6 +521,24 @@ function build(cpus: string | null, selector: string) {
       "build helper lanes guest",
       { cpus },
     );
+    const chordWake = `${guestDir}/chord-wake`;
+    mkdirSync(hostPath(chordWake), { recursive: true });
+    mustDocker(
+      ["sh", "tests/perf/guest/build-chord-wake.sh", chordWake, `${equiv}/vector/objs`, ...lock.guest_flags],
+      "build chord wake guest",
+      { cpus },
+    );
+    for (const variant of ["scalar", "vector"]) {
+      const bounds = `${guestDir}/kernel-bounds/${variant}`;
+      mkdirSync(hostPath(bounds), { recursive: true });
+      const flags =
+        variant === "vector" ? lock.guest_flags : lock.guest_flags.filter((flag) => flag !== "-DTWILL_VITA_NEON=1");
+      mustDocker(
+        ["sh", "tests/perf/guest/build-kernel-bounds.sh", bounds, `${equiv}/${variant}/objs`, ...flags],
+        `build kernel bounds ${variant} guest`,
+        { cpus },
+      );
+    }
   }
 
   const samplerMix = `${guestDir}/sampler-mix`;
@@ -624,7 +642,7 @@ function caseTimeoutMs(caseDef: CaseDef): number {
 }
 
 function caseImage(caseDef: CaseDef): string {
-  return caseDef.id === "helper-lanes" ? threadImage : image;
+  return ["helper-lanes", "chord-wake", "kernel-bounds"].includes(caseDef.id) ? threadImage : image;
 }
 
 function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): string[] {
@@ -668,6 +686,8 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--guest", containerPath(`${guestDir}/audio-equivalence`));
   }
   if (caseDef.id === "helper-lanes") args.push("--guest", containerPath(`${guestDir}/helper-lanes`));
+  if (caseDef.id === "chord-wake") args.push("--guest", containerPath(`${guestDir}/chord-wake`));
+  if (caseDef.id === "kernel-bounds") args.push("--guest", containerPath(`${guestDir}/kernel-bounds`));
   if (caseDef.id === "pluck") {
     args.push("--tape", containerPath(overrides.pluck_tape ?? registry.fixtures.pluck_tape));
     args.push("--expected", containerPath(overrides.pluck_expected ?? registry.fixtures.pluck_expected));
@@ -1541,6 +1561,31 @@ async function commandSelfcheck(cpus: string | null) {
       inject,
       expected: () => [
         { field: "case", expected: "a completed measurement", actual: `twill_perf: helper-lanes: ${message}` },
+      ],
+    })),
+    ...[
+      ["click", "click change=timbre-saw note=24 held=400"],
+      ["empty-run", "144 wakes expected, 0 ran"],
+    ].map(([inject, message]): Control => ({
+      name: `chord-wake-${inject}`,
+      rank: "18",
+      caseId: "chord-wake",
+      inject,
+      expected: () => [
+        { field: "case", expected: "a completed measurement", actual: `twill_perf: chord-wake: ${message}` },
+      ],
+    })),
+    ...[
+      ["altered-sample", "peak error above the bound rate=48000 scene=virtual-analog"],
+      ["scalar-twice", "no difference between the builds rate=24000 scene=reverb-clean"],
+      ["empty-run", "missing scene rate=24000 build=vector scene=reverb-clean"],
+    ].map(([inject, message]): Control => ({
+      name: `kernel-bounds-${inject}`,
+      rank: "18",
+      caseId: "kernel-bounds",
+      inject,
+      expected: () => [
+        { field: "case", expected: "a completed measurement", actual: `twill_perf: kernel-bounds: ${message}` },
       ],
     })),
     {

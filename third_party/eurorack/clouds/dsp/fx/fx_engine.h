@@ -30,6 +30,9 @@
 #define CLOUDS_DSP_FX_FX_ENGINE_H_
 
 #include <algorithm>
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 #include "stmlib/stmlib.h"
 
@@ -94,6 +97,24 @@ struct DataType<FORMAT_32_BIT> {
     return value;
   }
 };
+
+#ifdef TWILL_VITA_NEON
+inline float32x4_t DecompressFour(const float* source) {
+  return vld1q_f32(source);
+}
+
+inline float32x4_t DecompressFour(const uint16_t* source) {
+  return vcvtq_n_f32_s32(vmovl_s16(vreinterpret_s16_u16(vld1_u16(source))), 12);
+}
+
+inline void CompressFour(float* destination, float32x4_t value) {
+  vst1q_f32(destination, value);
+}
+
+inline void CompressFour(uint16_t* destination, float32x4_t value) {
+  vst1_u16(destination, vreinterpret_u16_s16(vqmovn_s32(vcvtq_n_s32_f32(value, 12))));
+}
+#endif
 
 template<
     size_t size,
@@ -262,6 +283,76 @@ class FxEngine {
     DISALLOW_COPY_AND_ASSIGN(Context);
   };
   
+#ifdef TWILL_VITA_NEON
+  class Four {
+   friend class FxEngine;
+   public:
+    template<typename D>
+    inline float32x4_t Load(D&, int32_t offset) const {
+      const int32_t first = (write_ptr_ + D::base + offset - 3) & MASK;
+      if (first <= int32_t(size) - 4) return DecompressFour(buffer_ + first);
+      T wrapped[4];
+      for (int i = 0; i < 4; ++i) wrapped[i] = buffer_[(first + i) & MASK];
+      return DecompressFour(wrapped);
+    }
+
+    template<typename D>
+    inline float32x4_t Tail(D& d) const {
+      return Load(d, D::length - 1);
+    }
+
+    template<typename D>
+    inline void Store(D&, int32_t offset, float32x4_t value) {
+      const int32_t first = (write_ptr_ + D::base + offset - 3) & MASK;
+      if (first <= int32_t(size) - 4) {
+        CompressFour(buffer_ + first, value);
+        return;
+      }
+      T wrapped[4];
+      CompressFour(wrapped, value);
+      for (int i = 0; i < 4; ++i) buffer_[(first + i) & MASK] = wrapped[i];
+    }
+
+    template<typename D>
+    inline float32x4_t Interpolate(D& d, float offset, LFOIndex index, float amplitude) const {
+      offset += amplitude * lfo_value_[index];
+      MAKE_INTEGRAL_FRACTIONAL(offset);
+      const float32x4_t a = Load(d, offset_integral);
+      const float32x4_t b = Load(d, offset_integral + 1);
+      return vmlaq_n_f32(a, vsubq_f32(b, a), offset_fractional);
+    }
+
+    template<typename D>
+    inline float32x4_t AllPass(D& d, float32x4_t input, float scale) {
+      const float32x4_t tail = Tail(d);
+      const float32x4_t written = vmlaq_n_f32(input, tail, scale);
+      Store(d, 0, written);
+      return vmlsq_n_f32(tail, written, scale);
+    }
+
+   private:
+    float lfo_value_[2];
+    T* buffer_;
+    int32_t write_ptr_;
+  };
+
+  inline bool StartFour(Four* c) {
+    const int32_t first = (write_ptr_ - 1) & MASK;
+    if (first & 3) return false;
+    if ((first & 31) == 0) {
+      c->lfo_value_[0] = lfo_[0].Next();
+      c->lfo_value_[1] = lfo_[1].Next();
+    } else {
+      c->lfo_value_[0] = lfo_[0].value();
+      c->lfo_value_[1] = lfo_[1].value();
+    }
+    c->buffer_ = buffer_;
+    c->write_ptr_ = first;
+    write_ptr_ = (first - 3) & MASK;
+    return true;
+  }
+#endif
+
   inline void SetLFOFrequency(LFOIndex index, float frequency) {
     lfo_[index].template Init<stmlib::COSINE_OSCILLATOR_APPROXIMATE>(
         frequency * 32.0f);

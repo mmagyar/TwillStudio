@@ -132,13 +132,24 @@ void Voice::ContinueMain(float trigger, Frame* frames, WaveInput* pending) {
   auto* engine = engines_.get(previous_engine_index_);
   const auto& pp = engine->post_processing_settings;
   bool enveloped = pp.already_enveloped;
-  engine->Render(p, out_buffer_, previous_engine_index_ == 19 ? nullptr : aux_buffer_, kBlockSize, &enveloped);
+  engine->Render(p, out_buffer_, AuxBuffer(previous_engine_index_, true), kBlockSize, &enveloped);
   if (enveloped) {
     lpg_envelope_.Init();
     out_post_processor_.Process(pp.out_gain, true, 0, 0, 0, out_buffer_, &frames->out, kBlockSize, 2);
     return;
   }
   lpg_envelope_.ProcessPing(held_.attack, held_.decay, held_.tail, held_.colour);
+#ifdef TWILL_VITA_NEON
+  out_post_processor_.Process(pp.out_gain, false, lpg_envelope_.gain(), lpg_envelope_.frequency(),
+      lpg_envelope_.hf_bleed(), out_buffer_, &frames->out, kBlockSize, 2);
+  return;
+#endif
+  if (pp.out_gain < 0.0f || pp.aux_gain < 0.0f) {
+    out_post_processor_.ProcessPair(aux_post_processor_, pp.out_gain, pp.aux_gain, false,
+        lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
+        out_buffer_, aux_buffer_, &frames->out, &frames->aux, kBlockSize, 2);
+    return;
+  }
   out_post_processor_.ProcessMain(aux_post_processor_, pp.out_gain, pp.aux_gain,
       lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
       out_buffer_, aux_buffer_, &frames->out, kBlockSize);
@@ -148,7 +159,7 @@ void Voice::Render(
     const Patch& patch,
     const Modulations& modulations,
     Frame* frames,
-    size_t size, uint32_t* direct, WaveInput* pending) {
+    size_t size, uint32_t* direct, WaveInput* pending, bool main_only) {
   const bool rising_edge = AdvanceTrigger(modulations);
 
   // Engine selection.
@@ -266,8 +277,7 @@ void Voice::Render(
 
   bool already_enveloped = pp_s.already_enveloped;
   if (!pending) {
-    auto* aux = direct && engine_index == 19 ? nullptr : aux_buffer_;
-    e->Render(p, out_buffer_, aux, size, &already_enveloped);
+    e->Render(p, out_buffer_, AuxBuffer(engine_index, direct || main_only), size, &already_enveloped);
   }
   
   bool lpg_bypass = already_enveloped || \
@@ -300,13 +310,18 @@ void Voice::Render(
     lpg_envelope_.Init();
   }
   
-  if (direct && !lpg_bypass && pp_s.out_gain >= 0 && pp_s.aux_gain >= 0) {
+#ifdef TWILL_VITA_NEON
+  const bool main_output = direct || main_only;
+#else
+  const bool main_output = direct && engine_index == 19;
+#endif
+  if (!main_output && direct && !lpg_bypass && pp_s.out_gain >= 0 && pp_s.aux_gain >= 0) {
     out_post_processor_.ProcessMain(aux_post_processor_, pp_s.out_gain, pp_s.aux_gain,
         lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
         out_buffer_, aux_buffer_, &frames->out, size);
     return;
   }
-  if (direct && engine_index == 19) {
+  if (main_output) {
     out_post_processor_.Process(
         pp_s.out_gain,
         lpg_bypass,

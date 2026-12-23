@@ -1205,8 +1205,7 @@ void Engine::render_mix_tile(int tile, int start, int end) {
 }
 
 void Engine::collect_mix_tiles(float* peaks, int& active) {
-  const int lanes = 1 + int(workers_.size());
-  for (int tile = 0; tile < lanes; ++tile) {
+  for (int tile = 0; tile < mix_tiles(); ++tile) {
     const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
     for (int t = 0; t < kMaxTracks; ++t) peaks[t] = std::max(peaks[t], tp[t]);
     active += parallel_tile_active_[size_t(tile)];
@@ -1474,7 +1473,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       macro.output == MacroOutput::Main && tone.amp_mode == 0 &&
       tone.filter == FilterType::Off && tone.drive <= 0.001f &&
       !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
-      (model == 6 || model == 8 || model == 11 || model == 13 || model == 19)) {
+      model != 7 && model != 15) {
     if (pc.filter_valid) v.tone.apply(pc.filter, tone);
     else v.tone.set(tone, float(sample_rate_));
     v.params = prepared_macro_params(vi, v.glide_note + pitch_offset);
@@ -1559,13 +1558,19 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       p.envelope = env_to;  // what the FM, timbre and morph amounts follow
       p.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(macro.arp_rate)));
       v.params = p;
-      v.synth.render(p, main, aux, n);
+      const bool main_only = macro.output == MacroOutput::Main;
+      v.synth.render(p, main, main_only ? nullptr : aux, n);
 #ifdef TWILL_VITA_NEON
       if (model == 19 && v.instrument == InstrumentType::Macro && grid_end)
         PluckGridBatch::record_scalar_unsupported();
+      if (main_only) {
+        std::copy(main, main + n, vl);
+        std::copy(main, main + n, vr);
+        if (use_adsr) neon::scale(vl, vr, n, env_from, env_to);
+      } else
 #endif
       for (int i = 0; i < n; ++i) {
-        const float x = macro.output == MacroOutput::Main ? main[i]
+        const float x = main_only ? main[i]
                         : macro.output == MacroOutput::Aux ? aux[i]
                                                             : 0.5f * (main[i] + aux[i]);
         const float e = use_adsr ? env_from + (env_to - env_from) * float(i + 1) / float(n) : 1.0f;
@@ -1644,10 +1649,10 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
 void Engine::start_workers(int count, void (*set_priority)(bool), const std::atomic<bool>* follow,
                            bool batch_voices) {
 #ifndef __EMSCRIPTEN__
-#ifndef TWILL_PERF_GUEST
+#if !defined(TWILL_PERF_GUEST) && !defined(__vita__)
   if (count > 0 && set_priority) {
     unsigned cpus = std::thread::hardware_concurrency();
-#if defined(__linux__) && !defined(__vita__)
+#ifdef __linux__
     cpu_set_t mask;
     if (sched_getaffinity(0, sizeof mask, &mask) == 0) cpus = unsigned(CPU_COUNT(&mask));
 #endif
@@ -1667,8 +1672,8 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
 #ifdef TWILL_VITA_NEON
       parallel_mix_.resize(job_out_.size() * 2 * kSubBlock);
       parallel_mix_peaks_.resize(job_out_.size());
-      parallel_tile_peaks_.resize(kMaxPlanLanes * kMaxTracks);
-      parallel_tile_active_.resize(kMaxPlanLanes);
+      parallel_tile_peaks_.resize(kMaxMixTiles * kMaxTracks);
+      parallel_tile_active_.resize(kMaxMixTiles);
       if (count > 0 && !deferred_effects_) deferred_effects_ = std::make_unique<DeferredEffects>();
       mix_parallel_ok_ = true;
 #else
@@ -1720,7 +1725,7 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
   auto pending = [&] {
     if (!in_callback_.load(std::memory_order_acquire)) return false;
 #ifdef TWILL_VITA_NEON
-    return batch_epoch_.load(std::memory_order_acquire) != batch_seen;
+    return batch_unseen(batch_gate_.load(std::memory_order_seq_cst), batch_seen);
 #else
     return work_waiting() || plan_lane_generation_[lane].load(std::memory_order_acquire) != plan_seen;
 #endif
@@ -1776,9 +1781,10 @@ void Engine::worker_main(void (*set_priority)(bool), const std::atomic<bool>* fo
     }
 #endif
 #ifdef TWILL_VITA_NEON
-    batch_seen = batch_epoch_.load(std::memory_order_acquire);
-    run_batch_lane(lane);
-    helpers_left_.fetch_sub(1, std::memory_order_acq_rel);
+    if (join_batch(batch_seen)) {
+      run_batch_lane();
+      batch_gate_.fetch_sub(1, std::memory_order_release);
+    }
 #else
     const uint64_t lane_generation = plan_lane_generation_[lane].load(std::memory_order_acquire);
     if (lane_generation != plan_seen) {
@@ -2027,21 +2033,34 @@ void Engine::render_jobs() {
 #ifdef TWILL_VITA_NEON
 void Engine::dispatch_batch(BatchPhase phase) {
   batch_phase_ = phase;
-  if (phase == BatchPhase::Voices) next_voice_task_.store(0, std::memory_order_relaxed);
-  helpers_left_.store(int(workers_.size()), std::memory_order_relaxed);
-  batch_epoch_.fetch_add(1, std::memory_order_release);
+  next_batch_task_.store(0, std::memory_order_relaxed);
+  batch_gate_.fetch_add(kBatchStep | kBatchOpen, std::memory_order_seq_cst);
   wake_sleepers();
-  run_batch_lane(0);
+  run_batch_lane();
+  batch_gate_.fetch_and(~kBatchOpen, std::memory_order_acq_rel);
   int spins = 0;
-  while (helpers_left_.load(std::memory_order_acquire) != 0 && !quit_workers_.load(std::memory_order_acquire))
+  while ((batch_gate_.load(std::memory_order_acquire) & kBatchHelpers) && !quit_workers_.load(std::memory_order_acquire))
     wait_for_workers(spins);
 }
 
-void Engine::run_batch_lane(int lane) {
+bool Engine::join_batch(uint32_t& seen) {
+  uint32_t gate = batch_gate_.load(std::memory_order_acquire);
+  while (batch_unseen(gate, seen))
+    if (batch_gate_.compare_exchange_weak(gate, gate + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      seen = gate / kBatchStep;
+      return true;
+    }
+  return false;
+}
+
+void Engine::run_batch_lane() {
   if (batch_phase_ == BatchPhase::Mix) {
-    const int lanes = 1 + int(workers_.size());
-    render_mix_tile(lane, lane * batch_size_ / lanes, (lane + 1) * batch_size_ / lanes);
-    return;
+    const int tiles = mix_tiles();
+    for (;;) {
+      const int tile = next_batch_task_.fetch_add(1, std::memory_order_relaxed);
+      if (tile >= tiles) return;
+      render_mix_tile(tile, tile * batch_size_ / tiles, (tile + 1) * batch_size_ / tiles);
+    }
   }
   if (batch_phase_ == BatchPhase::Effects) return run_effects();
   const int n = job_n_.load(std::memory_order_relaxed);
@@ -2050,7 +2069,7 @@ void Engine::run_batch_lane(int lane) {
   const float glide = job_glide_.load(std::memory_order_relaxed);
   const int tasks = task_count();
   for (;;) {
-    const int slot = next_voice_task_.fetch_add(1, std::memory_order_relaxed);
+    const int slot = next_batch_task_.fetch_add(1, std::memory_order_relaxed);
     if (slot >= tasks) return;
     render_task(task_order_[slot], n, gs, ge, glide);
   }

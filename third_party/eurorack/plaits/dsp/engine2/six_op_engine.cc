@@ -169,8 +169,9 @@ void SixOpEngine::Render(
   voice_[rendered_voice_].Render(temp_buffer_, size * kNumSixOpVoices);
 
   for (size_t i = 0; i < size; ++i) {
-    aux[i] = out[i] = SoftClip(temp_buffer_[i] * 0.25f);
+    out[i] = SoftClip(temp_buffer_[i] * 0.25f);
   }
+  if (aux) copy(&out[0], &out[size], &aux[0]);
   copy(
       &temp_buffer_[size],
       &temp_buffer_[kNumSixOpVoices * size],
