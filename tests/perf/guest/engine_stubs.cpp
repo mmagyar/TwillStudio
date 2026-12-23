@@ -45,6 +45,11 @@ Effects::Effects(int) : rate_{} {}
 Effects::~Effects() {}
 void Effects::ReverbsDeleter::operator()(Reverbs*) const {}
 void Effects::process(const MixSettings&, float, const float*, const float*, const float*, float*, int, float) {}
+bool Effects::add_chorus(const MixSettings&, const float*, float*, int) { return false; }
+bool Effects::add_delay(const MixSettings&, float, const float*, float*, int, float) { return false; }
+bool Effects::add_reverb(const MixSettings&, const float*, float*, int) { return false; }
+int Effects::sounding(const float*, const float*, const float*, int) const { return 0; }
+void Effects::add_returns(const float*, const float*, const float*, float*, int) {}
 void Effects::master_eq(const MixSettings&, float*, int) {}
 bool Effects::advance_dry(const MixSettings&, float, float, int, int) { return false; }
 void Effects::master_compressor(const MixSettings&, float*, int) {}

@@ -1172,20 +1172,97 @@ struct PreMixed {
 void Engine::render_mix_tile(int tile, int start, int end) {
   float local_peaks[kMaxTracks] = {};
   int count = 0;
-  for (int b = start; b < end; ++b) {
-    neon::Mixer<kSubBlock> sum;
+  auto mix_grid = [&](int b, auto&& add) {
     for (int k = 0; k < n_jobs_; ++k) {
       const auto& vo = job_out_[size_t(k) * batch_size_ + b];
       if (vo.tl < 0) continue;
-      sum.add_dry(vo);
+      add(vo);
       local_peaks[vo.tl] = std::max(local_peaks[vo.tl], vo.meter);
       ++count;
     }
-    parallel_mix_peaks_[size_t(b)] = sum.write_peak(parallel_mix_.data() + size_t(b) * 2 * kSubBlock);
+  };
+  for (int b = start; b < end; ++b) {
+    neon::Mixer<kSubBlock> sum;
+    if (wet_out_) {
+      const int at = 2 * (wet_pos_ + b * kSubBlock);
+      float* buses[kEffectLanes];
+      for (int e = 0; e < kEffectLanes; ++e) {
+        buses[e] = deferred_effects_->lanes[e].send + at;
+        std::fill_n(buses[e], 2 * kSubBlock, 0.0f);
+      }
+      mix_grid(b, [&](const VoiceOut& vo) {
+        sum.add(vo, kSubBlock, buses[kChorusLane], buses[kDelayLane], buses[kReverbLane]);
+      });
+      sum.write(wet_out_ + at, kSubBlock);
+    } else {
+      mix_grid(b, [&](const VoiceOut& vo) { sum.add_dry(vo); });
+      parallel_mix_peaks_[size_t(b)] = sum.write_peak(parallel_mix_.data() + size_t(b) * 2 * kSubBlock);
+    }
   }
   float* dst = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
   std::copy(local_peaks, local_peaks + kMaxTracks, dst);
   parallel_tile_active_[size_t(tile)] = count;
+}
+
+void Engine::collect_mix_tiles(float* peaks, int& active) {
+  const int lanes = 1 + int(workers_.size());
+  for (int tile = 0; tile < lanes; ++tile) {
+    const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
+    for (int t = 0; t < kMaxTracks; ++t) peaks[t] = std::max(peaks[t], tp[t]);
+    active += parallel_tile_active_[size_t(tile)];
+  }
+}
+
+bool Engine::mix_wet_span(float* out, int pos, float* peaks, int& active) {
+  if (batch_size_ < 8 || n_jobs_ == 0) return false;
+  bool wet = deferred_grids_ > 0 || effects_->sounding(nullptr, nullptr, nullptr, 0) > 0;
+  for (int k = 0; k < n_jobs_ && !wet; ++k) wet = job_out_[size_t(k) * batch_size_].sends;
+  if (!wet) return false;
+  wet_out_ = out;
+  wet_pos_ = pos;
+  dispatch_batch(BatchPhase::Mix);
+  wet_out_ = nullptr;
+  collect_mix_tiles(peaks, active);
+  return true;
+}
+
+void Engine::run_effects() {
+  const float bpm = float(tempo());
+  for (;;) {
+    const int effect = next_effect_.fetch_add(1, std::memory_order_relaxed);
+    if (effect >= kEffectLanes) return;
+    EffectLane& lane = deferred_effects_->lanes[effect];
+    for (int g = 0; g < deferred_grids_; ++g) {
+      const DeferredGrid& grid = deferred_effects_->grids[g];
+      const float* in = lane.send + 2 * grid.pos;
+      float* wet = lane.wet + 2 * grid.pos;
+      std::fill_n(wet, 2 * grid.frames, -0.0f);
+      if (effect == kReverbLane) lane.played[g] = effects_->add_reverb(grid.mix, in, wet, grid.frames);
+      else if (effect == kDelayLane)
+        lane.played[g] = effects_->add_delay(grid.mix, bpm, in, wet, grid.frames, snap_->bar_beats);
+      else lane.played[g] = effects_->add_chorus(grid.mix, in, wet, grid.frames);
+    }
+  }
+}
+
+void Engine::finish_effects(float* out, float& master_peak) {
+  EffectLane* lanes = deferred_effects_->lanes;
+  const DeferredGrid* grids = deferred_effects_->grids;
+  const DeferredGrid& last = grids[deferred_grids_ - 1];
+  const int start = grids[0].pos;
+  const int sounding = effects_->sounding(lanes[kChorusLane].send + 2 * start, lanes[kDelayLane].send + 2 * start,
+                                          lanes[kReverbLane].send + 2 * start, last.pos + last.frames - start);
+  next_effect_.store(0, std::memory_order_relaxed);
+  if (sounding > 1) dispatch_batch(BatchPhase::Effects);
+  else run_effects();
+  for (int g = 0; g < deferred_grids_; ++g) {
+    const int at = 2 * grids[g].pos;
+    auto wet = [&](int effect) { return lanes[effect].played[g] ? lanes[effect].wet + at : nullptr; };
+    mix_ = grids[g].mix;
+    Effects::add_returns(wet(kChorusLane), wet(kDelayLane), wet(kReverbLane), out + at, grids[g].frames);
+    finish_master(out + at, grids[g].frames, master_peak);
+  }
+  deferred_grids_ = 0;
 }
 
 bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& active) {
@@ -1199,11 +1276,7 @@ bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& act
                         parallel_mix_.size() >= size_t(batch_size_) * 2 * kSubBlock;
   if (parallel) {
     dispatch_batch(BatchPhase::Mix);
-    for (int tile = 0; tile < lanes; ++tile) {
-      const float* tp = parallel_tile_peaks_.data() + size_t(tile) * kMaxTracks;
-      for (int t = 0; t < kMaxTracks; ++t) peaks[t] = std::max(peaks[t], tp[t]);
-      active += parallel_tile_active_[size_t(tile)];
-    }
+    collect_mix_tiles(peaks, active);
     auto high = vdupq_n_f32(master_peak);
     const float boost = output_boost_.load(std::memory_order_relaxed);
     if (!effects_->dry_fast_span(mix_, parallel_mix_.data(), parallel_mix_peaks_.data(), batch_size_, kSubBlock,
@@ -1591,6 +1664,7 @@ void Engine::start_workers(int count, void (*set_priority)(bool), const std::ato
       parallel_mix_peaks_.resize(job_out_.size());
       parallel_tile_peaks_.resize(kMaxPlanLanes * kMaxTracks);
       parallel_tile_active_.resize(kMaxPlanLanes);
+      if (count > 0 && !deferred_effects_) deferred_effects_ = std::make_unique<DeferredEffects>();
       mix_parallel_ok_ = true;
 #else
       parallel_mix_.resize(job_out_.size() * 2 * kSubBlock);
@@ -1964,6 +2038,7 @@ void Engine::run_batch_lane(int lane) {
     render_mix_tile(lane, lane * batch_size_ / lanes, (lane + 1) * batch_size_ / lanes);
     return;
   }
+  if (batch_phase_ == BatchPhase::Effects) return run_effects();
   const int n = job_n_.load(std::memory_order_relaxed);
   const bool gs = job_grid_start_.load(std::memory_order_relaxed);
   const bool ge = job_grid_end_.load(std::memory_order_relaxed);
@@ -2308,6 +2383,44 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
   }
 }
 
+void Engine::finish_master(float* block, int n, float& master_peak) {
+  // The sample browser's preview, straight to the output.
+  if (preview_ && sample_rate_ != kSampleRate) {
+    const SampleData& s = *preview_;
+    const auto at = [&](int frame, int ch) { return s.at(std::max(0, std::min(s.frames - 1, frame)), ch); };
+    for (int i = 0; i < n && preview_; ++i) {
+      const int k = int(preview_at_);
+      const float t = float(preview_at_ - k);
+      for (int ch = 0; ch < 2; ++ch) {
+        const int from = s.channels == 1 ? 0 : ch;
+        block[2 * i + ch] += 0.8f * hermite4(at(k - 1, from), at(k, from), at(k + 1, from), at(k + 2, from), t);
+      }
+      preview_at_ += sample_step_;
+      if (preview_at_ >= s.frames) preview_ = nullptr;
+    }
+  } else if (preview_) {
+    for (int i = 0; i < n && preview_; ++i) {
+      block[2 * i] += 0.8f * preview_->left(preview_pos_);
+      block[2 * i + 1] += 0.8f * preview_->right(preview_pos_);
+      if (++preview_pos_ >= preview_->frames) preview_ = nullptr;
+    }
+  }
+  // Master, a grid block at a time so automation lands the same at any callback size: EQ
+  // (bypassed when flat), compressor, then level and the limiter.
+  if (!master_bypass_) {
+    effects_->master_eq(mix_, block, n);
+    effects_->master_compressor(mix_, block, n);
+    effects_->master_out(mix_, block, n, output_boost_.load(std::memory_order_relaxed));
+  }
+  int meter_at = 0;
+#ifdef TWILL_VITA_NEON
+  auto peak = vdupq_n_f32(master_peak);
+  for (; meter_at + 4 <= 2 * n; meter_at += 4) peak = vmaxq_f32(peak, vabsq_f32(vld1q_f32(block + meter_at)));
+  master_peak = neon::maximum(peak);
+#endif
+  for (; meter_at < 2 * n; ++meter_at) master_peak = std::max(master_peak, std::fabs(block[meter_at]));
+}
+
 void Engine::render_block(float* out, int frames, int64_t wall_us) {
   perf::add(perf::kEngineBlocks);
 #ifdef TWILL_PERF_COUNTERS
@@ -2382,10 +2495,16 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
   const bool playing = playing_.load();
   const double tps = tempo() * kTicksPerQuarter / (60.0 * sample_rate_);
   const float glide_step = glide_step_;
-  float bus_chorus[2 * kSubBlock], bus_delay[2 * kSubBlock], bus_reverb[2 * kSubBlock];
+  float grid_buses[3][2 * kSubBlock];
+  float *bus_chorus = grid_buses[0], *bus_delay = grid_buses[1], *bus_reverb = grid_buses[2];
   float peaks[kMaxTracks] = {};
   float master_peak = 0;
   int active = 0;
+#ifdef TWILL_VITA_NEON
+  const bool can_defer = deferred_effects_ && !workers_.empty() && in_callback_.load(std::memory_order_relaxed) &&
+                         frames >= 8 * kSubBlock && frames <= kDeferredFrames;
+  bool batch_mixed = false;
+#endif
 
   int batch_at = 0;
   for (int pos = 0; pos < frames;) {
@@ -2477,6 +2596,13 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     }
 
     bool cleared = false;
+#ifdef TWILL_VITA_NEON
+    if (can_defer) {
+      bus_chorus = deferred_effects_->lanes[kChorusLane].send + 2 * pos;
+      bus_delay = deferred_effects_->lanes[kDelayLane].send + 2 * pos;
+      bus_reverb = deferred_effects_->lanes[kReverbLane].send + 2 * pos;
+    }
+#endif
     auto clear_buses = [&] {
       std::fill_n(bus_chorus, 2 * kSubBlock, 0.0f);
       std::fill_n(bus_delay, 2 * kSubBlock, 0.0f);
@@ -2491,7 +2617,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
       batch_size_ = batchable_ && grid_start && grid_end ? span_length(frames - pos, playing, tps) : 1;
       render_voices(n, grid_start, grid_end, glide_step);
 #ifdef TWILL_VITA_NEON
-      const bool mixed = batch_size_ > 1 && mix_dry_span(out + 2 * pos, peaks, master_peak, active);
+      const bool mixed = batch_size_ > 1 && !deferred_grids_ && mix_dry_span(out + 2 * pos, peaks, master_peak, active);
       if (mixed) {
         const int length = batch_size_ * kSubBlock;
         pos += length;
@@ -2502,10 +2628,13 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
         }
         continue;
       }
+      batch_mixed = can_defer && mix_wet_span(out, pos, peaks, active);
 #endif
     }
 #ifdef TWILL_VITA_NEON
     neon::Mixer<kSubBlock> mixer;
+    if (batch_mixed) cleared = true;
+    else
 #endif
 #ifndef TWILL_VITA_NEON
     if (parallel_mix_ready_) {
@@ -2540,7 +2669,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
       ++active;
     }
 #ifdef TWILL_VITA_NEON
-    mixer.write(out + 2 * pos, n);
+    if (!batch_mixed) mixer.write(out + 2 * pos, n);
 #endif
 
 #if TWILL_PLUGINS
@@ -2580,49 +2709,24 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     // Effects returns. They run every block (their tails keep ringing after a send goes to zero);
     // with nothing sent their output is exactly zero.
     static constexpr float silence[2 * kSubBlock]{};
-    effects_->process(mix_, float(tempo()), cleared ? bus_chorus : silence, cleared ? bus_delay : silence,
-                      cleared ? bus_reverb : silence, out + 2 * pos, n, snap_->bar_beats);
-
-    // The sample browser's preview, straight to the output.
-    if (preview_ && sample_rate_ != kSampleRate) {
-      const SampleData& s = *preview_;
-      const auto at = [&](int frame, int ch) { return s.at(std::max(0, std::min(s.frames - 1, frame)), ch); };
-      for (int i = 0; i < n && preview_; ++i) {
-        const int k = int(preview_at_);
-        const float t = float(preview_at_ - k);
-        for (int ch = 0; ch < 2; ++ch) {
-          const int from = s.channels == 1 ? 0 : ch;
-          out[2 * (pos + i) + ch] += 0.8f * hermite4(at(k - 1, from), at(k, from), at(k + 1, from), at(k + 2, from), t);
-        }
-        preview_at_ += sample_step_;
-        if (preview_at_ >= s.frames) preview_ = nullptr;
-      }
-    } else if (preview_) {
-      for (int i = 0; i < n && preview_; ++i) {
-        out[2 * (pos + i)] += 0.8f * preview_->left(preview_pos_);
-        out[2 * (pos + i) + 1] += 0.8f * preview_->right(preview_pos_);
-        if (++preview_pos_ >= preview_->frames) preview_ = nullptr;
-      }
-    }
-    // Master, a grid block at a time so automation lands the same at any callback size: EQ
-    // (bypassed when flat), compressor, then level and the limiter.
-    float* block = out + 2 * pos;
-    if (!master_bypass_) {
-      effects_->master_eq(mix_, block, n);
-      effects_->master_compressor(mix_, block, n);
-      effects_->master_out(mix_, block, n, output_boost_.load(std::memory_order_relaxed));
-    }
-    int meter_at = 0;
 #ifdef TWILL_VITA_NEON
-    auto peak = vdupq_n_f32(master_peak);
-    for (; meter_at + 4 <= 2 * n; meter_at += 4) peak = vmaxq_f32(peak, vabsq_f32(vld1q_f32(block + meter_at)));
-    master_peak = neon::maximum(peak);
+    if (can_defer && (deferred_grids_ || cleared || effects_->sounding(nullptr, nullptr, nullptr, 0))) {
+      if (!cleared) clear_buses();
+      deferred_effects_->grids[deferred_grids_++] = DeferredGrid{mix_, pos, n};
+    } else
 #endif
-    for (; meter_at < 2 * n; ++meter_at) master_peak = std::max(master_peak, std::fabs(block[meter_at]));
+    {
+      effects_->process(mix_, float(tempo()), cleared ? bus_chorus : silence, cleared ? bus_delay : silence,
+                        cleared ? bus_reverb : silence, out + 2 * pos, n, snap_->bar_beats);
+      finish_master(out + 2 * pos, n, master_peak);
+    }
     clock_ += uint64_t(n);
     pos += n;
     if (++batch_at == batch_size_) batch_at = 0;
   }
+#ifdef TWILL_VITA_NEON
+  if (deferred_grids_) finish_effects(out, master_peak);
+#endif
   comp_gr_.store(effects_->gain_reduction_db(), std::memory_order_relaxed);
   for (int t = 0; t < kMaxTracks; ++t)
     if (peaks[t] > track_peak_[t].load(std::memory_order_relaxed)) track_peak_[t].store(peaks[t]);

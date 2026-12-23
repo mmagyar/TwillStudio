@@ -25,6 +25,11 @@ class Effects {
   // `bar_beats`: a bar's length in beats, for the delay's longest time.
   void process(const MixSettings& m, float tempo, const float* chorus_in, const float* delay_in,
                const float* reverb_in, float* out, int n, float bar_beats = 4);
+  bool add_chorus(const MixSettings& m, const float* chorus_in, float* out, int n);
+  bool add_delay(const MixSettings& m, float tempo, const float* delay_in, float* out, int n, float bar_beats);
+  bool add_reverb(const MixSettings& m, const float* reverb_in, float* out, int n);
+  int sounding(const float* chorus_in, const float* delay_in, const float* reverb_in, int n) const;
+  static void add_returns(const float* chorus, const float* delay, const float* reverb, float* out, int n);
   // The master EQ, in place.
   void master_eq(const MixSettings& m, float* io, int n);
   bool advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids);
@@ -188,19 +193,19 @@ class Effects {
   // Each effect sleeps once nothing has been sent to it for long enough that it has nothing left to
   // play (its ring all silence), and wakes with the next block sent to it.
   // Chorus.
-  std::vector<float> chorus_buf_;  // stereo ring
+  alignas(64) std::vector<float> chorus_buf_;  // stereo ring
   int chorus_pos_ = 0;
   float chorus_phase_ = 0;
   int chorus_quiet_ = 0;           // frames since anything was sent to it
   // Delay.
-  std::vector<float> delay_buf_;   // ring of three channels: the first echo (centre), left, right
+  alignas(64) std::vector<float> delay_buf_;   // ring of three channels: the first echo (centre), left, right
   int delay_pos_ = 0;
   float delay_lp_[3] = {};
   float delay_time_ = 0;           // smoothed, in samples
   int delay_quiet_ = 0;            // frames since it last wrote anything above -140 dB
   bool delay_asleep_ = false;
   bool delay_pristine_ = true;
-  int reverb_quiet_ = 0;           // frames since it last had input or played above -120 dB
+  alignas(64) int reverb_quiet_ = 0;           // frames since it last had input or played above -120 dB
   // The reverb, clean and Lo-fi (MixSettings::reverb_lofi), each built in zeroed memory: it reads
   // some of its state before setting it. Switching clears the one switched to.
   struct Reverbs;
@@ -211,7 +216,7 @@ class Effects {
   bool reverb_lofi_ = false;
   std::vector<float> reverb_frames_;
   // EQ.
-  Biquad eq_[3];
+  alignas(64) Biquad eq_[3];
   float eq_gains_[3] = {99, 99, 99};
 };
 
