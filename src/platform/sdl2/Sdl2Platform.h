@@ -163,6 +163,8 @@ class Sdl2Platform : public Platform {
   int ui_thread_ = 0;
   UiStallGuard ui_guard_;
   bool device_priority_set_ = false;
+  bool direct_block_late_ = false;
+  void yield_to_blocked_ui(bool audio_behind);
   static constexpr unsigned kRenderSlots = 3;
   static int render_ahead(void* platform);
   std::thread render_thread_;
