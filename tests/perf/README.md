@@ -801,7 +801,7 @@ The reference file of each case also pins its input hashes:
 | `references/04/chords-demo.json` | `65c935db3abd389175a03677dbb3af411569c86aacc48fdfc408e5950a5567cc` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
-| `references/17/realtime-audio.json` | `6ea0aeea66bf6e9a42fef9011a8f4ebb7fcba47e2567a33453c69fd8e665aabc` |
+| `references/17/realtime-audio.json` | `8cbfa0e3451aeb330c570eab314af9754aa14a222192791e6dc65e58542e755e` |
 | `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 | `references/18/chord-wake.json` | `31fbf294afdb3f66c44f5560864f6babdfc481bc40bb4c96c0e3b3191334bb84` |
