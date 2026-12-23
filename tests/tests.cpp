@@ -53,6 +53,7 @@
 #include "model/Edit.h"
 #include "model/ProjectFile.h"
 #include "perf/RenderTrace.h"
+#include "plaits/dsp/voice.h"
 #include "platform/null/NullPlatform.h"
 #include "plaits/dsp/engine/wavetable_engine.h"
 #include "plaits/resources.h"
@@ -6841,6 +6842,35 @@ void test_engine_rates_synth_pitch() {
       }
 }
 
+std::vector<float> voice_over_used_memory(int engine, int rate, int fill) {
+  {
+    std::vector<std::unique_ptr<unsigned char[]>> used;
+    for (int i = 0; i < 64; ++i) {
+      used.emplace_back(new unsigned char[sizeof(plaits::Voice)]);
+      std::memset(used.back().get(), fill, sizeof(plaits::Voice));
+      asm volatile("" : : "r"(used.back().get()) : "memory");
+    }
+  }
+  twill::PlaitsVoice v(rate);
+  twill::MacroParams p;
+  p.engine = engine;
+  p.note = 69;
+  v.note_on();
+  std::vector<float> main(static_cast<size_t>(rate / 10)), aux(main.size());
+  v.render(p, main.data(), aux.data(), int(main.size()));
+  main.insert(main.end(), aux.begin(), aux.end());
+  return main;
+}
+
+void test_voice_ignores_used_memory() {
+  for (int rate : kEngineRates)
+    for (int engine = 0; engine < twill::PlaitsVoice::kNumEngines; ++engine) {
+      const std::vector<float> fresh = voice_over_used_memory(engine, rate, 0);
+      const std::vector<float> used = voice_over_used_memory(engine, rate, 0xff);
+      CHECK_MSG(fresh == used, "engine %d at %d Hz sounds different in memory used before", engine, rate);
+    }
+}
+
 void test_engine_rates_all_engines() {
   for (int engine = 0; engine < twill::PlaitsVoice::kNumEngines; ++engine) {
     double early[3], late[3];
@@ -8474,6 +8504,7 @@ int main(int argc, char** argv) {
       {"resampler_up", test_resampler_up},
       {"engine_rates_timing", test_engine_rates_timing},
       {"engine_rates_synth_pitch", test_engine_rates_synth_pitch},
+      {"voice_ignores_used_memory", test_voice_ignores_used_memory},
       {"engine_rates_all_engines", test_engine_rates_all_engines},
       {"engine_rates_high_notes", test_engine_rates_high_notes},
       {"engine_rates_sampler", test_engine_rates_sampler},
