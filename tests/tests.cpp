@@ -6794,7 +6794,8 @@ void test_engine_rates_high_notes() {
     bool fundamental;
   };
   for (const Case& c : {Case{11, 84, 0.5f, 0.5f, 1, false}, Case{21, 96, 1, 0.3f, 0.5f, false},
-                        Case{1, 72, 0.5f, 0.7f, 0.5f, true}}) {
+                        Case{1, 72, 0.5f, 0.7f, 0.5f, true}, Case{5, 102, 0.1f, 0.6f, 0.2f, true},
+                        Case{14, 84, 0.1f, 0.6f, 0.95f, false}}) {
     double level[3];
     for (int k = 0; k < 3; ++k) {
       const int rate = kEngineRates[k];

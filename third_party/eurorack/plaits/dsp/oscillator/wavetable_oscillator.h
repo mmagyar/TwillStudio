@@ -119,7 +119,7 @@ class WavetableOscillator {
     CONSTRAIN(frequency, 0.0000001f, kMaxFrequency)
 
     if (attenuate_high_frequencies) {
-      amplitude *= 1.0f - 2.0f * frequency;
+      amplitude *= 1.0f - (2.0f * kRateRatio) * frequency;
     }
     if (approximate_scale) {
       amplitude *= 1.0f / (frequency * 131072.0f);
