@@ -830,7 +830,7 @@ The reference file of each case also pins its input hashes:
 | `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
-| `references/18/kernel-bounds.json` | `9c9d7be290e5fd9af79bbff7fdb9d25a2fc2b81759d5cb48eec2a752fef4eae1` |
+| `references/18/kernel-bounds.json` | `f1c3954bb1700bbd805529bd184dd9660daac34d4567877d65244788f868e551` |
 
 ## Runner profiles
 
