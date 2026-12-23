@@ -823,7 +823,7 @@ The reference file of each case also pins its input hashes:
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
-| `references/17/realtime-audio.json` | `8cbfa0e3451aeb330c570eab314af9754aa14a222192791e6dc65e58542e755e` |
+| `references/17/realtime-audio.json` | `b4e2669c2697e3beb6cd66e123dca2a53fac4495c0550b753eabc9248799014d` |
 | `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
