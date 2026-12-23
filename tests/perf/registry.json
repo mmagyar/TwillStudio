@@ -25,6 +25,9 @@
     "chords_demo_expected": "tests/perf/fixtures/04/chords-demo-expected.txt",
     "audio_equiv_tape": "tests/perf/fixtures/18/equiv-tape.bin",
     "audio_equiv_expected": "tests/perf/fixtures/18/equiv-expected.txt",
+    "helper_lanes_adapter": "tests/perf/guest/helper_lanes.cpp",
+    "helper_lanes_tape_header": "tests/perf/HelperLanesTape.h",
+    "helper_lanes_image": "tests/perf/Dockerfile.threads",
     "realtime_tape": "tests/perf/fixtures/17/realtime-tape.txt",
     "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt",
     "worker_tape": "tests/perf/fixtures/05/worker-tape.txt",
@@ -344,6 +347,15 @@
           "fixtures": [
             "audio_equiv_tape",
             "audio_equiv_expected"
+          ]
+        },
+        {
+          "id": "helper-lanes",
+          "description": "Effects and wet mixing on 0, 1 and 2 real helper threads at 24, 32 and 48 kHz, with bit-exact callbacks and proof that the helper path ran.",
+          "fixtures": [
+            "helper_lanes_adapter",
+            "helper_lanes_tape_header",
+            "helper_lanes_image"
           ]
         }
       ]

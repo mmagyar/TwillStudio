@@ -12,12 +12,12 @@
     "sampler_pcm": "sha256:761157710345aa0f66cbbbff4a031a4abc1f919fa79a5f5054032f42e73ad4f5"
   },
   "limits": {
-    "guest_instructions": 35507,
+    "guest_instructions": 22697,
     "host_frames": 1026
   },
   "output_digest": "sha256:a6f7e508bc05ea993e999920d5d9cf77c1e18d3e40760306133ca04944a46f6c",
   "provenance": {
-    "revision": "735717c60249acb3f6c227d4528d50ee41814936",
+    "revision": "985046e0b73053b7f52020daa37a8fd0cdb15596",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }

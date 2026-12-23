@@ -54,7 +54,7 @@ type Reference = {
 type Failure = { case: string; field: string; expected: unknown; actual: unknown };
 type CaseResult = { failures: Failure[]; text: string | null; result: Record<string, unknown> | null };
 type DockerResult = { status: number; stdout: string; stderr: string };
-type DockerOptions = { cpus?: string | null; workdir?: string; timeoutMs?: number };
+type DockerOptions = { cpus?: string | null; workdir?: string; timeoutMs?: number; image?: string };
 type EnvironmentLock = {
   packages: Record<string, string>;
   probes: Record<string, string>;
@@ -65,6 +65,7 @@ type EnvironmentLock = {
 class Infra extends Error {}
 
 let image = "";
+let threadImage = "";
 let registry: Registry;
 
 function log(line: string) {
@@ -121,7 +122,7 @@ function runDocker(command: string[], options: DockerOptions = {}): DockerResult
   const gid = process.getgid?.();
   if (uid !== undefined && gid !== undefined) args.push("--user", `${uid}:${gid}`);
   if (options.cpus) args.push(`--cpus=${options.cpus}`);
-  args.push(image, ...command);
+  args.push(options.image ?? image, ...command);
   const result = spawnSync("docker", args, {
     encoding: "utf8",
     timeout: options.timeoutMs ?? 600_000,
@@ -164,11 +165,21 @@ function readLock(): EnvironmentLock {
 function ensureImage() {
   checkDocker();
   image = `twill-perf:lock-${sha256(environmentSeed()).slice(0, 12)}`;
-  if (spawnSync("docker", ["image", "inspect", image], { encoding: "utf8" }).status === 0) return;
-  log(`bootstrap: building ${image} from tests/perf/Dockerfile`);
+  buildImage(image, "Dockerfile", []);
+}
+
+function ensureThreadImage() {
+  const seed = environmentSeed() + readFileSync(hostPath(registry.fixtures.helper_lanes_image), "utf8");
+  threadImage = `twill-perf:threads-${sha256(seed).slice(0, 12)}`;
+  buildImage(threadImage, basename(registry.fixtures.helper_lanes_image), ["--build-arg", `BASE=${image}`]);
+}
+
+function buildImage(tag: string, dockerfile: string, buildArgs: string[]) {
+  if (spawnSync("docker", ["image", "inspect", tag], { encoding: "utf8" }).status === 0) return;
+  log(`bootstrap: building ${tag} from tests/perf/${dockerfile}`);
   const result = spawnSync(
     "docker",
-    ["build", "--platform", "linux/amd64", "-t", image, "-f", join(perfDir, "Dockerfile"), perfDir],
+    ["build", "--platform", "linux/amd64", ...buildArgs, "-t", tag, "-f", join(perfDir, dockerfile), perfDir],
     { encoding: "utf8", timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 },
   );
   if (result.error) throw new Infra(`docker build failed: ${result.error.message}`);
@@ -302,6 +313,7 @@ function loadReference(rank: string, caseId: string): { reference: Reference | n
 function prepare(cpus: string | null, selector = "all") {
   ensureImage();
   verifyEnvironment();
+  if (selector === "18" || selector === "all") ensureThreadImage();
   build(cpus, selector);
 }
 
@@ -501,6 +513,16 @@ function build(cpus: string | null, selector: string) {
     );
   }
 
+  if (selector === "18" || selector === "all") {
+    const helperLanes = `${guestDir}/helper-lanes`;
+    mkdirSync(hostPath(helperLanes), { recursive: true });
+    mustDocker(
+      ["sh", "tests/perf/guest/build-helper-lanes.sh", helperLanes, `${equiv}/vector/objs`, ...lock.guest_flags],
+      "build helper lanes guest",
+      { cpus },
+    );
+  }
+
   const samplerMix = `${guestDir}/sampler-mix`;
   mkdirSync(hostPath(samplerMix), { recursive: true });
   const samplerMixTape = registry.fixtures.sampler_mix_tape;
@@ -597,6 +619,14 @@ function fixtureHashes(caseDef: CaseDef, overrides: Record<string, string>): { i
   return { inputs, missing };
 }
 
+function caseTimeoutMs(caseDef: CaseDef): number {
+  return caseDef.id === "helper-lanes" ? 600_000 : 180_000;
+}
+
+function caseImage(caseDef: CaseDef): string {
+  return caseDef.id === "helper-lanes" ? threadImage : image;
+}
+
 function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): string[] {
   const args: string[] = [];
   if (caseDef.id === "pad") args.push("--guest", containerPath(`${guestDir}/pad`));
@@ -637,6 +667,7 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--expected", containerPath(overrides.audio_equiv_expected ?? registry.fixtures.audio_equiv_expected));
     args.push("--guest", containerPath(`${guestDir}/audio-equivalence`));
   }
+  if (caseDef.id === "helper-lanes") args.push("--guest", containerPath(`${guestDir}/helper-lanes`));
   if (caseDef.id === "pluck") {
     args.push("--tape", containerPath(overrides.pluck_tape ?? registry.fixtures.pluck_tape));
     args.push("--expected", containerPath(overrides.pluck_expected ?? registry.fixtures.pluck_expected));
@@ -856,7 +887,7 @@ function runCase(
     ...caseArguments(caseDef, overrides),
   ];
   if (options.inject) args.push("--inject", options.inject);
-  const result = runDocker(args, { cpus: options.cpus, timeoutMs: 180_000 });
+  const result = runDocker(args, { cpus: options.cpus, timeoutMs: caseTimeoutMs(caseDef), image: caseImage(caseDef) });
   if (result.status === 2) throw new Infra(`${rankDef.rank}/${caseDef.id}: ${result.stderr.trim()}`);
   if (result.status !== 0 && result.status !== 1) {
     const detail = (result.stderr || result.stdout).trim();
@@ -1498,6 +1529,20 @@ async function commandSelfcheck(cpus: string | null) {
         },
       ],
     },
+    ...[
+      ["altered-callback", "mismatch rate=48000 helpers=2 scene=automated callback=41"],
+      ["missing-callback", "short run rate=48000 helpers=2 scene=automated callbacks=41 of 42"],
+      ["empty-run", "short run rate=48000 helpers=2 scene=steady callbacks=0 of 42"],
+      ["serial-render", "wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0"],
+    ].map(([inject, message]): Control => ({
+      name: `helper-lanes-${inject}`,
+      rank: "18",
+      caseId: "helper-lanes",
+      inject,
+      expected: () => [
+        { field: "case", expected: "a completed measurement", actual: `twill_perf: helper-lanes: ${message}` },
+      ],
+    })),
     {
       name: "altered-song-sample",
       rank: "02",
@@ -1983,7 +2028,7 @@ function commandFreeze(rank: string, revision: string | null, cpus: string | nul
       containerPath(outputRelative),
       ...caseArguments(caseDef, {}),
     ];
-    const result = runDocker(args, { cpus, timeoutMs: 180_000 });
+    const result = runDocker(args, { cpus, timeoutMs: caseTimeoutMs(caseDef), image: caseImage(caseDef) });
     if (result.status !== 0) throw new Infra(`freeze ${rank}/${caseDef.id}: ${result.stderr.trim() || `exit ${result.status}`}`);
     const measurement = JSON.parse(result.stdout.trim()) as Measurement;
     const output = readFileSync(hostPath(outputRelative));
