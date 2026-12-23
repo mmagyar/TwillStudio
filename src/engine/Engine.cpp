@@ -148,7 +148,8 @@ bool shapes_voice(ParamId id) { return id < 20 || (id >= 40 && id < 60); }
 
 float hold_tolerance(ParamId id) {
   if (id == kParamPitch) return 0.02f / 24;
-  if (id >= kParamHarmonics && id <= kParamMorphAmount) return 1.0f / 256;
+  if (id == kParamHarmonics || id == kParamFmAmount) return 1.0f / 2048;
+  if (id >= kParamTimbre && id <= kParamMorphAmount) return 1.0f / 256;
   if (id >= 40 && id < 60) return 1.0f / 1024;
   return 0;
 }
@@ -1097,7 +1098,7 @@ bool Engine::update_lanes(double tick, int row) {
       const float value = lane.value_at(ticks[ti]);
       float& kept = lane_held_[ti][li];
       int& age = lane_ages_[ti][li];
-      if (li >= held || lane_ids_[ti][li] != lane.param || ++age >= kHoldGrids ||
+      if (!batch_voices_ || li >= held || lane_ids_[ti][li] != lane.param || ++age >= kHoldGrids ||
           std::fabs(value - kept) > hold_tolerance(lane.param)) {
         kept = value;
         age = 0;
@@ -1185,7 +1186,8 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t, uint64_t clock) {
         out = std::max(-1.0f, std::min(1.0f, (v.note.pitch - 60) / 48.0f));
         break;
     }
-    if (++v.mod_age[i] >= kHoldGrids || std::fabs(m.depth * (out - v.mod_out[i])) > hold_tolerance(m.dest)) {
+    if (!batch_voices_ || ++v.mod_age[i] >= kHoldGrids ||
+        std::fabs(m.depth * (out - v.mod_out[i])) > hold_tolerance(m.dest)) {
       v.mod_out[i] = out;
       v.mod_age[i] = 0;
     }
