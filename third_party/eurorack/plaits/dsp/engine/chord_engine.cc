@@ -128,10 +128,66 @@ void ChordEngine::Render(
   fill(&out[0], &out[size], 0.0f);
   if (aux) fill(&aux[0], &aux[size], 0.0f);
   else aux_note_mask = 0;
-  
+
   const float f0 = NoteToFrequency(parameters.note) * 0.998f;
   const float waveform = max((morph_lp_ - 0.535f) * 2.15f, 0.0f);
   
+#ifdef TWILL_VITA_NEON
+  if (!aux && size == 12) {
+    WavetableOscillator<128, 15>* wave_voices[kChordNumVoices];
+    StringSynthOscillator* saw_voices[kChordNumVoices];
+    float wave_frequencies[kChordNumVoices], wave_gains[kChordNumVoices];
+    float saw_frequencies[kChordNumVoices], saw_gains[kChordNumVoices];
+    int waves = 0, saws = 0;
+    for (int note = 0; note < kChordNumVoices; ++note) {
+      float wavetable_amount = 50.0f * (morph_lp_ - fade_point[note]);
+      CONSTRAIN(wavetable_amount, 0.0f, 1.0f);
+      const float note_f0 = f0 * ratios[note];
+      const float wave_gain = note_amplitudes[note] * wavetable_amount;
+      if (wavetable_amount) {
+        if (wave_gain == 0.0f && wavetable_voice_[note].Silent()) {
+          wavetable_voice_[note].Skip(note_f0 * 1.004f, waveform, size);
+        } else {
+          wave_voices[waves] = &wavetable_voice_[note];
+          wave_frequencies[waves] = note_f0 * 1.004f;
+          wave_gains[waves++] = wave_gain;
+        }
+      }
+      float divide_down_gain = 4.0f - note_f0 * (32.0f * kRateRatio);
+      CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
+      const float divide_down_amount = (1.0f - wavetable_amount) * divide_down_gain;
+      const float saw_gain = note_amplitudes[note] * divide_down_amount;
+      if (!divide_down_amount) continue;
+      if (note_f0 > 0.0625f) {
+        divide_down_voice_[note].Render(note_f0, harmonics, saw_gain, out, size);
+        continue;
+      }
+      if (saw_gain == 0.0f && divide_down_voice_[note].Silent()) {
+        divide_down_voice_[note].Skip(note_f0, size);
+        continue;
+      }
+      saw_voices[saws] = &divide_down_voice_[note];
+      saw_frequencies[saws] = note_f0;
+      saw_gains[saws++] = saw_gain;
+    }
+    int first = 0;
+    if (waves >= 4) {
+      WavetableOscillator<128, 15>::AddFour(wave_voices, wave_frequencies, wave_gains, waveform, wavetable, out);
+      first = 4;
+    }
+    for (int i = first; i < waves; ++i)
+      wave_voices[i]->Render(wave_frequencies[i], wave_gains[i], waveform, wavetable, out, size);
+    first = 0;
+    if (saws >= 4) {
+      StringSynthOscillator::AddFour(saw_voices, saw_frequencies, harmonics, saw_gains, out, size);
+      first = 4;
+    }
+    for (int i = first; i < saws; ++i)
+      saw_voices[i]->Render(saw_frequencies[i], harmonics, saw_gains[i], out, size);
+    return;
+  }
+#endif
+
   for (int note = 0; note < kChordNumVoices; ++note) {
     float wavetable_amount = 50.0f * (morph_lp_ - fade_point[note]);
     CONSTRAIN(wavetable_amount, 0.0f, 1.0f);
