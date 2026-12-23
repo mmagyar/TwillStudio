@@ -97,6 +97,7 @@ class PlaitsVoice {
 #ifdef TWILL_VITA_NEON
   static constexpr int kStringBlocks = 8;
   static constexpr int kStringWarmup = 7;
+  static constexpr int kShapeWarmup = 2;
   bool strings_ready(const MacroParams& p) const;
   bool run_strings(float* dst, int blocks);
   int string_reject_reason();

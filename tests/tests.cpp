@@ -5468,6 +5468,80 @@ void test_pluck_batch_releases() {
   CHECK(high > 0);
 }
 
+void test_automated_batches() {
+  twill::Project p;
+  p.tempo = 133;
+  p.loop = true;
+  p.loop_end = 3 * Q + 77;
+  const int engines[] = {8, 13, 19, 0};
+  for (int i = 0; i < 4; ++i) {
+    twill::Track t;
+    t.voices = 3;
+    t.macro.engine = engines[i];
+    t.send_reverb = i == 3 ? 0.4f : 0;
+    p.tracks.push_back(t);
+    twill::Clip& c = p.add_clip(i, 2 * Q);
+    c.notes = {note_at(0, uint8_t(48 + i), Q), note_at(Q / 2 + i * 9, 55, Q / 3), note_at(Q, 63, Q)};
+    c.notes[1].probability = 60;
+    p.tracks[size_t(i)].arrangement.push_back(twill::Placement{0, c.id, 0, 4 * Q});
+  }
+  auto automate = [&](int track, twill::ParamId id, float from, float to) {
+    twill::Lane lane;
+    lane.param = id;
+    lane.set_point(0, from);
+    lane.set_point(Q, to);
+    lane.set_point(2 * Q - 1, from);
+    p.clips[size_t(track)].lanes.push_back(lane);
+  };
+  automate(0, twill::kParamTimbre, 0.1f, 0.9f);
+  automate(0, twill::kParamLevel, 0.3f, 1.0f);
+  automate(1, twill::kParamPan, -1.0f, 1.0f);
+  automate(1, twill::kParamSendDelay, 0.0f, 0.6f);
+  automate(2, twill::kParamMasterLevel, 0.4f, 1.0f);
+  automate(2, twill::kParamReverbSize, 0.2f, 0.8f);
+  auto modulate = [&](int track, int slot, twill::ModType type, twill::ParamId dest, twill::LfoShape shape,
+                      bool retrigger, bool sync) {
+    twill::Modulator& m = p.tracks[size_t(track)].mods[slot];
+    m.type = type;
+    m.dest = dest;
+    m.shape = shape;
+    m.rate = 0.8f;
+    m.retrigger = retrigger;
+    m.sync = sync;
+  };
+  modulate(0, 0, twill::ModType::Lfo, twill::kParamMorph, twill::LfoShape::Random, true, false);
+  modulate(1, 0, twill::ModType::Lfo, twill::kParamPitch, twill::LfoShape::Random, false, false);
+  modulate(1, 1, twill::ModType::Velocity, twill::kParamTimbre, twill::LfoShape::Sine, true, false);
+  modulate(2, 0, twill::ModType::Envelope, twill::kParamHarmonics, twill::LfoShape::Sine, true, false);
+  modulate(3, 0, twill::ModType::Lfo, twill::kParamMorph, twill::LfoShape::Sine, false, true);
+  modulate(3, 1, twill::ModType::KeyTrack, twill::kParamHarmonics, twill::LfoShape::Sine, true, false);
+  twill::Engine reference(9), batched(9);
+  batched.start_workers(2, nullptr, nullptr, true);
+  float a[4096], b[4096];
+  float high = 0;
+  for (int step = 0; step < 12; ++step) {
+    p.tracks[3].level = 0.3f + 0.05f * float(step);
+    for (auto* engine : {&reference, &batched}) {
+      engine->collect_garbage();
+      engine->submit(twill::build_snapshot(p, 16, uint64_t(step + 1)));
+      if (step == 0) engine->play();
+      if (step == 7) engine->locate(Q + 13);
+      if (step == 9) engine->set_tempo_override(171);
+    }
+    for (int frames : {1024, 2048, 701, 1024, 11, 1, 960}) {
+      reference.render(a, frames);
+      batched.render(b, frames);
+      CHECK(std::memcmp(a, b, 2 * size_t(frames) * sizeof(float)) == 0);
+      CHECK(reference.active_voices() == batched.active_voices());
+      CHECK(reference.position() == batched.position());
+      const float peak = reference.take_master_peak();
+      CHECK(peak == batched.take_master_peak());
+      high = std::max(high, peak);
+    }
+  }
+  CHECK(high > 0);
+}
+
 void test_pluck_string_continuity() {
   twill::PlaitsVoice reference, candidate;
   twill::MacroParams p;
@@ -8339,6 +8413,7 @@ int main(int argc, char** argv) {
       {"pad_register_changes", test_pad_register_changes},
       {"main_output_continuity", test_main_output_continuity},
       {"pluck_batch_releases", test_pluck_batch_releases},
+      {"automated_batches", test_automated_batches},
       {"pluck_string_continuity", test_pluck_string_continuity},
       {"adsr_drives_modulation_amounts", test_adsr_drives_modulation_amounts},
       {"ui_roll_add_move_resize_delete_undo", test_ui_roll_add_move_resize_delete_undo},

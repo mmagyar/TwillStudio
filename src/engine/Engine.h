@@ -191,6 +191,7 @@ class Engine {
     float mod_phase[kModulators] = {};
     float mod_random[kModulators] = {};
     float mod_out[kModulators] = {};
+    int mod_age[kModulators] = {};
     // Macro oscillator.
     PlaitsVoice synth;
     MacroParams params;
@@ -232,7 +233,7 @@ class Engine {
   bool start_multi(int track, const SnapTrack& t, const Note& n, int64_t gate, bool live);
   void render_sampler(Voice& v, float* l, float* r, int n);
   __attribute__((noinline)) void render_sampler_frame(Voice& v, float& l, float& r);
-  void update_modulators(Voice& v, const SnapTrack& t);
+  void update_modulators(Voice& v, const SnapTrack& t, uint64_t clock);
   // A voice's grid block, ready to be added up: its samples after the track's level and pan, its
   // sends and its meter's track.
   struct VoiceOut {
@@ -244,12 +245,29 @@ class Engine {
   };
   int batch_size_ = 1;
   bool batch_voices_ = false;
-  bool batchable_ = false;
   bool* note_probe_ = nullptr;
   int span_length(int frames, bool playing, double tps);
+  static constexpr int kSpanRows = 86;
+  bool moving_ = false;
+  bool mix_moves_ = false;
+  std::vector<float> mod_rows_;
+  int prepare_rows(int grids, bool playing, double tps);
+  bool voice_modulator_wraps() const;
+  void store_modulators(int vi, int row);
+  int steady_until(int vi, int row) const;
+  bool timbre_moves_only(int track) const;
+  bool mixer_moves(int track) const;
+  static constexpr int kHoldGrids = 32;
+  float lfo_steps_[kMaxTracks][kModulators] = {};
+  void refresh_lfo_steps();
+  void set_mix(int row);
+  struct TrackMix {
+    float level, pan, send_c, send_d, send_r;
+  };
+  TrackMix track_mix(int track, int row) const;
   static constexpr int kCutReserve = 2;
   void prepare_voices(bool grid_start, float glide_step);
-  void prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_start, float glide_step);
+  void prepare_controls(int vi, const Voice& v, const SnapTrack& t, bool grid_start, float glide_step, int row);
   MacroParams prepared_macro_params(int vi, float note);
   void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
 #ifdef TWILL_VITA_NEON
@@ -268,6 +286,7 @@ class Engine {
 #endif
   void render_task(int k, int n, bool grid_start, bool grid_end, float glide_step);
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
+  void render_steady(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int limit, int origin);
   static constexpr int kMaxPlanLanes = 8;
 #ifndef TWILL_VITA_NEON
   struct SubdivisionTask {
@@ -411,9 +430,10 @@ class Engine {
   alignas(64) std::atomic<bool> in_callback_{false};
   std::atomic<bool> quit_workers_{false};
   // LFOs that don't restart with each note: one phase per track, a grid block at a time.
-  void update_track_lfos(bool playing);
+  void update_track_lfos(bool playing, double tick);
   float lfo_hz_now(const Modulator& m) const;  // at the current tempo, when synced
-  void update_lanes(double tick);
+  const SnapClip* lanes_at(int track, double tick, Tick& clip_tick) const;
+  bool update_lanes(double tick, int row);
   // A voice for a new note. A track's polyphony (t.voices) counts its notes; in a kit it counts
   // each drum's own, so drums never cut each other off.
   Voice* allocate(int track, const SnapTrack& t, uint8_t pitch);
@@ -445,7 +465,7 @@ class Engine {
   // MIDI Out controllers: lanes send a value when it changes; a note's lock holds the value it
   // sets for as long as the note lasts.
   void send_cc(int track, int which, int value);
-  void update_midi_cc();
+  void update_midi_cc(int row);
   void reset_midi_cc();
 
   // Shared.
@@ -557,7 +577,11 @@ class Engine {
   double next_midi_clock_ = 0;  // the sample of the next MIDI clock while playing
   int16_t cc_sent_[kMaxTracks][2] = {};       // the last value sent; -1: none since play
   uint64_t cc_held_until_[kMaxTracks][2] = {};  // a note's lock holds the value until this sample
-  LaneValue lane_values_[kMaxTracks][kMaxLanesPerClip] = {};
+  const SnapClip* lane_clips_[kMaxTracks] = {};
+  ParamId lane_ids_[kMaxTracks][kMaxLanesPerClip] = {};
+  float lane_held_[kMaxTracks][kMaxLanesPerClip] = {};
+  int lane_ages_[kMaxTracks][kMaxLanesPerClip] = {};
+  float lane_values_[kMaxTracks][kMaxLanesPerClip][kSpanRows] = {};
   MixSettings mix_;          // the project's master and effects, with automation on top
   double tempo_override_ = 0;
   double tempo() const { return tempo_override_ > 0 ? tempo_override_ : double(snap_->tempo); }
