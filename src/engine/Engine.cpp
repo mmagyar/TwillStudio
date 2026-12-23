@@ -1498,7 +1498,6 @@ void Engine::pack_groups() {
         v.glide_note != v.pitch_target || v.fade_per_block < 1 || !v.synth.aligned()) continue;
     const auto& p = prepared_[size_t(jobs_[i])];
     if (p.macro.engine == 13 && p.macro.output == MacroOutput::Main && p.tone.amp_mode == 0 &&
-        p.tone.filter == FilterType::Off && p.tone.drive <= 0.001f &&
         (timbre_moves_only(v.track) || steady_until(jobs_[i], 0) == batch_size_))
       indices[count++] = i;
   }
@@ -1584,7 +1583,27 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       waves.unmodulated = unmodulated();
       waves.cached = false;
     }
-    PlaitsVoice::render_group(waves, synth, params, group.count, gl, gr, left, right, peak, j != 0 && !moved);
+    ToneStage* stages[4];
+    float* toned[4];
+    int voice_of[4], shaped = 0;
+    float voice_gl[4], voice_gr[4];
+    for (int i = 0; i < group.count; ++i) {
+      const bool shapes = active[i]->tone.active();
+      voice_gl[i] = shapes ? 1 : gl[i];
+      voice_gr[i] = shapes ? 1 : gr[i];
+      if (!shapes) continue;
+      stages[shaped] = &active[i]->tone;
+      toned[shaped] = left[i];
+      voice_of[shaped++] = i;
+    }
+    PlaitsVoice::render_group(waves, synth, params, group.count, voice_gl, voice_gr, left, right, peak,
+                              j != 0 && !moved);
+    if (shaped > 0) ToneStage::process_group(stages, toned, shaped, n);
+    for (int s = 0; s < shaped; ++s) {
+      const int i = voice_of[s];
+      peak[i] = 0;
+      neon::pan<true>(left[i], left[i], gl[i], gr[i], left[i], right[i], n, peak[i]);
+    }
     bool retired = false;
     for (int i = 0; i < group.count; ++i) {
       auto& v = *active[i];
@@ -1736,7 +1755,9 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
   const int model = macro.engine;
   if (grid_start && grid_end && v.instrument == InstrumentType::Macro && v.synth.aligned() &&
       macro.output == MacroOutput::Main && tone.amp_mode == 0 &&
+#ifndef TWILL_VITA_NEON
       tone.filter == FilterType::Off && tone.drive <= 0.001f &&
+#endif
       !v.asleep && !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
       model != 7 && model != 15) {
     if (pc.filter_valid) v.tone.apply(pc.filter, tone);
@@ -1756,7 +1777,15 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       VoiceOut& out = job_out_[k * batch_size_ + j];
       float peak = 0;
 #ifdef TWILL_VITA_NEON
-      if (mono != main)
+      if (v.tone.active()) {
+        if (mono != main)
+          neon::pan<true, true>(mono, mono, 1, 1, vl, vr, kSubBlock, peak);
+        else
+          std::copy(main, main + kSubBlock, vl);
+        v.tone.process_mono(vl, kSubBlock);
+        peak = 0;
+        neon::pan<true>(vl, vl, gl, gr, out.l, out.r, kSubBlock, peak);
+      } else if (mono != main)
         neon::pan<true, true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
       else
         neon::pan<true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
@@ -1875,6 +1904,12 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       }
 #endif
     }
+#ifdef TWILL_VITA_NEON
+    if (v.tone.active() && (v.instrument == InstrumentType::Macro || v.sample->channels == 1)) {
+      v.tone.process_mono(vl, n);
+      std::copy(vl, vl + n, vr);
+    } else
+#endif
     v.tone.process(vl, vr, n);
     bool cut_done = false;
     if (v.cut_left > 0) {  // cut off for a new note: a straight fade to silence

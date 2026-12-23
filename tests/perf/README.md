@@ -487,9 +487,11 @@ The scalar build runs the original code. The host requires the RMS error, relati
 | `compressor-reduction` | the reduction meter after each call | 3.3e-8 / 8.9e-8 | 1e-7 | 3e-7 |
 | `additive` | four settings at three pitches, with note off | 5.5e-4 / 1.7e-3 | 1.2e-3 | 3.5e-3 |
 | `modal` | the same | 4.2e-5 / 6.1e-5 | 1e-4 | 1.5e-4 |
-| `swarm`, `virtual-analog` | the same, where the NEON build skips Aux | 0 / 0 | 1e-6 | 1e-6 |
+| `shaped-wavetable`, `shaped-pluck`, `shaped-analog` | four held notes through every filter type and three drive settings | 8.2e-8 / 2.5e-7 | 3e-7 | 8e-7 |
+| `metal-bach` | three seconds of the busiest part of `tests/MetalBachSong.h`, without its drums | 1.9e-7 / 4.0e-7 | 6e-7 | 1.5e-6 |
+| `swarm`, `virtual-analog` | `additive`'s settings, where the NEON build skips Aux | 0 / 0 | 1e-6 | 1e-6 |
 
-A run also fails when a scene is missing or silent. The first six scenes must differ at least slightly, which proves that the two builds ran different kernels.
+A run also fails when a scene is missing or silent. All scenes but the last two must differ at least slightly, which proves that the two builds ran different kernels.
 
 ## Counter definitions
 
