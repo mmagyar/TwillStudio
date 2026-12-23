@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "AudioEquivTape.h"
+#include "HelperLanesTape.h"
 #include "PluckTape.h"
 
 #include "app/App.h"
@@ -2321,9 +2322,9 @@ uint64_t equiv_hash_bits(const std::vector<uint32_t>& bits) {
   return hash;
 }
 
-std::string run_equiv_guest(const std::string& elf_path) {
+std::string run_guest(const char* case_name, const std::string& elf_path, std::vector<std::string> owned) {
   if (access(elf_path.c_str(), R_OK) != 0)
-    infra("audio-equivalence: the guest %s is missing or unreadable", elf_path.c_str());
+    infra("%s: the guest %s is missing or unreadable", case_name, elf_path.c_str());
   const std::string stdout_path = elf_path + ".guest-out";
   const std::string stderr_path = elf_path + ".guest-err";
   std::remove(stdout_path.c_str());
@@ -2333,28 +2334,31 @@ std::string run_equiv_guest(const std::string& elf_path) {
   posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, stderr_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-  std::vector<std::string> owned = {"qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-smp", "1",
-                                    "-nodefaults", "-nographic", "-monitor", "none", "-semihosting-config",
-                                    "enable=on,target=native", "-kernel", elf_path};
   std::vector<char*> argv;
   for (std::string& arg : owned) argv.push_back(const_cast<char*>(arg.c_str()));
   argv.push_back(nullptr);
   pid_t pid = 0;
-  const int spawned = posix_spawnp(&pid, "qemu-system-arm", &actions, nullptr, argv.data(), environ);
+  const int spawned = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
   posix_spawn_file_actions_destroy(&actions);
-  if (spawned != 0) infra("audio-equivalence: cannot run qemu-system-arm: %s", std::strerror(spawned));
+  if (spawned != 0) infra("%s: cannot run %s: %s", case_name, argv[0], std::strerror(spawned));
   int status = 0;
-  if (waitpid(pid, &status, 0) < 0) infra("audio-equivalence: waitpid failed: %s", std::strerror(errno));
+  if (waitpid(pid, &status, 0) < 0) infra("%s: waitpid failed: %s", case_name, std::strerror(errno));
   bool out_ok = false, err_ok = false;
   const std::string guest_out = read_text(stdout_path, out_ok);
   const std::string guest_err = read_text(stderr_path, err_ok);
   std::remove(stdout_path.c_str());
   std::remove(stderr_path.c_str());
-  if (!out_ok && !err_ok) infra("audio-equivalence: cannot read the guest output");
+  if (!out_ok && !err_ok) infra("%s: cannot read the guest output", case_name);
   const std::string combined = guest_err + "\n" + guest_out;
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-    fail("audio-equivalence: the guest failed: %s", combined.c_str());
+    fail("%s: the guest failed: %s", case_name, combined.c_str());
   return combined;
+}
+
+std::string run_equiv_guest(const std::string& elf_path) {
+  return run_guest("audio-equivalence", elf_path,
+                   {"qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-smp", "1", "-nodefaults", "-nographic",
+                    "-monitor", "none", "-semihosting-config", "enable=on,target=native", "-kernel", elf_path});
 }
 
 struct EquivComparison {
@@ -3820,12 +3824,133 @@ void run_steady_voices(const std::string& output_path, const std::string& tape_p
   print_measurement("steady-voices", units, counts, {}, output.bytes);
 }
 
+struct HelperLaneScene {
+  std::vector<uint64_t> callbacks;
+  int rate = 0, helpers = -1, loudest = 0;
+  uint64_t frames = 0, wet_mix_dispatches = 0, effect_dispatches = 0;
+};
+
+struct HelperLaneRun {
+  HelperLaneScene scenes[twill::perf_case::kHelperLaneSceneCount];
+  bool ended = false;
+};
+
+HelperLaneRun parse_helper_lanes(const std::string& text) {
+  HelperLaneRun run;
+  for (const std::string& line : split_lines(text)) {
+    if (line.empty()) continue;
+    if (run.ended) fail("helper-lanes: output after the end line: %s", line.c_str());
+    int scene = -1, callback = -1;
+    uint64_t digest = 0;
+    HelperLaneScene total;
+    if (line == "end") {
+      run.ended = true;
+    } else if (std::sscanf(line.c_str(), "callback %d %d %" SCNx64, &scene, &callback, &digest) == 3) {
+      if (scene < 0 || scene >= twill::perf_case::kHelperLaneSceneCount ||
+          callback != int(run.scenes[scene].callbacks.size()))
+        fail("helper-lanes: unexpected guest line: %s", line.c_str());
+      run.scenes[scene].callbacks.push_back(digest);
+    } else if (std::sscanf(line.c_str(), "scene %d %d %d %" SCNu64 " %" SCNu64 " %" SCNu64 " %d", &scene, &total.rate,
+                           &total.helpers, &total.frames, &total.wet_mix_dispatches, &total.effect_dispatches,
+                           &total.loudest) == 7 &&
+               scene >= 0 && scene < twill::perf_case::kHelperLaneSceneCount) {
+      total.callbacks = std::move(run.scenes[scene].callbacks);
+      run.scenes[scene] = std::move(total);
+    } else {
+      fail("helper-lanes: unexpected guest line: %s", line.c_str());
+    }
+  }
+  return run;
+}
+
+void check_helper_lane_run(const HelperLaneRun& run, int rate, int helpers) {
+  using namespace twill::perf_case;
+  uint64_t frames = 0;
+  for (int i = 0; i < kHelperLaneCallbacks; ++i) frames += uint64_t(kHelperLaneCallbackFrames[i % kHelperLaneCallbackSizes]);
+  uint64_t wet_mix_dispatches = 0;
+  for (int i = 0; i < kHelperLaneSceneCount; ++i) {
+    const HelperLaneScene& scene = run.scenes[i];
+    if (scene.callbacks.size() != size_t(kHelperLaneCallbacks) || scene.frames != frames)
+      fail("helper-lanes: short run rate=%d helpers=%d scene=%s callbacks=%zu of %d", rate, helpers,
+           kHelperLaneScenes[i], scene.callbacks.size(), kHelperLaneCallbacks);
+    if (scene.rate != rate || scene.helpers != helpers)
+      fail("helper-lanes: rate=%d helpers=%d scene=%s ran at rate %d with %d helpers", rate, helpers,
+           kHelperLaneScenes[i], scene.rate, scene.helpers);
+    if (scene.loudest < 100)
+      fail("helper-lanes: silent run rate=%d helpers=%d scene=%s", rate, helpers, kHelperLaneScenes[i]);
+    if ((scene.effect_dispatches > 0) != (helpers > 0))
+      fail("helper-lanes: wrong effect path rate=%d helpers=%d scene=%s effect_dispatches=%llu", rate, helpers,
+           kHelperLaneScenes[i], static_cast<unsigned long long>(scene.effect_dispatches));
+    wet_mix_dispatches += scene.wet_mix_dispatches;
+  }
+  if ((wet_mix_dispatches > 0) != (helpers > 0))
+    fail("helper-lanes: wrong wet mix path rate=%d helpers=%d wet_mix_dispatches=%llu", rate, helpers,
+         static_cast<unsigned long long>(wet_mix_dispatches));
+  if (!run.ended) fail("helper-lanes: no end line rate=%d helpers=%d", rate, helpers);
+}
+
+void run_helper_lanes(const std::string& output_path, const std::string& guest_path, const std::string& inject) {
+  using namespace twill::perf_case;
+  if (!inject.empty() && inject != "altered-callback" && inject != "missing-callback" && inject != "empty-run" &&
+      inject != "serial-render")
+    fail("helper-lanes: unknown injection %s", inject.c_str());
+  if (guest_path.empty()) infra("helper-lanes: no guest directory was given");
+  const std::string elf = guest_path + "/helper_lanes";
+  std::string text = "twill-perf/helper-lanes/1\n";
+  uint64_t compared = 0, frames = 0, wet_mix_dispatches = 0, effect_dispatches = 0;
+  for (const int rate : kHelperLaneRates) {
+    HelperLaneRun serial;
+    for (int helpers = 0; helpers <= kHelperLaneMaxHelpers; ++helpers) {
+      const bool planted = helpers == kHelperLaneMaxHelpers;
+      std::string guest_text = run_guest("helper-lanes", elf, {"qemu-arm", "-cpu", "cortex-a15", elf, std::to_string(rate),
+                                         std::to_string(helpers), planted && inject == "serial-render" ? "0" : "1"});
+      if (planted && inject == "empty-run") guest_text.clear();
+      HelperLaneRun run = parse_helper_lanes(guest_text);
+      if (planted && inject == "missing-callback") run.scenes[kHelperLaneSceneCount - 1].callbacks.pop_back();
+      if (planted && inject == "altered-callback") run.scenes[kHelperLaneSceneCount - 1].callbacks.back() ^= 1u;
+      check_helper_lane_run(run, rate, helpers);
+      for (int i = 0; i < kHelperLaneSceneCount; ++i) {
+        const HelperLaneScene& scene = run.scenes[i];
+        if (helpers > 0) {
+          for (int callback = 0; callback < kHelperLaneCallbacks; ++callback, ++compared)
+            if (scene.callbacks[size_t(callback)] != serial.scenes[i].callbacks[size_t(callback)])
+              fail("helper-lanes: mismatch rate=%d helpers=%d scene=%s callback=%d", rate, helpers, kHelperLaneScenes[i],
+                   callback);
+        }
+        frames += scene.frames;
+        wet_mix_dispatches += scene.wet_mix_dispatches;
+        effect_dispatches += scene.effect_dispatches;
+        text += "rate=" + std::to_string(rate) + " helpers=" + std::to_string(helpers) + " scene=" +
+                kHelperLaneScenes[i] + " callbacks=" + std::to_string(scene.callbacks.size()) +
+                " wet_mix_dispatches=" + std::to_string(scene.wet_mix_dispatches) +
+                " effect_dispatches=" + std::to_string(scene.effect_dispatches) + "\n";
+      }
+      if (helpers == 0) serial = std::move(run);
+    }
+  }
+  Output output(output_path);
+  output.text(text);
+  output.close();
+  const std::vector<Count> counts = {
+      {"compared_callbacks", compared},
+      {"rendered_frames", frames},
+      {"wet_mix_dispatches", wet_mix_dispatches},
+      {"effect_dispatches", effect_dispatches},
+  };
+  const std::vector<Unit> units = {
+      {"compared_callbacks", "audio_callback"},
+      {"rendered_frames", "frame"},
+      {"wet_mix_dispatches", "dispatch"},
+      {"effect_dispatches", "dispatch"},
+  };
+  print_measurement("helper-lanes", units, counts, {}, output.bytes);
+}
 
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|steady-voices> --output PATH "
-               "[--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
+               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|helper-lanes|steady-voices> "
+               "--output PATH [--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
 }
@@ -3871,6 +3996,7 @@ int main(int argc, char** argv) {
   else if (name == "realtime-audio") run_realtime_audio(output, tape, expected, inject);
   else if (name == "audio-equivalence")
     run_audio_equivalence(output, fixture, expected, guest, inject);
+  else if (name == "helper-lanes") run_helper_lanes(output, guest, inject);
   else if (name == "steady-voices") run_steady_voices(output, tape, expected, inject);
   else return usage();
   return 0;

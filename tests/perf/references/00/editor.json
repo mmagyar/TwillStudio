@@ -16,17 +16,17 @@
     "project": "fnv1a64:52a983959b762a3b"
   },
   "limits": {
-    "canvas_fills": 67230,
-    "canvas_pixels": 34531459,
+    "canvas_fills": 58555,
+    "canvas_pixels": 29899606,
     "editor_frames": 52,
-    "roll_notes_drawn": 37237,
-    "roll_notes_scanned": 55177,
-    "roll_row_builds": 963,
-    "roll_row_comparisons": 631319
+    "roll_notes_drawn": 32430,
+    "roll_notes_scanned": 48070,
+    "roll_row_builds": 848,
+    "roll_row_comparisons": 549922
   },
-  "output_digest": "sha256:1e6297b56e4a1aaf6a6f0f95a1ad5da173f9cd12dc46a35bb30eb9dfb3d00109",
+  "output_digest": "sha256:36718441f3a6f0ee18ea9197b09c5420ffa11083bdfbf9ba0f206d2d9aa66812",
   "provenance": {
-    "revision": "735717c60249acb3f6c227d4528d50ee41814936",
+    "revision": "985046e0b73053b7f52020daa37a8fd0cdb15596",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }
