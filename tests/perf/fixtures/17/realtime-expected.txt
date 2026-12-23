@@ -1,8 +1,8 @@
 twill-perf/realtime-audio/1
 callbacks=1024
 block_frames=1024
-direct_audio=fnv1a64:df03850b8c92692f
-safe_audio=fnv1a64:df03850b8c92692f
+direct_audio=fnv1a64:105695dba49725f9
+safe_audio=fnv1a64:105695dba49725f9
 audio_identical=1
 direct_blocks=1024
 direct_notes_started=66

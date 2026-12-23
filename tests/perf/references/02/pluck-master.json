@@ -7,14 +7,14 @@
     "audio_frames": "frame"
   },
   "inputs": {
-    "pluck_master_expected": "sha256:1d6a0e0320002812c8db6d9d7c03eb7a5b2d61d1d45d997c4489cc4865cf1adf"
+    "pluck_master_expected": "sha256:39f94006c20c90ea63e9b851aa2fe281a62bcd215be4a2e13de5affa8fe4d04d"
   },
   "limits": {
     "audio_frames": 921600
   },
-  "output_digest": "sha256:99281851295d9dae79a3caa8b327380f65fcc57b9ec18023d5459a879469a43b",
+  "output_digest": "sha256:cee04b71a2e4404fc5ddf0befc40647708b2bb8bfd3fca8f7a8b6ad666df99ec",
   "provenance": {
-    "revision": "f61f8910ad4e6af91adb8c19c39dba94e4c4f741",
+    "revision": "f94ff340a6dfb99f8e73d157f3b8e4261f350e56",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }
