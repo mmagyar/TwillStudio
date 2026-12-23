@@ -69,6 +69,9 @@ foreach(rate 24000 32000)
   target_compile_options(plaits_${rate} PRIVATE -w -include ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/PlaitsRate.h)
 endforeach()
 
+set_property(SOURCE src/engine/PlaitsVoice.cpp src/engine/PlaitsDspRate.cpp src/engine/Effects.cpp
+  APPEND PROPERTY COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-lifetime-dse>")
+
 # XML, for sample library presets (third_party/pugixml/README.md).
 add_library(pugixml STATIC third_party/pugixml/pugixml.cpp)
 target_include_directories(pugixml SYSTEM PUBLIC third_party/pugixml)
@@ -222,7 +225,7 @@ if(VITA)
   foreach(target eurorack plaits_24000 plaits_32000)
     target_compile_options(${target} PRIVATE "${TWILL_VITA_UNSAFE_MATH}")
   endforeach()
-  set_source_files_properties(src/engine/PlaitsVoice.cpp PROPERTIES COMPILE_OPTIONS "${TWILL_VITA_UNSAFE_MATH}")
+  set_property(SOURCE src/engine/PlaitsVoice.cpp APPEND PROPERTY COMPILE_OPTIONS "${TWILL_VITA_UNSAFE_MATH}")
   target_link_options(twill PRIVATE "$<$<CONFIG:Release>:-mcpu=cortex-a9;-flto=auto>" "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
   set_property(TARGET twill APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vita-segments.ld")
   target_sources(twill PRIVATE src/platform/sdl2/SystemMidiNone.cpp src/platform/sdl2/OutputCompressorNone.cpp

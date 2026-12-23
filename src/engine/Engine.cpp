@@ -151,12 +151,11 @@ Settings locked(const SnapTrack& t, const Note& n, const LaneValue* lanes = null
 
 bool shapes_voice(ParamId id) { return id < 20 || (id >= 40 && id < 60); }
 
-float hold_tolerance(ParamId id) {
-  if (id == kParamPitch) return 0.02f / 24;
-  if (id == kParamHarmonics || id == kParamFmAmount) return 1.0f / 2048;
-  if (id >= kParamTimbre && id <= kParamMorphAmount) return 1.0f / 256;
-  if (id >= 40 && id < 60) return 1.0f / 1024;
-  return 0;
+float hold_tolerance(const SnapTrack& t, ParamId id) {
+  if (id == kParamCutoff || id == kParamResonance) return 1.0f / 8192;
+  if (t.instrument != InstrumentType::Macro || (t.macro.engine != 13 && t.macro.engine != 19)) return 0;
+  if (id == kParamTimbre || id == kParamMorph) return 1.0f / 1024;
+  return id == kParamHarmonics ? 1.0f / 8192 : 0;
 }
 
 MacroParams macro_params_for(const MacroSettings& s, const ToneSettings& tone, float note) {
@@ -1109,7 +1108,7 @@ bool Engine::update_lanes(double tick, int row) {
       float& kept = lane_held_[ti][li];
       int& age = lane_ages_[ti][li];
       if (!batch_voices_ || li >= held || lane_ids_[ti][li] != lane.param || ++age >= kHoldGrids ||
-          std::fabs(value - kept) > hold_tolerance(lane.param)) {
+          std::fabs(value - kept) > hold_tolerance(snap_->tracks[size_t(ti)], lane.param)) {
         kept = value;
         age = 0;
       }
@@ -1197,7 +1196,7 @@ void Engine::update_modulators(Voice& v, const SnapTrack& t, uint64_t clock) {
         break;
     }
     if (!batch_voices_ || ++v.mod_age[i] >= kHoldGrids ||
-        std::fabs(m.depth * (out - v.mod_out[i])) > hold_tolerance(m.dest)) {
+        std::fabs(m.depth * (out - v.mod_out[i])) > hold_tolerance(t, m.dest)) {
       v.mod_out[i] = out;
       v.mod_age[i] = 0;
     }

@@ -817,8 +817,10 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck.json` | `2dfda6d2ce14db0efa266d6d6b629e9d99ec3469a030f41125bf16b000a63524` |
 | `references/02/pluck-master.json` | `ea2c730eceecfd927e0c5e85a0731aaa3f03c5ab7c0a9b3b368dd9347f90cfda` |
 | `references/02/pluck-song.json` | `7187c2ef7105fc857977098dd3e276f883b98a3a65c8da0b68316c28aebedc2f` |
+| `references/03/pad.json` | `5ccf6fed8469305fb651972222c3f69c37009e0848d0907801c71a148d6c5893` |
 | `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
 | `references/04/chords-demo.json` | `65c935db3abd389175a03677dbb3af411569c86aacc48fdfc408e5950a5567cc` |
+| `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `8cbfa0e3451aeb330c570eab314af9754aa14a222192791e6dc65e58542e755e` |
