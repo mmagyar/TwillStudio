@@ -480,6 +480,7 @@ void Engine::apply_command(const Command& c) {
       tempo_override_ = c.value;
       anchor_tick_ = tick_;  // the new tempo takes effect from here
       anchor_clock_ = clock_;
+      if (snap_ && moving_) refresh_lfo_steps();
       break;
     case Command::Preview:
       preview_ = c.sample;
@@ -1365,11 +1366,20 @@ void Engine::collect_mix_tiles(float* peaks, int& active) {
   }
 }
 
+bool Engine::span_sends() const {
+  for (int k = 0; k < n_jobs_; ++k) {
+    const VoiceOut* rows = &job_out_[size_t(k) * batch_size_];
+    if (rows->tl < 0) continue;
+    const int checked = mixer_moves(rows->tl) ? batch_size_ : 1;
+    if (std::any_of(rows, rows + checked, [](const VoiceOut& row) { return row.tl >= 0 && row.sends; })) return true;
+  }
+  return false;
+}
+
 bool Engine::mix_wet_span(float* out, int pos, float* peaks, int& active) {
   if (batch_size_ < 8 || n_jobs_ == 0) return false;
-  bool wet = deferred_grids_ > 0 || effects_->sounding(nullptr, nullptr, nullptr, 0) > 0;
-  for (int k = 0; k < n_jobs_ && !wet; ++k) wet = job_out_[size_t(k) * batch_size_].sends;
-  if (!wet) return false;
+  const bool wet = deferred_grids_ > 0 || effects_->sounding(nullptr, nullptr, nullptr, 0) > 0;
+  if (!wet && !span_sends()) return false;
   wet_out_ = out;
   wet_pos_ = pos;
   perf::add(perf::kWetMixDispatches);
@@ -1426,8 +1436,7 @@ bool Engine::mix_dry_span(float* out, float* peaks, float& master_peak, int& act
   if (pending_count_ || snap_->midi_clock_out || preview_ || master_bypass_ || mix_moves_) return false;
   for (int ti = 0; ti < int(snap_->tracks.size()) && ti < kMaxTracks; ++ti)
     if (lane_counts_[ti] && snap_->tracks[size_t(ti)].instrument == InstrumentType::MidiOut) return false;
-  for (int k = 0; k < n_jobs_; ++k)
-    if (job_out_[k * batch_size_].sends) return false;
+  if (span_sends()) return false;
   if (!effects_->advance_dry(mix_, float(tempo()), snap_->bar_beats, kSubBlock, batch_size_)) return false;
   const int lanes = 1 + int(workers_.size());
   const bool parallel = mix_parallel_ok_ && lanes > 1 && batch_size_ >= 8 &&
@@ -2679,7 +2688,6 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     apply_command(cmd);
   }
   callbacks_.fetch_add(1);
-  if (snap_ && moving_) refresh_lfo_steps();
 
   std::fill(out, out + 2 * frames, 0.0f);
   if (!midi_out_.push(MidiEvent{MidiEvent::Anchor, clock_, wall_us, MidiMessage{}}))

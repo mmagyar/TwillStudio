@@ -450,12 +450,13 @@ and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling n
 
 `helper-lanes` compares the production `Engine` with 0, 1 and 2 helper threads at 24, 32 and 48 kHz.
 The guest is an ARM Linux program with real threads under `qemu-arm`, built with the locked guest flags.
-Each of the nine runs is a separate process that renders two scenes of 42 callbacks from 1 to 2,048 frames:
+Each of the nine runs is a separate process that renders three scenes of 42 callbacks from 1 to 2,048 frames:
 
 - `steady` starts with reverb sends only and sends to all three effects from callback 13.
 - `automated` moves reverb size, delay time, low EQ, compressor threshold and master level, so neighbouring grids use different settings.
+- `rising-send` holds two notes while their reverb and delay sends rise from zero with the effects silent. Without helpers it renders one 12-frame grid at a time, so it also checks batched rendering, and it leaves out the voice count, which is averaged over a callback.
 
-Both scenes change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
+`steady` and `automated` change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
 The guest digests the audio, meters, compressor reduction, voice count and position of every callback.
 The host requires each digest with 1 and 2 helpers to equal the one without helpers, and names the first callback that differs.
 

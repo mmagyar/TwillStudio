@@ -17,7 +17,7 @@ namespace {
 using namespace twill;
 using namespace twill::perf_case;
 
-enum Scene { kSteady, kAutomated };
+enum Scene { kSteady, kAutomated, kRisingSend };
 
 uint64_t add_bytes(uint64_t hash, const void* data, size_t size) {
   const auto* bytes = static_cast<const uint8_t*>(data);
@@ -90,6 +90,41 @@ Project make_project(int scene) {
   return project;
 }
 
+Project make_rising_send() {
+  constexpr Tick beat = kTicksPerQuarter;
+  Project project;
+  project.tempo = 133;
+  for (int i = 0; i < 2; ++i) {
+    Track track;
+    track.voices = 1;
+    track.macro.engine = i ? 8 : 13;
+    project.tracks.push_back(track);
+    Clip& clip = project.add_clip(i, 4 * beat);
+    Note note;
+    note.length = 4 * beat - 1;
+    note.pitch = uint8_t(48 + 7 * i);
+    clip.notes.push_back(note);
+    for (int id : {kParamSendReverb, kParamSendDelay}) {
+      Lane lane;
+      lane.param = ParamId(id);
+      lane.set_point(beat / 2 + 50, 0);
+      lane.set_point(beat, 0.8f);
+      clip.lanes.push_back(lane);
+    }
+    project.tracks[size_t(i)].arrangement.push_back(Placement{0, clip.id, 0, 4 * beat});
+  }
+  return project;
+}
+
+void render_grids(Engine& engine, float* out, int frames, uint64_t rendered) {
+  for (int at = 0; at < frames;) {
+    const int grid = Engine::kSubBlock;
+    const int count = std::min(grid - int((rendered + uint64_t(at)) % grid), frames - at);
+    engine.render(out + 2 * at, count);
+    at += count;
+  }
+}
+
 void edit_project(Project& project, int edit) {
   project.mix.eq_low = edit % 3 == 1 ? 0.4f : 0;
   project.mix.comp_threshold = edit % 2 ? 0.6f : 0;
@@ -108,7 +143,7 @@ void run_scene(int scene, int rate, int helpers, bool allow_workers, const Sampl
   perf::reset();
   Engine engine(8, 0, rate);
   engine.start_workers(helpers, nullptr, nullptr, true);
-  Project project = make_project(scene);
+  Project project = scene == kRisingSend ? make_rising_send() : make_project(scene);
   auto resolve = [&](const std::string&) { return &tone; };
   uint64_t revision = 1;
   engine.submit(build_snapshot(project, kMaxTracks, revision++, resolve));
@@ -116,24 +151,25 @@ void run_scene(int scene, int rate, int helpers, bool allow_workers, const Sampl
   uint64_t frames_rendered = 0;
   float loudest = 0;
   for (int callback = 0; callback < kHelperLaneCallbacks; ++callback) {
-    if (callback % 7 == 6) {
+    if (scene != kRisingSend && callback % 7 == 6) {
       engine.collect_garbage();
       edit_project(project, callback / 7);
       engine.submit(build_snapshot(project, kMaxTracks, revision++, resolve));
     }
-    if (callback == 10) engine.preview(&tone);
-    if (callback == 24) engine.set_tempo_override(171);
-    if (callback == 29) engine.stop();
-    if (callback == 32) engine.play();
+    if (scene != kRisingSend && callback == 10) engine.preview(&tone);
+    if (scene != kRisingSend && callback == 24) engine.set_tempo_override(171);
+    if (scene != kRisingSend && callback == 29) engine.stop();
+    if (scene != kRisingSend && callback == 32) engine.play();
     const int frames = kHelperLaneCallbackFrames[callback % kHelperLaneCallbackSizes];
-    engine.render(out, frames, allow_workers);
+    if (scene == kRisingSend && helpers == 0) render_grids(engine, out, frames, frames_rendered);
+    else engine.render(out, frames, allow_workers);
     uint64_t digest = add_bytes(1469598103934665603ull, out, size_t(frames) * 2 * sizeof(float));
     for (int track = 0; track < int(project.tracks.size()); ++track) {
       const float peak = engine.take_track_peak(track);
       digest = add_bytes(digest, &peak, sizeof peak);
     }
     const float master = engine.take_master_peak(), reduction = engine.compressor_reduction_db();
-    const int active = engine.active_voices();
+    const int active = scene == kRisingSend ? 0 : engine.active_voices();
     const Tick position = engine.position();
     digest = add_bytes(digest, &master, sizeof master);
     digest = add_bytes(digest, &reduction, sizeof reduction);
