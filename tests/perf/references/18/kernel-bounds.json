@@ -8,15 +8,15 @@
     "compared_scenes": "scene"
   },
   "inputs": {
-    "kernel_bounds_adapter": "sha256:19c72ec6f6e0601b5997e4c02c38253214a3f85b616444388710ed732b334756"
+    "kernel_bounds_adapter": "sha256:f408fa3ee233d6950bf658b177f320586a75ebfe4b6fadd46207c008bb38be1b"
   },
   "limits": {
-    "compared_samples": 3496972,
-    "compared_scenes": 39
+    "compared_samples": 3538540,
+    "compared_scenes": 42
   },
-  "output_digest": "sha256:92a8cc3e21437083b3ed51aceebd3504618aed7eeb209f2f65d47f995b9a6226",
+  "output_digest": "sha256:2b5f544b60cb9327859b5eeab89441fae3e5e539d4232c3aa725c7eb5b4b65c7",
   "provenance": {
-    "revision": "3398f40badb7914fa9ca4071b9bb126277e50e0c",
+    "revision": "1d137cca92f20a21993d13e102dd5144042845c4",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }
