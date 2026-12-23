@@ -140,9 +140,10 @@ struct WaveGroup : twill::WaveState {
       env.vactrol_state_ = env.gain_ = envelope[k];
       env.frequency_ = frequency[k];
       env.hf_bleed_ = bleed[k];
-      main[k]->filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(env.frequency(), 0.4f);
+      main[k]->SetFilter(env.frequency());
       const auto& filter = main[k]->filter_;
       aux[k]->filter_.set_g_r_h(filter.g(), filter.r(), filter.h());
+      aux[k]->filter_frequency_ = main[k]->filter_frequency_;
       const auto& gains = engine[k]->post_processing_settings;
       float gain = gains.out_gain * -32767.0f * env.gain();
       float aux_gain = gains.aux_gain * -32767.0f * env.gain();
