@@ -2413,6 +2413,7 @@ void Engine::prepare_voices(bool grid_start, float glide_step) {
     }
     // Track settings can change while a note sounds; the note keeps its pitch and locks.
     // Modulators go on top.
+    if (grid_start && v.asleep && v.gate <= 0) v.asleep = false;
     if (grid_start) update_modulators(v, t, clock_);
     prepare_controls(int(vi), v, t, grid_start, glide_step, 0);
     jobs_[n_jobs_++] = int(vi);
