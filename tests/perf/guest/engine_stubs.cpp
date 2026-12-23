@@ -41,7 +41,7 @@ steady_clock::time_point steady_clock::now() noexcept { return time_point(durati
 }
 
 namespace twill {
-Effects::Effects() {}
+Effects::Effects(int) : rate_{} {}
 Effects::~Effects() {}
 void Effects::ReverbsDeleter::operator()(Reverbs*) const {}
 void Effects::process(const MixSettings&, float, const float*, const float*, const float*, float*, int, float) {}

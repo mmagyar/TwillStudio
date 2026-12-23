@@ -190,7 +190,7 @@ void WaveTerrainEngine::Render(
   float* path_y = &temp_buffer_[kOversampling * size];
   
   const float f0 = NoteToFrequency(parameters.note);
-  const float attenuation = max(1.0f - 8.0f * f0, 0.0f);
+  const float attenuation = max(1.0f - 8.0f * kRateRatio * f0, 0.0f);
   const float radius = 0.1f + 0.9f * parameters.timbre * attenuation * \
       (2.0f - attenuation);
 

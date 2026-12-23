@@ -56,7 +56,7 @@ void BassDrumEngine::Render(
   const float attack_fm_amount = min(parameters.harmonics * 4.0f, 1.0f);
   const float self_fm_amount = max(min(parameters.harmonics * 4.0f - 1.0f, 1.0f), 0.0f);
   const float drive = max(parameters.harmonics * 2.0f - 1.0f, 0.0f) * \
-      max(1.0f - 16.0f * f0, 0.0f);
+      max(1.0f - (16.0f * kRateRatio) * f0, 0.0f);
   
   const bool sustain = parameters.trigger & TRIGGER_UNPATCHED;
   

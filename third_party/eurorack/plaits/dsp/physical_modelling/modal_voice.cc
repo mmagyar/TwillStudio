@@ -37,6 +37,7 @@
 #include "stmlib/dsp/units.h"
 #include "stmlib/utils/random.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/dsp/noise/dust.h"
 
 namespace plaits {
@@ -84,7 +85,8 @@ void ModalVoice::Render(
     if (trigger) {
       const float attenuation = 1.0f - damping * 0.5f;
       const float amplitude = (0.12f + 0.08f * accent) * attenuation;
-      temp[0] = amplitude * SemitonesToRatio(cutoff * cutoff * 24.0f) / cutoff;
+      const float colour = cutoff * kRateRatio;
+      temp[0] = amplitude * SemitonesToRatio(colour * colour * 24.0f) / cutoff;
     }
   }
   const float one = 1.0f;

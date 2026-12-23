@@ -31,6 +31,8 @@
 
 #include "stmlib/stmlib.h"
 
+#include "plaits/dsp/dsp.h"
+
 namespace plaits {
 
 class LPGEnvelope {
@@ -78,12 +80,12 @@ class LPGEnvelope {
     float tail = 1.0f - vactrol_state_;
     float tail_2 = tail * tail;
     float vactrol_coefficient = (vactrol_error > 0.0f)
-        ? 0.6f
+        ? ScaleCoefficient(0.6f)
         : short_decay + (1.0f - vactrol_state_4) * decay_tail;
     vactrol_state_ += vactrol_coefficient * vactrol_error;
     
     gain_ = vactrol_state_;
-    frequency_ = 0.003f + 0.3f * vactrol_state_4 + hf * 0.04f;
+    frequency_ = (0.003f + 0.3f * vactrol_state_4 + hf * 0.04f) * kPeriodRatio;
     hf_bleed_ = (tail_2 + (1.0f - tail_2) * hf) * hf * hf;
   }
   

@@ -162,14 +162,28 @@ MacroParams macro_params_for(const MacroSettings& s, const ToneSettings& tone, f
 
 }  // namespace
 
-Engine::Engine(int max_voices, int max_synth_voices) : effects_(std::make_unique<Effects>()) {
+template <int Rate>
+static float glide_step_at() {
+  return 1.0f - std::exp(-float(Engine::kSubBlock) / (kGlideSeconds * Rate));
+}
+
+Engine::Engine(int max_voices, int max_synth_voices, int sample_rate)
+    : sample_rate_(supports_rate(sample_rate) ? sample_rate : kSampleRate),
+      cut_samples_(sample_rate_ / 200),
+      quiet_blocks_(quiet_blocks_to_free(sample_rate_)),
+      ring_samples_(max_ring_samples(sample_rate_)),
+      sample_step_(double(kSampleRate) / sample_rate_),
+      glide_step_(sample_rate_ == 24000   ? glide_step_at<24000>()
+                  : sample_rate_ == 32000 ? glide_step_at<32000>()
+                                          : glide_step_at<48000>()),
+      effects_(std::make_unique<Effects>(sample_rate_)) {
   max_synth_voices_ = max_synth_voices > 0 && max_synth_voices < max_voices ? max_synth_voices : 0;
   reset_midi_cc();
   max_voices_ = std::max(1, max_voices);
   const int slots = max_voices_ + kCutReserve;
   voices_.reserve(size_t(slots));
   for (int i = 0; i < slots; ++i) {
-    voices_.push_back(std::make_unique<Voice>());
+    voices_.push_back(std::make_unique<Voice>(sample_rate_));
     voices_.back()->tone.reset();
   }
   prepared_.resize(voices_.size());
@@ -436,7 +450,7 @@ void Engine::apply_command(const Command& c) {
         n.pitch = c.pitch;
         n.velocity = 102;  // 0.8 of full scale
         const SnapTrack& t = snap_->tracks[size_t(c.track)];
-        const int64_t gate = std::max<int64_t>(kSubBlock, int64_t(c.value * kSampleRate));
+        const int64_t gate = std::max<int64_t>(kSubBlock, int64_t(c.value * sample_rate_));
 #if TWILL_PLUGINS
         if (t.instrument == InstrumentType::Plugin) {
           plugin_note(c.track, c.pitch, uint8_t(n.velocity), gate);
@@ -463,6 +477,7 @@ void Engine::apply_command(const Command& c) {
       active_preview_ = preview_;
 #endif
       preview_pos_ = 0;
+      preview_at_ = 0;
       break;
     case Command::LiveOn:
       if (snap_ && c.track >= 0 && c.track < int(snap_->tracks.size())) {
@@ -536,7 +551,7 @@ Engine::Voice* Engine::allocate(int track, const SnapTrack& t, uint8_t pitch) {
 
 void Engine::cut(Voice& v) {
   if (v.track < 0 || v.cut_left > 0) return;
-  v.cut_left = kCutSamples;
+  v.cut_left = cut_samples_;
   v.gate = 0;  // no longer a held note: not counted, not released again
   v.live = false;
   v.released = clock_;
@@ -650,7 +665,7 @@ bool Engine::start_sampler(Voice& v, const SnapTrack& t, const Note& n, int zone
       v.send_add[2] = sm.kit[i].send_reverb;
       v.choke = sm.kit[i].choke;
       if (const float secs = kit_decay_seconds(sm.kit[i].decay); secs > 0)
-        v.fade_per_block = std::pow(0.001f, float(kSubBlock) / (secs * float(kSampleRate)));  // -60 dB in secs
+        v.fade_per_block = std::pow(0.001f, float(kSubBlock) / (secs * float(sample_rate_)));  // -60 dB in secs
       a = 0, b = 1, la = 0, lb = 1;
       loop = LoopMode::Off;
       reverse = false;
@@ -671,7 +686,7 @@ bool Engine::start_sampler(Voice& v, const SnapTrack& t, const Note& n, int zone
     v.loop_b = std::max(v.loop_a + 1, std::min(v.end, frames_lb));
   }
   v.loop = loop;
-  v.inc = v.base_inc = std::pow(2.0, semitones / 12.0);
+  v.inc = v.base_inc = std::pow(2.0, semitones / 12.0) * sample_step_;
   if (reverse) {
     v.pos = v.end - 1;
     v.dir = -1;
@@ -884,14 +899,14 @@ void Engine::start_note(int track, const Note& n, double tps) {
 }
 
 void Engine::schedule(double t0, double t1) {
-  const double tps = tempo() * kTicksPerQuarter / (60.0 * kSampleRate);
+  const double tps = tempo() * kTicksPerQuarter / (60.0 * sample_rate_);
   const bool loop = snap_->loop && snap_->loop_end > snap_->loop_start;
   const double ls = snap_->loop_start, le = snap_->loop_end;
   for (int ti = 0; ti < int(snap_->tracks.size()); ++ti) {
     const SnapTrack& t = snap_->tracks[size_t(ti)];
     if (!t.audible) continue;
     // How far ahead of the transport this track's notes are found: early is ahead, late behind.
-    double lead = -t.timing_ms * 0.001 * kSampleRate * tps;
+    double lead = -t.timing_ms * 0.001 * sample_rate_ * tps;
     if (loop) lead = std::max(-(le - ls) / 2, std::min((le - ls) / 2, lead));
     if (lead == 0) {
       schedule_track(ti, t0, t1, tps);
@@ -1089,7 +1104,7 @@ void Engine::update_track_lfos(bool playing) {
         const double cycle = lfo_sync_beats(m.rate, snap_->bar_beats) * kTicksPerQuarter;
         ph = float(tick_ / cycle - std::floor(tick_ / cycle));
       } else {
-        ph += lfo_hz_now(m) * kSubBlock / float(kSampleRate);
+        ph += lfo_hz_now(m) * kSubBlock / float(sample_rate_);
         ph -= std::floor(ph);
       }
       if (ph < before) {  // a new cycle: a new random value
@@ -1101,7 +1116,7 @@ void Engine::update_track_lfos(bool playing) {
 }
 
 void Engine::update_modulators(Voice& v, const SnapTrack& t) {
-  const float sr = float(kSampleRate);
+  const float sr = float(sample_rate_);
   const float elapsed = float(clock_ - v.mod_started) / sr;
   for (int i = 0; i < kModulators; ++i) {
     const Modulator& m = t.mods[i];
@@ -1344,11 +1359,11 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
     params[i] = &v.params;
     const auto& t = snap_->tracks[v.track];
     if (pc.filter_valid) v.tone.apply(pc.filter, pc.tone);
-    else v.tone.set(t.tone, float(kSampleRate));
+    else v.tone.set(t.tone, float(sample_rate_));
     v.params = prepared_macro_params(vi, v.glide_note + pc.pitch_offset);
     v.params.level = v.params.envelope = 1;
     waves.unmodulated &= v.params.fm_amount == 0 && v.params.timbre_amount == 0 && v.params.morph_amount == 0;
-    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(pc.macro.arp_rate)));
+    v.params.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(pc.macro.arp_rate)));
     gl[i] = std::cos((t.pan + 1) * 0.785398f) * (t.level * v.gain);
     gr[i] = std::sin((t.pan + 1) * 0.785398f) * (t.level * v.gain);
   }
@@ -1379,7 +1394,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
         if (v.gate <= 0) release(v, at);
       } else {
         v.quiet = v.last_peak < kQuietLevel ? v.quiet + 1 : 0;
-        if (v.quiet > kQuietBlocksToFree || at - v.started > uint64_t(kMaxRingSamples)) {
+        if (v.quiet > quiet_blocks_ || at - v.started > ring_samples_) {
           v.track = -1;
           retired = true;
         }
@@ -1456,11 +1471,11 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       !v.cut_left && v.fade_per_block >= 1 && v.glide_note == v.pitch_target &&
       (model == 6 || model == 8 || model == 11 || model == 13 || model == 19)) {
     if (pc.filter_valid) v.tone.apply(pc.filter, tone);
-    else v.tone.set(tone, float(kSampleRate));
+    else v.tone.set(tone, float(sample_rate_));
     v.params = prepared_macro_params(vi, v.glide_note + pitch_offset);
     v.params.level = 1;
     v.params.envelope = 1;
-    v.params.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(macro.arp_rate)));
+    v.params.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(macro.arp_rate)));
     PluckSpanBatch batch;
     if (v.track < 0) {
       for (int j = start; j < limit; ++j) job_out_[k * batch_size_ + j].tl = -1;
@@ -1493,7 +1508,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
         if (v.gate <= 0) release(v, voice_clock);
       } else {
         v.quiet = v.last_peak < kQuietLevel ? v.quiet + 1 : 0;
-        if (v.quiet > kQuietBlocksToFree || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;
+        if (v.quiet > quiet_blocks_ || voice_clock - v.started > ring_samples_) v.track = -1;
       }
       if (v.track < 0) {
         for (int rest = j + 1; rest < limit; ++rest) job_out_[k * batch_size_ + rest].tl = -1;
@@ -1512,12 +1527,12 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     const uint64_t voice_clock = clock_ + uint64_t(j * n);
     if (grid_start) {
       if (pc.filter_valid) v.tone.apply(pc.filter, tone);
-      else v.tone.set(tone, float(kSampleRate));
+      else v.tone.set(tone, float(sample_rate_));
     }
     float env_from = 1, env_to = 1;
     const bool use_adsr = v.instrument == InstrumentType::Sampler || tone.amp_mode == 1;
     if (use_adsr && grid_start) {
-      env_from = v.env.advance(tone, kSubBlock, float(kSampleRate));
+      env_from = v.env.advance(tone, kSubBlock, float(sample_rate_));
       env_to = v.env.level();
     } else if (use_adsr) {
       env_from = env_to = v.env.level();
@@ -1537,7 +1552,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       // (a retriggered note's attack, for one, would be inaudible).
       p.level = 1;
       p.envelope = env_to;  // what the FM, timbre and morph amounts follow
-      p.arp_step = float(60.0 * kSampleRate / (tempo() * arp_steps_per_beat(macro.arp_rate)));
+      p.arp_step = float(60.0 * sample_rate_ /(tempo() * arp_steps_per_beat(macro.arp_rate)));
       v.params = p;
       v.synth.render(p, main, aux, n);
 #ifdef TWILL_VITA_NEON
@@ -1574,7 +1589,7 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
     bool cut_done = false;
     if (v.cut_left > 0) {  // cut off for a new note: a straight fade to silence
       for (int i = 0; i < n; ++i) {
-        const float g = float(std::max(0, v.cut_left - i - 1)) / float(kCutSamples);
+        const float g = float(std::max(0, v.cut_left - i - 1)) / float(cut_samples_);
         vl[i] *= g;
         vr[i] *= g;
       }
@@ -1609,8 +1624,8 @@ void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float gli
       bool finished;
       if (v.instrument == InstrumentType::Sampler) finished = v.done || v.env.idle();
       else if (use_adsr) finished = v.env.idle();
-      else finished = v.quiet > kQuietBlocksToFree;
-      if (finished || voice_clock - v.started > uint64_t(kMaxRingSamples)) v.track = -1;  // free
+      else finished = v.quiet > quiet_blocks_;
+      if (finished || voice_clock - v.started > ring_samples_) v.track = -1;  // free
     }
     if (v.instrument == InstrumentType::Sampler && v.done && grid_end) v.track = -1;
     if (cut_done) v.track = -1;  // faded out after a cut: free
@@ -2056,8 +2071,8 @@ void Engine::render(float* out, int frames, bool allow_workers) {
   const int64_t elapsed_us = std::max<int64_t>(engine_time_us() - start_us, 0);
   last_block_us_.store(uint32_t(std::min<int64_t>(elapsed_us, 0xffffffffll)), std::memory_order_relaxed);
   const double took = double(elapsed_us) * 1e-6;
-  const float load = float(took * kSampleRate / frames);
-  const float a = 1.0f - std::exp(-float(frames) / kSampleRate);  // about a second
+  const float load = float(took * sample_rate_ / frames);
+  const float a = 1.0f - std::exp(-float(frames) / sample_rate_);  // about a second
   load_avg_.store(load_avg_.load(std::memory_order_relaxed) + (load - load_avg_.load(std::memory_order_relaxed)) * a,
                   std::memory_order_relaxed);
   if (load > load_peak_.load(std::memory_order_relaxed)) load_peak_.store(load, std::memory_order_relaxed);
@@ -2224,7 +2239,7 @@ void Engine::prepare_controls(int vi, Voice& v, const SnapTrack& t, bool grid_st
   }
   p.filter_valid = false;
   if (grid_start) {
-    const float sr = float(kSampleRate);
+    const float sr = float(sample_rate_);
     auto same_filter = [&](const FilterCacheEntry& e) { return e.valid && e.coeff.matches(p.tone, sr); };
     FilterCacheEntry& filter = filter_cache_[size_t(vi)];
     if (!same_filter(filter)) {
@@ -2370,7 +2385,20 @@ void Engine::render_voices(int n, bool grid_start, bool grid_end, float glide_st
 
 void Engine::finish_master(float* block, int n, float& master_peak) {
   // The sample browser's preview, straight to the output.
-  if (preview_) {
+  if (preview_ && sample_rate_ != kSampleRate) {
+    const SampleData& s = *preview_;
+    const auto at = [&](int frame, int ch) { return s.at(std::max(0, std::min(s.frames - 1, frame)), ch); };
+    for (int i = 0; i < n && preview_; ++i) {
+      const int k = int(preview_at_);
+      const float t = float(preview_at_ - k);
+      for (int ch = 0; ch < 2; ++ch) {
+        const int from = s.channels == 1 ? 0 : ch;
+        block[2 * i + ch] += 0.8f * hermite4(at(k - 1, from), at(k, from), at(k + 1, from), at(k + 2, from), t);
+      }
+      preview_at_ += sample_step_;
+      if (preview_at_ >= s.frames) preview_ = nullptr;
+    }
+  } else if (preview_) {
     for (int i = 0; i < n && preview_; ++i) {
       block[2 * i] += 0.8f * preview_->left(preview_pos_);
       block[2 * i + 1] += 0.8f * preview_->right(preview_pos_);
@@ -2465,8 +2493,8 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
   }
 
   const bool playing = playing_.load();
-  const double tps = tempo() * kTicksPerQuarter / (60.0 * kSampleRate);
-  const float glide_step = 1.0f - std::exp(-float(kSubBlock) / (kGlideSeconds * kSampleRate));
+  const double tps = tempo() * kTicksPerQuarter / (60.0 * sample_rate_);
+  const float glide_step = glide_step_;
   float grid_buses[3][2 * kSubBlock];
   float *bus_chorus = grid_buses[0], *bus_delay = grid_buses[1], *bus_reverb = grid_buses[2];
   float peaks[kMaxTracks] = {};
@@ -2540,7 +2568,7 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
 #endif
     // MIDI clock: 24 a beat, on its own steady grid (not the song position, which jumps at loops).
     if (playing && snap_->midi_clock_out) {
-      const double every = 60.0 * kSampleRate / (tempo() * 24);
+      const double every = 60.0 * sample_rate_ / (tempo() * 24);
       if (next_midi_clock_ < double(clock_)) next_midi_clock_ = double(clock_);  // just switched on
       while (next_midi_clock_ < double(clock_ + uint64_t(n))) {
         midi_out(MidiMessage{0xF8, 0, 0}, uint64_t(next_midi_clock_ + 0.5));

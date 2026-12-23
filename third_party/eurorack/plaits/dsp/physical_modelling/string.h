@@ -36,11 +36,13 @@
 #include "stmlib/dsp/filter.h"
 #include "stmlib/utils/buffer_allocator.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/dsp/physical_modelling/delay_line.h"
 
 namespace plaits {
 
 const size_t kDelayLineSize = 1024;
+constexpr float kMinStretchDelay = 4.0f * kRateRatio;
 #ifdef TWILL_VITA_NEON
 const size_t kDelayLinePadding = 12;
 #endif

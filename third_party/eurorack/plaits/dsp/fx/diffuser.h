@@ -31,6 +31,7 @@
 
 #include "stmlib/stmlib.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/dsp/fx/fx_engine.h"
 
 namespace plaits {
@@ -42,7 +43,7 @@ class Diffuser {
   
   void Init(uint16_t* buffer) {
     engine_.Init(buffer);
-    engine_.SetLFOFrequency(LFO_1, 0.3f / 48000.0f);
+    engine_.SetLFOFrequency(LFO_1, 0.3f / kSampleRate);
     lp_decay_ = 0.0f;
   }
   
@@ -51,13 +52,13 @@ class Diffuser {
   }
   
   void Process(float amount, float rt, float* in_out, size_t size) {
-    typedef E::Reserve<126,
-      E::Reserve<180,
-      E::Reserve<269,
-      E::Reserve<444,
-      E::Reserve<1653,
-      E::Reserve<2010,
-      E::Reserve<3411> > > > > > > Memory;
+    typedef E::Reserve<ScaleLength(126),
+      E::Reserve<ScaleLength(180),
+      E::Reserve<ScaleLength(269),
+      E::Reserve<ScaleLength(444),
+      E::Reserve<ScaleLength(1653),
+      E::Reserve<ScaleLength(2010),
+      E::Reserve<ScaleLength(3411)> > > > > > > Memory;
     E::DelayLine<Memory, 0> ap1;
     E::DelayLine<Memory, 1> ap2;
     E::DelayLine<Memory, 2> ap3;
@@ -67,7 +68,7 @@ class Diffuser {
     E::DelayLine<Memory, 6> del;
     E::Context c;
     const float kap = 0.625f;
-    const float klp = 0.75f;
+    const float klp = ScaleCoefficient(0.75f);
     float lp = lp_decay_;
     while (size--) {
       float wet;
@@ -79,9 +80,9 @@ class Diffuser {
       c.WriteAllPass(ap2, -kap);
       c.Read(ap3 TAIL, kap);
       c.WriteAllPass(ap3, -kap);
-      c.Interpolate(ap4, 400.0f, LFO_1, 43.0f, kap);
+      c.Interpolate(ap4, 400.0f * kRateRatio, LFO_1, 43.0f * kRateRatio, kap);
       c.WriteAllPass(ap4, -kap);
-      c.Interpolate(del, 3070.0f, LFO_1, 340.0f, rt);
+      c.Interpolate(del, 3070.0f * kRateRatio, LFO_1, 340.0f * kRateRatio, rt);
       c.Lp(lp, klp);
       c.Read(dapa TAIL, -kap);
       c.WriteAllPass(dapa, kap);

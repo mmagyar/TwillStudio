@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
+
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
 
 namespace twill {
 
@@ -19,6 +24,28 @@ double bessel_i0(double x) {
   }
   return sum;
 }
+
+inline void convolve(const float* row, const float* x, float* out) {
+#ifdef TWILL_VITA_NEON
+  float32x4_t l = vdupq_n_f32(0), r = l;
+  for (int k = 0; k < 2 * Resampler::kHalfTaps; k += 4) {
+    const float32x4_t c = vld1q_f32(row + k);
+    const float32x4x2_t s = vld2q_f32(x + 2 * k);
+    l = vmlaq_f32(l, c, s.val[0]);
+    r = vmlaq_f32(r, c, s.val[1]);
+  }
+  const float32x2_t half = vpadd_f32(vadd_f32(vget_low_f32(l), vget_high_f32(l)), vadd_f32(vget_low_f32(r), vget_high_f32(r)));
+  vst1_f32(out, half);
+#else
+  float l = 0, r = 0;
+  for (int k = 0; k < 2 * Resampler::kHalfTaps; ++k) {
+    l += row[k] * x[2 * k];
+    r += row[k] * x[2 * k + 1];
+  }
+  out[0] = l;
+  out[1] = r;
+#endif
+}
 }  // namespace
 
 void Resampler::reset(int in_rate, int out_rate) {
@@ -30,9 +57,12 @@ void Resampler::reset(int in_rate, int out_rate) {
   const double cutoff = std::min(1.0, 1.0 / step_) * 0.91;
   const double beta = 8.0, norm = bessel_i0(beta);
   const int taps = 2 * kHalfTaps;
-  table_.assign(size_t(kPhases + 1) * size_t(taps), 0.0f);
-  for (int p = 0; p <= kPhases; ++p) {
-    const double frac = double(p) / kPhases;  // the output point, this far past input frame 0
+  const int places = out_rate_ / std::gcd(in_rate_, out_rate_);
+  exact_ = places <= kPhases;
+  phases_ = exact_ ? places : kPhases;
+  table_.assign(size_t(phases_ + 1) * size_t(taps), 0.0f);
+  for (int p = 0; p <= phases_; ++p) {
+    const double frac = double(p) / phases_;  // the output point, this far past input frame 0
     float* row = &table_[size_t(p) * size_t(taps)];
     double sum = 0;
     for (int k = 0; k < taps; ++k) {
@@ -52,29 +82,32 @@ void Resampler::reset(int in_rate, int out_rate) {
 }
 
 void Resampler::process(float* out, int frames, Pull pull, void* user) {
+  if (frames <= 0) return;
   const int taps = 2 * kHalfTaps;
+  // Each tap from base - (kHalfTaps - 1) to base + kHalfTaps must be in hand, up to the last point's
+  // (and a frame more: summing the steps may round it up past the next input frame).
+  const size_t need = size_t(pos_ + step_ * (frames - 1)) + size_t(kHalfTaps) + 2;
+  if (need > have_) {
+    const size_t n = (need - have_ + kChunk - 1) / kChunk * kChunk;
+    if ((have_ + n) * 2 > in_.size()) in_.resize((have_ + n) * 2 * 2, 0.0f);  // a very long block
+    pull(user, &in_[have_ * 2], int(n));
+    have_ += n;
+  }
   for (int i = 0; i < frames; ++i) {
     const size_t base = size_t(pos_);  // the input frame at or before the point
-    // Each tap from base - (kHalfTaps - 1) to base + kHalfTaps must be in hand.
-    while (base + size_t(kHalfTaps) >= have_) {
-      if ((have_ + kChunk) * 2 > in_.size()) in_.resize((have_ + kChunk) * 2 * 2, 0.0f);  // a very long block
-      pull(user, &in_[have_ * 2], kChunk);
-      have_ += size_t(kChunk);
-    }
-    const double f = (pos_ - double(base)) * kPhases;
-    const int p = std::min(kPhases - 1, int(f));
-    const float t = float(f - p);
-    const float* r0 = &table_[size_t(p) * size_t(taps)];
-    const float* r1 = r0 + taps;
+    const double f = (pos_ - double(base)) * phases_;
     const float* x = &in_[(base - size_t(kHalfTaps - 1)) * 2];
-    float l = 0, r = 0;
-    for (int k = 0; k < taps; ++k) {
-      const float c = r0[k] + (r1[k] - r0[k]) * t;
-      l += c * x[2 * k];
-      r += c * x[2 * k + 1];
+    if (exact_) {
+      convolve(&table_[size_t(f + 0.5) * size_t(taps)], x, out + 2 * i);
+    } else {
+      const int p = std::min(phases_ - 1, int(f));
+      const float t = float(f - p);
+      const float* r0 = &table_[size_t(p) * size_t(taps)];
+      const float* r1 = r0 + taps;
+      float row[2 * kHalfTaps];
+      for (int k = 0; k < taps; ++k) row[k] = r0[k] + (r1[k] - r0[k]) * t;
+      convolve(row, x, out + 2 * i);
     }
-    out[2 * i] = l;
-    out[2 * i + 1] = r;
     pos_ += step_;
   }
   // Drop what no tap will need again, keeping kHalfTaps frames of history.

@@ -205,6 +205,7 @@ class Platform {
   // start with the longer one unless the user chose otherwise: handhelds whose sound goes through
   // PipeWire (KNULLI on the TrimUI Brick Pro clicks a few times every 10 minutes at 512 frames).
   virtual bool prefers_long_audio_buffer() const { return false; }
+  virtual bool offers_engine_rates() const { return false; }
   // True where the system sets the buffer size for every app (sndstation's Audio page), so the app
   // offers no setting of its own.
   virtual bool system_sets_audio_buffer() const { return false; }

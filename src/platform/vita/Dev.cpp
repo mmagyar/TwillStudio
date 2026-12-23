@@ -200,12 +200,12 @@ void Controller::send_status(const unsigned char* request, bool accepted) {
   packet[25] = accepted;
   int n = std::snprintf(reinterpret_cast<char*>(packet + 26), sizeof packet - 26 - tag,
                         "play=%d bench=%d safe=%d tick=%d voices=%d workers=%d MHz=%d frames=%u blocks=%u "
-                        "render_us=%u last_us=%u helper_us=%u late=%u empty=%u preferred_safe=%d queued=%d audio_ok=%d build=%u confirmed=%d offset=%u update=%d",
+                        "render_us=%u last_us=%u helper_us=%u late=%u empty=%u preferred_safe=%d queued=%d audio_ok=%d build=%u confirmed=%d offset=%u update=%d engine_hz=%d",
                         e.playing(), app_.dev_benchmark || app_.benchmarking(),
                         app_.benchmarking() ? session.safe_audio() : audio.block_frames == 1024, int(e.position()), e.active_voices(), e.workers(),
                         scePowerGetArmClockFrequency(), played.load(), blocks.load(), render_us.load(), last_us.load(),
                         helper_us.load(), unsigned(e.late_blocks()), empty.load(), app_.safe_audio(), audio.queued_frames,
-                        app_.audio_ok(), build(), confirmed_, update_.offset(), update_.status());
+                        app_.audio_ok(), build(), confirmed_, update_.offset(), update_.status(), e.sample_rate());
   if (n <= 0 || unsigned(n) >= sizeof packet - 26 - tag) return;
   n += 26;
   crypto_auth_hmacsha256(packet + n, packet, n, key_);
@@ -301,7 +301,7 @@ bool Controller::apply(unsigned char command) {
         if (!engine.benchmark_ready() || audio.sample_rate != 48000 || audio.block_frames <= 0 ||
             target_ % audio.block_frames) return false;
       }
-      engine.limit_next_play(target_);
+      engine.limit_next_play(unsigned(uint64_t(target_) * unsigned(engine.sample_rate()) / 48000));
       first_frame_ = played.load();
       first_empty_ = empty.load();
       if (target_) {

@@ -14,14 +14,13 @@
 namespace twill {
 
 namespace {
-constexpr float kRate = 48000;
-constexpr int kChorusFrames = 4096;      // 85 ms
-constexpr int kDelayFrames = 48000 * 8;  // 8 s: a bar of 4/4 down to 30 BPM (longer ones are held to it)
+constexpr int kChorusFrames = 4096;  // 85 ms at 48 kHz
+constexpr int kDelaySeconds = 8;     // a bar of 4/4 down to 30 BPM (longer ones are held to it)
 
-void shelf_or_peak(float* b, float* a, int kind, float freq, float gain_db) {
+void shelf_or_peak(float* b, float* a, int kind, float freq, float gain_db, float rate) {
   // RBJ cookbook: kind 0 low shelf, 1 peak (Q 0.7), 2 high shelf.
   const float A = std::pow(10.0f, gain_db / 40);
-  const float w = 2 * 3.14159265f * freq / kRate;
+  const float w = 2 * 3.14159265f * freq / rate;
   const float cw = std::cos(w), sw = std::sin(w);
   float b0, b1, b2, a0, a1, a2;
   if (kind == 1) {
@@ -44,9 +43,18 @@ void shelf_or_peak(float* b, float* a, int kind, float freq, float gain_db) {
 }
 }  // namespace
 
+namespace {
+template <int Rate>
+struct ReverbPair {
+  ReverbT<clouds::FORMAT_32_BIT, Rate> clean;
+  ReverbT<clouds::FORMAT_12_BIT, Rate> lofi;
+};
+}
+
 struct Effects::Reverbs {
-  ReverbT<clouds::FORMAT_32_BIT> clean;
-  ReverbT<clouds::FORMAT_12_BIT> lofi;
+  ReverbPair<48000> at48;
+  ReverbPair<32000> at32;
+  ReverbPair<24000> at24;
   float clean_mem[16384];
   uint16_t lofi_mem[16384];
 };
@@ -66,19 +74,46 @@ void init_reverb(R& r, T* mem) {
 }
 }  // namespace
 
-Effects::Effects()
-    : chorus_buf_(size_t(kChorusFrames) * 2, 0.0f),
-      delay_buf_(size_t(kDelayFrames) * 3, 0.0f),
+template <int Hz>
+Effects::Rate Effects::make_rate() {
+  constexpr float hz = Hz;
+  const auto scaled = [](float at48) { return Hz == 48000 ? at48 : 1 - std::pow(1 - at48, 48000 / hz); };
+  const float ms10 = std::exp(-1.0f / (0.010f * hz));
+  const float ms100 = 1 - std::exp(-1.0f / (0.1f * hz));
+  const float ms5 = 1 - std::exp(-1.0f / (0.005f * hz));
+  return {hz, ms10, ms100, ms5, scaled(0.0005f), scaled(0.35f), Hz * kDelaySeconds};
+}
+
+Effects::Rate Effects::rate_for(int sample_rate) {
+  if (sample_rate == 24000) return make_rate<24000>();
+  if (sample_rate == 32000) return make_rate<32000>();
+  return make_rate<48000>();
+}
+
+template <typename Fn>
+void Effects::with_reverb(Fn&& fn) {
+  const auto pick = [&](auto& pair) {
+    if (reverb_lofi_) fn(pair.lofi, reverbs_->lofi_mem);
+    else fn(pair.clean, reverbs_->clean_mem);
+  };
+  if (rate_.hz == 48000) pick(reverbs_->at48);
+  else if (rate_.hz == 32000) pick(reverbs_->at32);
+  else pick(reverbs_->at24);
+}
+
+Effects::Effects(int sample_rate)
+    : rate_(rate_for(sample_rate)),
+      chorus_buf_(size_t(kChorusFrames) * 2, 0.0f),
+      delay_buf_(size_t(rate_.delay_frames) * 3, 0.0f),
       reverb_frames_(256 * 2, 0.0f) {
   void* mem = ::operator new(sizeof(Reverbs));
   std::memset(mem, 0, sizeof(Reverbs));
   reverbs_.reset(new (mem) Reverbs);
-  init_reverb(reverbs_->clean, reverbs_->clean_mem);
-  init_reverb(reverbs_->lofi, reverbs_->lofi_mem);
+  with_reverb([](auto& r, auto* mem) { init_reverb(r, mem); });
   std::fill(std::begin(lim_need_), std::end(lim_need_), 1.0f);
   std::fill(std::begin(lim_hold_), std::end(lim_hold_), 1.0f);
   chorus_quiet_ = kChorusFrames + 1;
-  reverb_quiet_ = 48000;
+  reverb_quiet_ = int(rate_.hz);
 }
 
 Effects::~Effects() = default;
@@ -90,7 +125,7 @@ void Effects::update_eq(const MixSettings& m) {
     if (g[i] == eq_gains_[i]) continue;
     eq_gains_[i] = g[i];
     float b[3], a[2];
-    shelf_or_peak(b, a, i, freq[i], g[i] * 12);
+    shelf_or_peak(b, a, i, freq[i], g[i] * 12, rate_.hz);
     eq_[i].b0 = b[0], eq_[i].b1 = b[1], eq_[i].b2 = b[2], eq_[i].a1 = a[0], eq_[i].a2 = a[1];
   }
 }
@@ -131,8 +166,8 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
   const float slope = 1 - 1 / comp_ratio(m.comp_ratio);
   // Makeup: half the reduction a full-scale signal would get, so it doesn't just get quieter.
   const float makeup = -threshold * slope * 0.5f;
-  const float attack = std::exp(-1.0f / (0.010f * 48000));
-  const float release = std::exp(-1.0f / (comp_release_seconds(m.comp_release) * 48000));
+  const float attack = rate_.comp_attack;
+  const float release = std::exp(-1.0f / (comp_release_seconds(m.comp_release) * rate_.hz));
   // A peak envelope (instant up, falling at the release rate) sets the target reduction; the
   // reduction then rises towards it over the attack time and follows the envelope down.
   float gr = comp_gr_db_, env = comp_env_;
@@ -162,8 +197,8 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
 
 void Effects::master_out(const MixSettings& m, float* io, int n, float boost) {
   constexpr int L = kLimiterDelay;
-  const float release = 1 - std::exp(-1.0f / (0.1f * kRate));     // 100 ms
-  const float level_glide = 1 - std::exp(-1.0f / (0.005f * kRate));  // 5 ms
+  const float release = rate_.limiter_release;
+  const float level_glide = rate_.level_glide;
   const float target = m.master * boost;
   if (master_gain_ < 0) master_gain_ = target;
   if (unity_history_ && master_gain_ == 1 && target == 1 && m.limiter && n <= L) {
@@ -315,14 +350,15 @@ bool silent(const float* x, int n) {
 
 bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, int frames, int grids) {
   if (m.eq_low != 0 || m.eq_mid != 0 || m.eq_high != 0 || m.comp_threshold > 0 ||
-      chorus_quiet_ <= kChorusFrames || reverb_quiet_ < 48000 || reverb_lofi_ != m.reverb_lofi ||
+      chorus_quiet_ <= kChorusFrames || reverb_quiet_ < int(rate_.hz) || reverb_lofi_ != m.reverb_lofi ||
       (!delay_pristine_ && !delay_asleep_)) return false;
+  const int kDelayFrames = rate_.delay_frames;
   const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
-  const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * kRate);
+  const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * rate_.hz);
   if (delay_time_ <= 0) delay_time_ = target;
   if (target != delay_time_) return false;
   comp_gr_db_ = 0;
-  const float step = (0.1f + m.chorus_rate * 2.9f) / kRate * float(frames);
+  const float step = (0.1f + m.chorus_rate * 2.9f) / rate_.hz * float(frames);
   for (int i = 0; i < grids; ++i) {
     chorus_phase_ += step;
     if (chorus_phase_ >= 1.0f) chorus_phase_ -= 1.0f;
@@ -334,7 +370,8 @@ bool Effects::advance_dry(const MixSettings& m, float tempo, float bar_beats, in
   }
   chorus_quiet_ = std::min(chorus_quiet_ + frames * grids, 1 << 30);
   chorus_pos_ = (chorus_pos_ + frames * grids) % kChorusFrames;
-  delay_pos_ = (delay_pos_ + frames * grids) % kDelayFrames;
+  delay_pos_ += frames * grids;
+  while (delay_pos_ >= kDelayFrames) delay_pos_ -= kDelayFrames;
   return true;
 }
 
@@ -347,8 +384,8 @@ void Effects::process(const MixSettings& m, float tempo, const float* chorus_in,
 
 int Effects::sounding(const float* chorus_in, const float* delay_in, const float* reverb_in, int n) const {
   return int(chorus_quiet_ <= kChorusFrames || !silent(chorus_in, n)) +
-         int((!delay_pristine_ && delay_quiet_ <= kDelayFrames) || !silent(delay_in, n)) +
-         int(reverb_quiet_ < 48000 || !silent(reverb_in, n));
+         int((!delay_pristine_ && delay_quiet_ <= rate_.delay_frames) || !silent(delay_in, n)) +
+         int(reverb_quiet_ < int(rate_.hz) || !silent(reverb_in, n));
 }
 
 void Effects::add_returns(const float* chorus, const float* delay, const float* reverb, float* out, int n) {
@@ -378,7 +415,8 @@ bool Effects::add_chorus(const MixSettings& m, const float* chorus_in, float* ou
   {
     const float rate_hz = 0.1f + m.chorus_rate * 2.9f;
     const float depth = 2 + m.chorus_depth * 10;  // ms
-    const float step = rate_hz / kRate;
+    const float step = rate_hz / rate_.hz;
+    const float frames_per_ms = rate_.hz / 1000;
     chorus_quiet_ = silent(chorus_in, n) ? std::min(chorus_quiet_ + n, 1 << 30) : 0;
     if (chorus_quiet_ > kChorusFrames + n) {
       // Asleep: the ring holds only silence. Keep time moving, so waking up sounds the same.
@@ -401,7 +439,7 @@ bool Effects::add_chorus(const MixSettings& m, const float* chorus_in, float* ou
         const float32x4_t sweep = {s, c, -s, -c};
         auto one = vdupq_n_f32(1);
         auto ms = vmlaq_n_f32(vdupq_n_f32(12), vaddq_f32(one, sweep), depth * 0.5f);
-        auto pos = vmlsq_n_f32(vdupq_n_f32(float(chorus_pos_)), ms, kRate / 1000);
+        auto pos = vmlsq_n_f32(vdupq_n_f32(float(chorus_pos_)), ms, frames_per_ms);
         auto wrap = vcltq_f32(pos, vdupq_n_f32(0));
         pos = vaddq_f32(pos, vbslq_f32(wrap, vdupq_n_f32(kChorusFrames), vdupq_n_f32(0)));
         auto indices = vcvtq_s32_f32(pos);
@@ -422,7 +460,7 @@ bool Effects::add_chorus(const MixSettings& m, const float* chorus_in, float* ou
           float wet = 0;
           for (int tap = 0; tap < 2; ++tap) {
             const float d_ms = 12 + depth * 0.5f * (1 + sweep[ch * 2 + tap]);
-            float rp = float(chorus_pos_) - d_ms * (kRate / 1000);
+            float rp = float(chorus_pos_) - d_ms * frames_per_ms;
             if (rp < 0) rp += kChorusFrames;
             int i0 = int(rp);
             const float f = rp - float(i0);
@@ -445,14 +483,20 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
   // centre; from the second they ping-pong, left then right, as far apart as the width says (0: all
   // in the centre, 1: hard left and right), each panned at constant power.
   {
+    const int kDelayFrames = rate_.delay_frames;
+    const float glide = rate_.delay_glide, damping = rate_.delay_damping;
+    const auto skip = [&] {
+      delay_pos_ += n;
+      while (delay_pos_ >= kDelayFrames) delay_pos_ -= kDelayFrames;
+    };
     const float beats = delay_division_beats(delay_division(m.delay_time), bar_beats);
-    const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * kRate);
+    const float target = std::min(float(kDelayFrames - 2), beats * 60.0f / std::max(20.0f, tempo) * rate_.hz);
     if (delay_time_ <= 0) delay_time_ = target;
     const float fb = m.delay_feedback * 0.9f;
     const bool in_silent = silent(delay_in, n);
     if (!in_silent) delay_pristine_ = false;
     if (delay_pristine_ && delay_time_ == target && delay_quiet_ <= kDelayFrames) {
-      delay_pos_ = (delay_pos_ + n) % kDelayFrames;
+      skip();
       delay_quiet_ += n;
       return false;
     } else if (in_silent && delay_quiet_ > kDelayFrames) {
@@ -460,8 +504,8 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
         delay_lp_[0] = delay_lp_[1] = delay_lp_[2] = 0;  // on the audio thread, and it can't be heard)
         delay_asleep_ = true;
       }
-      if (target != delay_time_) delay_time_ += (target - delay_time_) * (1 - std::pow(1 - 0.0005f, float(n)));
-      delay_pos_ = (delay_pos_ + n) % kDelayFrames;
+      if (target != delay_time_) delay_time_ += (target - delay_time_) * (1 - std::pow(1 - glide, float(n)));
+      skip();
       return false;
     } else {
       delay_asleep_ = false;
@@ -471,7 +515,7 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
       const float mid = 0.5f * (ct + st), side = 0.5f * (ct - st);  // an echo on the left: ct left, st right
       constexpr float kCentre = 0.70710678f;
       for (int i = 0; i < n; ++i) {
-        delay_time_ += (target - delay_time_) * 0.0005f;
+        delay_time_ += (target - delay_time_) * glide;
         // In double: as a float, a position just short of the ring's end can round up to the end
         // itself, and the read then goes past the ring.
         double rp = double(delay_pos_) - double(delay_time_);
@@ -486,13 +530,13 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
         auto b = load(delay_buf_.data() + 3 * i1);
         auto tap = vmlaq_n_f32(vmulq_n_f32(a, 1 - f), b, f);
         auto last = load(delay_lp_);
-        auto lp = vmlaq_n_f32(last, vsubq_f32(tap, last), 0.35f);
+        auto lp = vmlaq_n_f32(last, vsubq_f32(tap, last), damping);
         vst1_f32(delay_lp_, vget_low_f32(lp));
         delay_lp_[2] = lp[2];
 #else
         float tap[3];  // centre, left, right
         for (int ch = 0; ch < 3; ++ch) tap[ch] = delay_buf_[size_t(3 * i0 + ch)] * (1 - f) + delay_buf_[size_t(3 * i1 + ch)] * f;
-        for (int ch = 0; ch < 3; ++ch) delay_lp_[ch] += (tap[ch] - delay_lp_[ch]) * 0.35f;
+        for (int ch = 0; ch < 3; ++ch) delay_lp_[ch] += (tap[ch] - delay_lp_[ch]) * damping;
 #endif
         // The input (mono sum) makes the first echo; that feeds the left, and each side the other.
         const float wc = 0.5f * (delay_in[2 * i] + delay_in[2 * i + 1]);
@@ -517,20 +561,17 @@ bool Effects::add_reverb(const MixSettings& m, const float* reverb_in, float* ou
   {
     if (m.reverb_lofi != reverb_lofi_) {  // the other one starts empty, not with an old tail
       reverb_lofi_ = m.reverb_lofi;
-      if (reverb_lofi_) init_reverb(reverbs_->lofi, reverbs_->lofi_mem);
-      else init_reverb(reverbs_->clean, reverbs_->clean_mem);
+      with_reverb([](auto& r, auto* mem) { init_reverb(r, mem); });
     }
     if (!silent(reverb_in, n)) reverb_quiet_ = 0;
-    if (reverb_quiet_ < 48000) {
+    if (reverb_quiet_ < int(rate_.hz)) {
       clouds::FloatFrame* frames = reinterpret_cast<clouds::FloatFrame*>(reverb_frames_.data());
       for (int i = 0; i < n; ++i) frames[i] = clouds::FloatFrame{reverb_in[2 * i], reverb_in[2 * i + 1]};
-      auto run = [&](auto& r) {
+      with_reverb([&](auto& r, auto*) {
         r.set_time(0.5f + m.reverb_size * 0.48f);
         r.set_lp(0.3f + m.reverb_tone * 0.6f);
         r.Process(frames, size_t(n));
-      };
-      if (reverb_lofi_) run(reverbs_->lofi);
-      else run(reverbs_->clean);
+      });
       float loudest = 0;
       int i = 0;
 #ifdef TWILL_VITA_NEON

@@ -136,7 +136,7 @@ class SyntheticSnareDrum {
       // leaving Q40's collector and resetting all oscillators allow some
       // intermodulation.
       float reset_noise = 0.0f;
-      float reset_noise_amount = (0.125f - f0) * 8.0f;
+      float reset_noise_amount = (0.125f - f0 * kRateRatio) * 8.0f;
       CONSTRAIN(reset_noise_amount, 0.0f, 1.0f);
       reset_noise_amount *= reset_noise_amount;
       reset_noise_amount *= fm_amount;
@@ -169,7 +169,7 @@ class SyntheticSnareDrum {
       drum *= drum_amplitude_ * drum_level;
       drum = drum_lp_.Process<stmlib::FILTER_MODE_LOW_PASS>(drum);
       
-      float noise = stmlib::Random::GetFloat();
+      float noise = ScaleNoise(stmlib::Random::GetFloat());
       float snare = snare_lp_.Process<stmlib::FILTER_MODE_LOW_PASS>(noise);
       snare = snare_hp_.Process<stmlib::FILTER_MODE_HIGH_PASS>(snare);
       snare = (snare + 0.1f) * (snare_amplitude_ + fm_) * snare_level;

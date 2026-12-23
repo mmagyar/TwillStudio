@@ -117,13 +117,13 @@ void SAMSpeechSynth::Render(
     float* excitation,
     float* output,
     size_t size) {
-  if (frequency >= 0.0625f) {
-    frequency = 0.0625f;
+  if (frequency >= 0.0625f * kPeriodRatio) {
+    frequency = 0.0625f * kPeriodRatio;
   }
   
   if (consonant) {
     consonant_samples_ = kSampleRate * 0.05f;
-    int r = (vowel + 3.0f * frequency + 7.0f * formant_shift) * 8.0f;
+    int r = (vowel + 3.0f * kRateRatio * frequency + 7.0f * formant_shift) * 8.0f;
     consonant_index_ = (r % kSAMNumConsonants);
   }
   consonant_samples_ -= min(consonant_samples_, size);
