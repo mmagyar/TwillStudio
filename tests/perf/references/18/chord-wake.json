@@ -8,15 +8,15 @@
     "compared_frames": "frame"
   },
   "inputs": {
-    "chord_wake_adapter": "sha256:ad193f24195af20156a4e3bb7ff8843869dcc71de4569655c7ff100329269d27"
+    "chord_wake_adapter": "sha256:77118386efb49689d19b02f14c79d7e6a04dd2fd4fd61a25d7730053a9fb02b8"
   },
   "limits": {
-    "chord_wakes": 72,
-    "compared_frames": 199296
+    "chord_wakes": 144,
+    "compared_frames": 393216
   },
-  "output_digest": "sha256:d218fa2e651316f6fbf2a5bbec0848490c037d4f085da4a75e57451ce6946361",
+  "output_digest": "sha256:0d595be16e85f926cc0a7eb4f63413a1d99fc1b4f66f73d25660b26c712d2d80",
   "provenance": {
-    "revision": "c72f543defbcd395c6de767729b8862f43b8200a",
+    "revision": "18c349b3717a8f71d90ece4f5864d09d91c5f141",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }
