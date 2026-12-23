@@ -124,6 +124,7 @@ float kit_decay_seconds(float v);
 // The master compressor's settings in real units.
 float comp_threshold_db(float v);  // 0 .. -40
 float comp_ratio(float v);         // 1.5 .. 10
+float comp_makeup_db(float threshold, float ratio);
 float comp_release_seconds(float v);    // 0-1 to 1 ms - 10 s
 
 struct ParamLock {

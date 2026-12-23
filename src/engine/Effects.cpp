@@ -15,8 +15,7 @@ namespace twill {
 
 namespace {
 constexpr int kChorusFrames = 4096;  // 85 ms at 48 kHz
-constexpr float kInaudibleReturn = 3.1623e-5f;
-constexpr int kDelaySeconds = 8;    // a bar of 4/4 down to 30 BPM (longer ones are held to it)
+constexpr int kDelaySeconds = 8;     // a bar of 4/4 down to 30 BPM (longer ones are held to it)
 
 #ifdef TWILL_VITA_NEON
 float gain_to_db(float x) {
@@ -208,7 +207,7 @@ void Effects::master_compressor(const MixSettings& m, float* io, int n) {
   const float threshold = comp_threshold_db(m.comp_threshold);
   const float slope = 1 - 1 / comp_ratio(m.comp_ratio);
   // Makeup: half the reduction a full-scale signal would get, so it doesn't just get quieter.
-  const float makeup = -threshold * slope * 0.5f;
+  const float makeup = comp_makeup_db(m.comp_threshold, m.comp_ratio);
   const float attack = rate_.comp_attack;
   const float release = std::exp(-1.0f / (comp_release_seconds(m.comp_release) * rate_.hz));
   // A peak envelope (instant up, falling at the release rate) sets the target reduction; the
@@ -595,7 +594,7 @@ bool Effects::add_delay(const MixSettings& m, float tempo, const float* delay_in
         out[2 * i + 1] += tap[0] * kCentre + mid * sum - side * diff;
         if (++delay_pos_ == kDelayFrames) delay_pos_ = 0;
       }
-      delay_quiet_ = loudest < kInaudibleReturn ? std::min(delay_quiet_ + n, 1 << 30) : 0;
+      delay_quiet_ = loudest < inaudible_return_ ? std::min(delay_quiet_ + n, 1 << 30) : 0;
     }
   }
   return true;
@@ -633,7 +632,7 @@ bool Effects::add_reverb(const MixSettings& m, const float* reverb_in, float* ou
         out[2 * i + 1] += frames[i].r;
         loudest = std::max(loudest, std::max(std::fabs(frames[i].l), std::fabs(frames[i].r)));
       }
-      if (loudest < kInaudibleReturn) reverb_quiet_ += n;
+      if (loudest < inaudible_return_) reverb_quiet_ += n;
       else reverb_quiet_ = 0;
       return true;
     }

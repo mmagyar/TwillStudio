@@ -119,6 +119,7 @@ struct Snapshot {
   bool loop = false;
   Tick loop_start = 0, loop_end = 0;
   MixSettings mix;
+  float loudest_master_gain = 1;
   std::vector<SnapClip> clips;    // placements point into this; never resized after building
   std::vector<SnapTrack> tracks;
 };

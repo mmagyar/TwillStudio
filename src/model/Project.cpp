@@ -216,6 +216,9 @@ std::string voices_label(int voices) { return voices == 0 ? "Legato" : std::to_s
 
 float comp_threshold_db(float v) { return -40.0f * std::min(1.0f, std::max(0.0f, v)); }
 float comp_ratio(float v) { return 1.5f + 8.5f * std::min(1.0f, std::max(0.0f, v)); }
+float comp_makeup_db(float threshold, float ratio) {
+  return -comp_threshold_db(threshold) * (1 - 1 / comp_ratio(ratio)) * 0.5f;
+}
 float comp_release_seconds(float v) { return 0.03f * std::pow(1.0f / 0.03f, std::min(1.0f, std::max(0.0f, v))); }
 
 float kit_decay_seconds(float v) {

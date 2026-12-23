@@ -311,6 +311,8 @@ fixed-size arrays with the UI. Instead:
   tail has died away (the chorus after its 85 ms ring, the delay once its echoes have stayed below
   -90 dB for one delay time, the reverb half a second after it falls below -90 dB) and wakes with the next block sent;
   a voice that stays below -90 dB after the track's level for 25 ms, and whose envelope can't bring it back above -70 dB,
+  (the EQ, compressor makeup, master and output boost, at their loudest with automation, lower the -70 dB limit by all
+  they add and the -90 dB limits by what they add beyond 12 dB)
   ends if released and stops rendering if held;
   a sample voice reads a run of frames with no edge, loop point or crossfade in reach without the
   per-frame checks; the envelope ramp has no divide; a track with no sends skips the send mixing.

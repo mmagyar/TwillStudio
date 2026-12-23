@@ -540,6 +540,7 @@ class Engine {
   std::unique_ptr<Effects> effects_;
   bool master_bypass_ = false;
   std::atomic<float> output_boost_{1.0f};
+  float post_gain_ = 1, excess_gain_ = 1;
   const SampleData* preview_ = nullptr;
   int preview_pos_ = 0;
   double preview_at_ = 0;

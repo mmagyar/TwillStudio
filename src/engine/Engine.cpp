@@ -39,6 +39,8 @@ constexpr float kAudibleTail = 0.03f;  // -30 dB
 constexpr float kInaudibleLevel = 3.1623e-5f;
 constexpr float kDecayedCeiling = 3.1623e-4f;
 constexpr float kHighestResonanceGain = 20;
+constexpr float kPostGainRoom = 3.9811f;
+constexpr float kLastBit = 1.0f / 32768;
 
 inline uint32_t hash_u32(uint32_t h, uint32_t v) {
   h ^= v;
@@ -994,7 +996,6 @@ void Engine::schedule_track(int ti, double t0, double t1, double tps) {
 void Engine::release(Voice& v, uint64_t at) {
   v.gate = 0;
   v.settled = 0;
-  v.asleep = false;
   v.released = at;
   if (v.instrument == InstrumentType::Macro) v.synth.note_off();
   v.env.gate_off();
@@ -1376,8 +1377,7 @@ void Engine::collect_mix_tiles(float* peaks, int& active) {
 bool Engine::span_sends() const {
   for (int k = 0; k < n_jobs_; ++k) {
     const VoiceOut* rows = &job_out_[size_t(k) * batch_size_];
-    if (rows->tl < 0) continue;
-    const int checked = mixer_moves(rows->tl) ? batch_size_ : 1;
+    const int checked = rows->tl < 0 || mixer_moves(rows->tl) ? batch_size_ : 1;
     if (std::any_of(rows, rows + checked, [](const VoiceOut& row) { return row.tl >= 0 && row.sends; })) return true;
   }
   return false;
@@ -1611,7 +1611,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
 bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending) const {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
-  float ceiling = (uses_adsr ? v.env.loudest_level() : v.synth.loudest_gate_gain()) * v.gain * t.loudest_level;
+  float ceiling = (uses_adsr ? v.env.loudest_level() : v.synth.loudest_gate_gain()) * v.gain * t.loudest_level * post_gain_;
   const float drive = ending && t.drive_moves ? 1 : pc.tone.drive;
   if (drive > 0.001f) ceiling *= 1 + 9 * drive;
   if (pc.tone.filter != FilterType::Off) {
@@ -1623,7 +1623,7 @@ bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending) const
 
 void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at) {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
-  const bool inaudible = peak * v.gain * t.loudest_level < kInaudibleLevel;
+  const bool inaudible = peak <= kLastBit || peak * v.gain * t.loudest_level * excess_gain_ < kInaudibleLevel;
   v.settled = inaudible ? v.settled + 1 : 0;
   if (v.gate > 0) {
     v.gate -= n;
@@ -1632,7 +1632,7 @@ void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, u
     else if (v.instrument == InstrumentType::Macro) v.asleep = v.settled > settle_blocks_ && decayed(v, pc, false);
     return;
   }
-  v.quiet = inaudible || peak < kQuietLevel ? v.quiet + 1 : 0;
+  v.quiet = inaudible || (excess_gain_ <= 1 && peak < kQuietLevel) ? v.quiet + 1 : 0;
   bool finished = v.settled > settle_blocks_ && decayed(v, pc, true);
   if (v.instrument == InstrumentType::Sampler) finished |= v.done || v.env.idle();
   else if (pc.tone.amp_mode == 1) finished |= v.env.idle();
@@ -1750,9 +1750,9 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     }
     if (gains_move && j > first) set_gains(j);
     const uint64_t voice_clock = clock_ + uint64_t(j * n);
-    if (v.asleep && (v.cut_left > 0 || (decayed(v, pc, false) && v.params.engine == macro.engine))) {
+    if (v.asleep && (v.cut_left > 0 || !grid_start ||
+                     (v.gate > 0 && decayed(v, pc, false) && v.params.engine == macro.engine))) {
       out.tl = -1;
-      out.sends = send_c != 0 || send_d != 0 || send_r != 0;
       v.last_peak = 0;
       if (v.cut_left > 0) {
         v.track = -1;
@@ -1762,8 +1762,10 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
         v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
         if (tone.amp_mode == 1) v.env.advance(tone, kSubBlock, float(sample_rate_));
       }
-      v.gate -= n;
-      if (v.gate <= 0) release(v, voice_clock);
+      if (v.gate > 0) {
+        v.gate -= n;
+        if (v.gate <= 0) release(v, voice_clock);
+      }
       continue;
     }
     if (v.asleep) {
@@ -2756,6 +2758,9 @@ void Engine::render_block(float* out, int frames, int64_t wall_us) {
     return;
   }
 
+  post_gain_ = std::max(1.0f, snap_->loudest_master_gain * output_boost_.load(std::memory_order_relaxed));
+  excess_gain_ = std::max(1.0f, post_gain_ / kPostGainRoom);
+  effects_->set_excess_gain(excess_gain_);
   const bool playing = playing_.load();
   const double tps = tempo() * kTicksPerQuarter / (60.0 * sample_rate_);
   const float glide_step = glide_step_;
