@@ -43,21 +43,6 @@ inline Four cubic(int16x4_t a, int16x4_t b, int16x4_t c, int16x4_t d, Four f) {
   return ((t * f - (w + t)) * f + slope) * f + xf;
 }
 
-
-inline Four cubic3(int16x4_t a, int16x4_t b, int16x4_t c, Four f) {
-  int16x4_t m = a, x = b, y = c, z;
-  asm volatile(
-      "vtrn.16 %P0, %P1\n\t"
-      "vtrn.16 %P2, %P3\n\t"
-      "vtrn.32 %P0, %P2\n\t"
-      "vtrn.32 %P1, %P3"
-      : "+w"(m), "+w"(x), "+w"(y), "=&w"(z));
-  auto slope = vsub_s16(y, m), v = vshl_n_s16(vsub_s16(x, y), 1);
-  auto w = vadd_s16(slope, v), t = vadd_s16(vadd_s16(w, v), vsub_s16(z, x));
-  auto half = [](int16x4_t q) { return Four(vcvtq_n_f32_s32(vmovl_s16(q), 1)); };
-  return ((half(t) * f - half(vadd_s16(w, t))) * f + half(slope)) * f + Four(vcvtq_f32_s32(vmovl_s16(x)));
-}
-
 inline float32x4_t scaled_cubic(int16x4_t m, int16x4_t x, int16x4_t y, int16x4_t z, float32x4_t f) {
   const float32x2_t scale_half = {1.0f / 32767.0f, 0.5f};
   auto floats = [&](int16x4_t t) { return vmulq_lane_f32(vcvtq_f32_s32(vmovl_s16(t)), scale_half, 0); };

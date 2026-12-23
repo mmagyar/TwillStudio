@@ -181,6 +181,12 @@ class Effects {
   const Rate rate_;
   static constexpr float kInaudibleReturn = 3.1623e-5f;
   float inaudible_return_ = kInaudibleReturn;
+  struct CompressorCurve {
+    float set_threshold = -1, set_ratio = -1, set_release = -1;
+    float threshold = 0, slope = 0, makeup = 0, release = 0, below_env = 0, makeup_gain = 1;
+  };
+  CompressorCurve compressor_curve(const MixSettings& m) const;
+  CompressorCurve comp_;
   float comp_gr_db_ = 0;  // current gain reduction, dB (positive)
   // Master level and limiter.
   float master_gain_ = -1;                 // smoothed; -1 until the first block

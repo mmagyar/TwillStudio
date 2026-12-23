@@ -10,52 +10,14 @@ struct WaveState {
   neon::Four fx, fy, fz, held_gain, held_cutoff;
   const int16_t* corners[8][4];
   bool same;
-  bool uniform = true;
+  bool blended = false, shared = false;
+  static constexpr int kWaveLength = 132;
+  alignas(16) float blend[4][kWaveLength];
 };
 }
 
 namespace plaits {
 using WaveFour = twill::neon::Four;
-
-template <int count, bool Same>
-__attribute__((noinline)) static void render_uniform_waves(
-    const int16_t* const bases[8], WaveFour& phase, const WaveFour& freq,
-    const WaveFour& fx, const WaveFour& fy, const WaveFour& fz, WaveFour* mix_out) {
-  WaveFour ph = phase;
-  constexpr int last = count - 1;
-  for (size_t j = 0; j < kBlockSize; ++j) {
-    ph = ph + freq;
-    ph = ph - ph.trunc();
-    WaveFour p = ph * 128.0f;
-    int32x4_t ii = vcvtq_s32_f32(p.v);
-    WaveFour f = p - WaveFour(vcvtq_f32_s32(ii));
-    const int idx0 = vgetq_lane_s32(ii, 0);
-    const int idx1 = vgetq_lane_s32(ii, 1);
-    const int idx2 = vgetq_lane_s32(ii, count > 2 ? 2 : last);
-    auto load_wave = [&](const int16_t* base) {
-      int16x4_t a = vld1_s16(base + idx0);
-      int16x4_t b = vld1_s16(base + idx1);
-      int16x4_t c = vld1_s16(base + idx2);
-      if constexpr (count > 3) {
-        int16x4_t d = vld1_s16(base + vgetq_lane_s32(ii, 3));
-        return twill::neon::cubic<true>(a, b, c, d, f);
-      } else {
-        return twill::neon::cubic3(a, b, c, f);
-      }
-    };
-    auto plane = [&](int offset) {
-      WaveFour u = load_wave(bases[offset + 0]);
-      u = u + (load_wave(bases[offset + 1]) - u) * fx;
-      WaveFour v = load_wave(bases[offset + 2]);
-      v = v + (load_wave(bases[offset + 3]) - v) * fx;
-      return u + (v - u) * fy;
-    };
-    WaveFour mix = plane(0);
-    if constexpr (!Same) mix = mix + (plane(4) - mix) * fz;
-    mix_out[j] = mix;
-  }
-  phase = ph;
-}
 
 template <bool Factory>
 __attribute__((always_inline)) static inline WaveFour render_corner3(
@@ -192,46 +154,54 @@ struct WaveGroup : twill::WaveState {
       held_gain = wave_gain;
       held_cutoff = cutoff;
       cached = true;
+      blended = false;
     }
     F samples[kBlockSize];
-    auto render_cached = [&](auto same_tag) {
-      constexpr bool Same = decltype(same_tag)::value;
-      if (uniform) {
-        const int16_t* bases[8];
-        for (int c = 0; c < 8; ++c) bases[c] = corners[c][0];
-        render_uniform_waves<count, Same>(bases, phase, freq, fx, fy, fz, samples);
-        for (size_t j = 0; j < kBlockSize; ++j) {
-          F mix = samples[j];
-          diff = diff + cutoff * ((mix - prev) - diff);
-          prev = mix;
-          samples[j] = diff * wave_gain;
-        }
-      } else {
-        for (size_t j = 0; j < kBlockSize; ++j) {
-          phase = phase + freq;
-          phase = phase - phase.trunc();
-          F p = phase * 128.0f, index = p.trunc(), f = p - index;
-          auto wave = [&](int offset, int n) {
-            auto ptr = [&](int k) { return corners[offset + n][k] + int(index[k]); };
-            return twill::neon::cubic<true>(vld1_s16(ptr(0)), vld1_s16(ptr(1)),
-                                            vld1_s16(ptr(2)), vld1_s16(ptr(last)), f);
-          };
-          auto plane = [&](int offset) {
-            F a = wave(offset, 0), b = wave(offset, 1), c = wave(offset, 2), d = wave(offset, 3);
-            F u = a + (b - a) * fx, v = c + (d - c) * fx;
-            return u + (v - u) * fy;
-          };
-          F mix = plane(0);
-          if constexpr (!Same) mix = mix + (plane(4) - mix) * fz;
-          diff = diff + cutoff * ((mix - prev) - diff);
-          prev = mix;
-          samples[j] = diff * wave_gain;
+    auto blend_waves = [&] {
+      shared = true;
+      for (int k = 1; k < count; ++k) {
+        shared &= fx[k] == fx[0] && fy[k] == fy[0] && (same || fz[k] == fz[0]);
+        for (int c = 0; c < 8; ++c) shared &= corners[c][k] == corners[c][0];
+      }
+      for (int k = 0; k < (shared ? 1 : count); ++k) {
+        const float x1 = fx[k], y1 = fy[k], z1 = same ? 0 : fz[k];
+        const float w[8] = {(1 - x1) * (1 - y1) * (1 - z1), x1 * (1 - y1) * (1 - z1), (1 - x1) * y1 * (1 - z1),
+                            x1 * y1 * (1 - z1), (1 - x1) * (1 - y1) * z1, x1 * (1 - y1) * z1, (1 - x1) * y1 * z1,
+                            x1 * y1 * z1};
+        for (int at = 0; at < kWaveLength; at += 4) {
+          float32x4_t sum = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(corners[0][k] + at))), w[0]);
+          for (int c = 1; c < (same ? 4 : 8); ++c)
+            sum = vmlaq_n_f32(sum, vcvtq_f32_s32(vmovl_s16(vld1_s16(corners[c][k] + at))), w[c]);
+          vst1q_f32(blend[k] + at, sum);
         }
       }
+      blended = true;
     };
-    if (reuse && steady && factory) {
-      if (same) render_cached(std::integral_constant<bool, true>{});
-      else render_cached(std::integral_constant<bool, false>{});
+    auto render_blended = [&] {
+      if (!blended) blend_waves();
+      const float* wave[4];
+      for (int k = 0; k < 4; ++k) wave[k] = blend[shared ? 0 : std::min(k, last)];
+      for (size_t j = 0; j < kBlockSize; ++j) {
+        phase = phase + freq;
+        phase = phase - phase.trunc();
+        F p = phase * 128.0f;
+        int32x4_t ii = vcvtq_s32_f32(p.v);
+        F f = p - F(vcvtq_f32_s32(ii));
+        auto ab = vtrnq_f32(vld1q_f32(wave[0] + vgetq_lane_s32(ii, 0)), vld1q_f32(wave[1] + vgetq_lane_s32(ii, 1)));
+        auto cd = vtrnq_f32(vld1q_f32(wave[2] + vgetq_lane_s32(ii, 2)), vld1q_f32(wave[3] + vgetq_lane_s32(ii, last)));
+        F xm1(vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0])));
+        F x0(vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1])));
+        F x1(vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0])));
+        F x2(vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1])));
+        F c = (x1 - xm1) * 0.5f, v = x0 - x1, w = c + v, a = w + v + (x2 - x0) * 0.5f, b = w + a;
+        F mix = ((a * f - b) * f + c) * f + x0;
+        diff = diff + cutoff * ((mix - prev) - diff);
+        prev = mix;
+        samples[j] = diff * wave_gain;
+      }
+    };
+    if (reuse && steady) {
+      render_blended();
     } else {
       auto general = [&](auto factory_tag) {
         constexpr bool Factory = decltype(factory_tag)::value;
@@ -324,32 +294,20 @@ struct WaveGroup : twill::WaveState {
       };
       if (factory) general(std::true_type{});
       else general(std::false_type{});
-      if (cached) {
-        uniform = true;
-        for (int c = 0; c < 8; ++c)
-          for (int k = 1; k < count; ++k) uniform &= corners[c][k] == corners[c][0];
-      }
     }
-    auto filter = [&](LowPassGate** gates) {
-      return Filter{gather([&](int i) { return gates[i]->filter_.band_state(); }),
-                    gather([&](int i) { return gates[i]->filter_.low_state(); })};
-    };
-    Filter primary = filter(main), other = filter(aux);
+    Filter primary{gather([&](int i) { return main[i]->filter_.band_state(); }),
+                   gather([&](int i) { return main[i]->filter_.low_state(); })};
     F g = gather([&](int i) { return main[i]->filter_.g(); });
     F r = gather([&](int i) { return main[i]->filter_.r(); });
     F h = gather([&](int i) { return main[i]->filter_.h(); });
     F gain = gather([&](int i) { return main[i]->previous_gain_; });
-    F alt = gather([&](int i) { return aux[i]->previous_gain_; });
     F dg = gather([&](int i) { return gain_delta[i]; });
-    F da = gather([&](int i) { return aux_delta[i]; });
     float32x4_t largest = vdupq_n_f32(0);
     float32x4_t slice[4];
     for (size_t j = 0; j < kBlockSize; ++j) {
       gain = gain + dg;
-      alt = alt + da;
       F s = samples[j] * gain;
       F filtered = primary.run(s, g, r, h);
-      other.run((samples[j] * 32.0f).trunc() * (1.0f / 32.0f) * alt, g, r, h);
       F val = filtered + (s - filtered) * bleed;
       auto pcm = vqmovn_s32(vaddq_s32(vcvtq_s32_f32(val.v), vdupq_n_s32(1)));
       F mono = vcvtq_n_f32_s32(vmovl_s16(pcm), 15);
@@ -383,11 +341,11 @@ struct WaveGroup : twill::WaveState {
       e.diff_out_.previous_ = prev[k];
       e.diff_out_.lp_ = diff[k];
       main[k]->previous_gain_ = gain[k];
-      aux[k]->previous_gain_ = alt[k];
+      aux[k]->previous_gain_ += aux_delta[k] * float(kBlockSize);
       main[k]->filter_.band_state() = primary.band[k];
       main[k]->filter_.low_state() = primary.low[k];
-      aux[k]->filter_.band_state() = other.band[k];
-      aux[k]->filter_.low_state() = other.low[k];
+      aux[k]->filter_.band_state() = primary.band[k];
+      aux[k]->filter_.low_state() = primary.low[k];
     }
   }
 };

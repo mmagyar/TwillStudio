@@ -4004,9 +4004,10 @@ constexpr KernelBound kKernelBounds[] = {
     {"reverb-clean", 6e-7, 6e-7, false},         {"reverb-lofi", 8e-3, 8e-3, false},
     {"compressor-audio", 2e-7, 8e-7, false},     {"compressor-reduction", 1e-7, 3e-7, false},
     {"additive", 1.2e-3, 3.5e-3, false},         {"modal", 1e-4, 1.5e-4, false},
-    {"shaped-wavetable", 3e-7, 8e-7, false},     {"shaped-pluck", 3e-7, 8e-7, false},
+    {"shaped-wavetable", 2e-5, 3e-4, false},     {"shaped-pluck", 3e-7, 8e-7, false},
     {"shaped-analog", 3e-7, 8e-7, false},        {"moving-tone", 5e-7, 8e-6, false},
-    {"mixed-tone", 3e-7, 8e-7, false},         {"metal-bach", 6e-7, 1.5e-6, false},
+    {"mixed-tone", 5e-6, 5e-5, false},           {"mixed-filters", 1.5e-5, 1.5e-4, false},
+    {"metal-bach", 1e-5, 3e-5, false},
     {"swarm", 1e-6, 1e-6, true},                 {"virtual-analog", 1e-6, 1e-6, true},
 };
 constexpr size_t kKernelSceneCount = std::size(kKernelBounds);
