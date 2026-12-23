@@ -50,6 +50,7 @@ class Adsr {
   }
   bool idle() const { return stage_ == kIdle; }
   float level() const { return level_; }
+  float loudest_level() const { return stage_ == kDuck || stage_ == kAttack ? 1.0f : level_; }
 
   // Advances `n` samples; returns the level at the start of the block (ramp from it to level()).
   float advance(const ToneSettings& t, int n, float sample_rate) {

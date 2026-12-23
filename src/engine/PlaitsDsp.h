@@ -7,6 +7,7 @@ template <int Rate>
 struct PlaitsDsp {
   static void create(PlaitsVoice& v);
   static void destroy(PlaitsVoice& v);
+  static float loudest_gate_gain(const PlaitsVoice& v);
   static void render_span(PlaitsVoice& v, const MacroParams& p, float* out, void* pending, bool repeat);
   static void render_block(PlaitsVoice& v, const MacroParams& p);
 #ifdef TWILL_VITA_NEON

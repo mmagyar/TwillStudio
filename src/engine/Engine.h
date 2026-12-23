@@ -197,6 +197,8 @@ class Engine {
     float glide_note = 60;     // the pitch, sliding towards pitch_target when gliding
     float pitch_target = 60;
     int quiet = 0;             // consecutive quiet grid blocks after release
+    int settled = 0;
+    bool asleep = false;
     float block_peak = 0;      // loudest sample so far in the current grid block
     float last_peak = 0;       // the loudest sample in the last whole grid block
     // Sampler.
@@ -306,6 +308,8 @@ class Engine {
     bool macro_valid = false;
     bool filter_valid = false;
   };
+  bool decayed(const Voice& v, const SnapTrack& t, const PreparedVoice& pc) const;
+  void finish_grid(Voice& v, const SnapTrack& t, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {
     bool valid = false;
     uint32_t hash = 0;
@@ -427,6 +431,7 @@ class Engine {
   const int sample_rate_;
   const int cut_samples_;  // 5 ms
   const int quiet_blocks_;
+  const int settle_blocks_;
   const uint64_t ring_samples_;
   const double sample_step_;
   const float glide_step_;

@@ -7,6 +7,10 @@
 
 namespace twill {
 
+namespace {
+constexpr float kLowestLiveLevel = 0.25f;
+}
+
 void SnapSampler::set(ParamId id, float v) {
   SamplerSettings s;
   s.mode = mode, s.root = root, s.fine = fine, s.start = start, s.end = end, s.loop = loop;
@@ -125,6 +129,7 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
         }
     }
     st.level = t.level;
+    st.loudest_level = std::max(t.level, kLowestLiveLevel);
     st.pan = t.pan;
     st.send_chorus = t.send_chorus;
     st.send_delay = t.send_delay;
@@ -143,6 +148,8 @@ std::unique_ptr<Snapshot> build_snapshot(const Project& p, int max_tracks, uint6
       const SnapClip* c = snap_clip(pl.clip_id);
       if (!c || pl.length <= 0) continue;
       st.placements.push_back(SnapPlacement{pl.start, pl.length, pl.offset, c});
+      if (std::any_of(c->lanes.begin(), c->lanes.end(), [](const Lane& l) { return l.param == kParamLevel; }))
+        st.loudest_level = 1;
     }
     std::sort(st.placements.begin(), st.placements.end(),
               [](const SnapPlacement& a, const SnapPlacement& b) { return a.start < b.start; });
