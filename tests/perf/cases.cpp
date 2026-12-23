@@ -2357,27 +2357,23 @@ std::string run_equiv_guest(const std::string& elf_path) {
   return combined;
 }
 
-void run_audio_equivalence(const std::string& output_path, const std::string& fixture_path,
-                           const std::string& expected_path, const std::string& guest_path,
-                           const std::string& inject) {
-  if (!inject.empty() && inject != "flip-first" && inject != "flip-boundary" && inject != "flip-final" &&
-      inject != "vector-disabled")
-    fail("audio-equivalence: unknown injection %s", inject.c_str());
-  std::vector<uint8_t> tape;
-  if (!read_file(fixture_path, tape))
-    fail("audio-equivalence: the fixture %s is missing or unreadable", fixture_path.c_str());
-  uint32_t fixture_count = 0;
-  if (!twill::perf_case::audio_equiv_tape_ok(tape.data(), tape.size(), fixture_count))
-    fail("audio-equivalence: the fixture %s is not a valid tape", fixture_path.c_str());
-  std::vector<twill::perf_case::AudioEquivFixture> fixtures(fixture_count);
-  for (uint32_t i = 0; i < fixture_count; ++i)
-    twill::perf_case::read_audio_equiv_fixture(tape.data(), i, fixtures[i]);
-  if (guest_path.empty()) infra("audio-equivalence: no guest directory was given");
-  const std::string scalar_elf = guest_path + "/scalar/audio_equiv.elf";
-  const std::string vector_elf = guest_path + "/vector/audio_equiv.elf";
+struct EquivComparison {
+  std::vector<EquivGuestFixture> scalar_fixtures, vector_fixtures;
+  uint64_t bit_differences = 0, compared = 0;
+};
+
+EquivComparison compare_equiv_guests(const std::string& guest_path, int rate,
+                                     const std::vector<twill::perf_case::AudioEquivFixture>& fixtures,
+                                     const std::string& inject) {
+  const uint32_t fixture_count = uint32_t(fixtures.size());
+  const std::string elf = "/audio_equiv_" + std::to_string(rate) + ".elf";
+  const std::string scalar_elf = guest_path + "/scalar" + elf;
+  const std::string vector_elf = guest_path + "/vector" + elf;
   const std::string scalar_text = run_equiv_guest(scalar_elf);
   const std::string vector_text = run_equiv_guest(inject == "vector-disabled" ? scalar_elf : vector_elf);
-  std::vector<EquivGuestFixture> scalar_fixtures, vector_fixtures;
+  EquivComparison result;
+  auto& [scalar_fixtures, vector_fixtures, bit_differences, compared] = result;
+  const std::string at_rate = rate == 48000 ? "" : " rate=" + std::to_string(rate);
   std::string error;
   if (!parse_equiv_guest(scalar_text, scalar_fixtures, fixture_count, error))
     fail("audio-equivalence: scalar guest output: %s", error.c_str());
@@ -2426,7 +2422,6 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
     vector_fixtures[0].bits[sample] ^= 1u;
   }
 
-  uint64_t bit_differences = 0, compared = 0;
   int first_fixture = -1, first_frame = -1, first_channel = -1;
   uint32_t first_scalar = 0, first_vector = 0;
   for (uint32_t fi = 0; fi < fixture_count; ++fi) {
@@ -2447,13 +2442,13 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
     }
   }
   if (bit_differences)
-    fail("audio-equivalence: mismatch fixture=%s frame=%d channel=%d scalar=0x%08x vector=0x%08x differences=%llu",
+    fail("audio-equivalence: mismatch fixture=%s frame=%d channel=%d scalar=0x%08x vector=0x%08x differences=%llu%s",
          vector_fixtures[size_t(first_fixture)].name.c_str(), first_frame, first_channel, first_scalar,
-         first_vector, static_cast<unsigned long long>(bit_differences));
+         first_vector, static_cast<unsigned long long>(bit_differences), at_rate.c_str());
 
   auto require_coverage = [&](const EquivGuestFixture& v, const char* path, uint64_t value) {
     if (value == 0)
-      fail("audio-equivalence: missing coverage fixture=%s path=%s actual=0", v.name.c_str(), path);
+      fail("audio-equivalence: missing coverage fixture=%s path=%s actual=0%s", v.name.c_str(), path, at_rate.c_str());
   };
   for (uint32_t i = 0; i < fixture_count; ++i) {
     const EquivGuestFixture& v = vector_fixtures[i];
@@ -2487,6 +2482,28 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
       require_coverage(v, grid_path, v.spans_grids[span]);
     }
   }
+  return result;
+}
+
+void run_audio_equivalence(const std::string& output_path, const std::string& fixture_path,
+                           const std::string& expected_path, const std::string& guest_path,
+                           const std::string& inject) {
+  if (!inject.empty() && inject != "flip-first" && inject != "flip-boundary" && inject != "flip-final" &&
+      inject != "vector-disabled")
+    fail("audio-equivalence: unknown injection %s", inject.c_str());
+  std::vector<uint8_t> tape;
+  if (!read_file(fixture_path, tape))
+    fail("audio-equivalence: the fixture %s is missing or unreadable", fixture_path.c_str());
+  uint32_t fixture_count = 0;
+  if (!twill::perf_case::audio_equiv_tape_ok(tape.data(), tape.size(), fixture_count))
+    fail("audio-equivalence: the fixture %s is not a valid tape", fixture_path.c_str());
+  std::vector<twill::perf_case::AudioEquivFixture> fixtures(fixture_count);
+  for (uint32_t i = 0; i < fixture_count; ++i)
+    twill::perf_case::read_audio_equiv_fixture(tape.data(), i, fixtures[i]);
+  if (guest_path.empty()) infra("audio-equivalence: no guest directory was given");
+  const EquivComparison result = compare_equiv_guests(guest_path, 48000, fixtures, inject);
+  const auto& [scalar_fixtures, vector_fixtures, bit_differences, compared] = result;
+  for (int rate : {24000, 32000}) compare_equiv_guests(guest_path, rate, fixtures, "");
 
   std::vector<uint64_t> scalar_digests(fixture_count), vector_digests(fixture_count);
   for (uint32_t i = 0; i < fixture_count; ++i) {

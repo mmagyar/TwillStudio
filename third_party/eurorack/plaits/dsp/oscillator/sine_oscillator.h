@@ -36,6 +36,7 @@
 #include "stmlib/dsp/parameter_interpolator.h"
 #include "stmlib/dsp/rsqrt.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/resources.h"
 
 namespace plaits {
@@ -205,7 +206,7 @@ class FastSineOscillator {
       frequency = 0.25f;
       amplitude = 0.0f;
     } else {
-      amplitude *= 1.0f - frequency * 4.0f;
+      amplitude *= 1.0f - frequency * (mode == QUADRATURE ? 4.0f * kRateRatio : 4.0f);
     }
     
     stmlib::ParameterInterpolator epsilon(&epsilon_, Fast2Sin(frequency), size);

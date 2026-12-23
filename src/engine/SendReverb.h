@@ -28,9 +28,10 @@
 // the format of its delay memory, a template parameter here. FORMAT_32_BIT keeps the tail in floats, so
 // it fades smoothly; FORMAT_12_BIT is the original (12 bits in each 16-bit word), whose tail turns
 // grainy as it fades and stops at about -60 dB: the Lo-fi reverb. Its memory is 16384 of
-// DataType<F>::T, zeroed by Init.
+// DataType<F>::T, zeroed by Init. Rate scales its delay lengths, modulation and damping.
 
 #pragma once
+#include <cmath>
 
 // clouds' headers use FloatFrame without including frame.h.
 #include "clouds/dsp/frame.h"
@@ -38,16 +39,19 @@
 
 namespace twill {
 
-template <clouds::Format F>
+template <clouds::Format F, int Rate = 48000>
 class ReverbT {
+  static constexpr int scaled(int frames) { return (frames * (Rate / 1000) + 24) / 48; }
+  static constexpr float kRatio = float(Rate) / 48000.0f;
+
  public:
   ReverbT() { }
   ~ReverbT() { }
   
   void Init(typename clouds::DataType<F>::T* buffer) {
     engine_.Init(buffer);
-    engine_.SetLFOFrequency(clouds::LFO_1, 0.5f / 32000.0f);
-    engine_.SetLFOFrequency(clouds::LFO_2, 0.3f / 32000.0f);
+    engine_.SetLFOFrequency(clouds::LFO_1, 0.5f / (32000.0f * kRatio));
+    engine_.SetLFOFrequency(clouds::LFO_2, 0.3f / (32000.0f * kRatio));
     lp_ = 0.7f;
     diffusion_ = 0.625f;
   }
@@ -57,16 +61,16 @@ class ReverbT {
     // (4 AP diffusers on the input, then a loop of 2x 2AP+1Delay).
     // Modulation is applied in the loop of the first diffuser AP for additional
     // smearing; and to the two long delays for a slow shimmer/chorus effect.
-    typedef typename E::template Reserve<113,
-      typename E::template Reserve<162,
-      typename E::template Reserve<241,
-      typename E::template Reserve<399,
-      typename E::template Reserve<1653,
-      typename E::template Reserve<2038,
-      typename E::template Reserve<3411,
-      typename E::template Reserve<1913,
-      typename E::template Reserve<1663,
-      typename E::template Reserve<4782> > > > > > > > > > Memory;
+    typedef typename E::template Reserve<scaled(113),
+      typename E::template Reserve<scaled(162),
+      typename E::template Reserve<scaled(241),
+      typename E::template Reserve<scaled(399),
+      typename E::template Reserve<scaled(1653),
+      typename E::template Reserve<scaled(2038),
+      typename E::template Reserve<scaled(3411),
+      typename E::template Reserve<scaled(1913),
+      typename E::template Reserve<scaled(1663),
+      typename E::template Reserve<scaled(4782)> > > > > > > > > > Memory;
     typename E::template DelayLine<Memory, 0> ap1;
     typename E::template DelayLine<Memory, 1> ap2;
     typename E::template DelayLine<Memory, 2> ap3;
@@ -94,8 +98,8 @@ class ReverbT {
       engine_.Start(&c);
       
       // Smear AP1 inside the loop.
-      c.Interpolate(ap1, 10.0f, clouds::LFO_1, 60.0f, 1.0f);
-      c.Write(ap1, 100, 0.0f);
+      c.Interpolate(ap1, 10.0f * kRatio, clouds::LFO_1, 60.0f * kRatio, 1.0f);
+      c.Write(ap1, scaled(100), 0.0f);
       
       c.Read(in_out->l + in_out->r, gain);
 
@@ -112,7 +116,7 @@ class ReverbT {
       
       // Main reverb loop.
       c.Load(apout);
-      c.Interpolate(del2, 4680.0f, clouds::LFO_2, 100.0f, krt);
+      c.Interpolate(del2, 4680.0f * kRatio, clouds::LFO_2, 100.0f * kRatio, krt);
       c.Lp(lp_1, klp);
       c.Read(dap1a TAIL, -kap);
       c.WriteAllPass(dap1a, kap);
@@ -160,7 +164,7 @@ class ReverbT {
   }
   
   inline void set_lp(float lp) {
-    lp_ = lp;
+    lp_ = Rate == 48000 ? lp : 1.0f - powf(1.0f - lp, 1.0f / kRatio);
   }
   
  private:

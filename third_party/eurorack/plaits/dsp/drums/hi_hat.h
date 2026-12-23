@@ -109,7 +109,7 @@ class RingModNoise {
   }
   
   void Render(float f0, float* temp_1, float* temp_2, float* out, size_t size) {
-    const float ratio = f0 / (0.01f + f0);
+    const float ratio = f0 / (0.01f * kPeriodRatio + f0);
     const float f1a = 200.0f / kSampleRate * ratio;
     const float f1b = 7530.0f / kSampleRate * ratio;
     const float f2a = 510.0f / kSampleRate * ratio;
@@ -193,10 +193,10 @@ class HiHat {
       float* temp_2,
       float* out,
       size_t size) {
-    const float envelope_decay = 1.0f - 0.003f * stmlib::SemitonesToRatio(
-        -decay * 84.0f);
-    const float cut_decay = 1.0f - 0.0025f * stmlib::SemitonesToRatio(
-        -decay * 36.0f);
+    const float envelope_decay = ScaleDecay(1.0f - 0.003f * stmlib::SemitonesToRatio(
+        -decay * 84.0f));
+    const float cut_decay = ScaleDecay(1.0f - 0.0025f * stmlib::SemitonesToRatio(
+        -decay * 36.0f));
     
     if (trigger) {
       envelope_ = (1.5f + 0.5f * (1.0f - decay)) * (0.3f + 0.7f * accent);
@@ -208,7 +208,7 @@ class HiHat {
     // Apply BPF on the metallic noise.
     float cutoff = 150.0f / kSampleRate * stmlib::SemitonesToRatio(
         tone * 72.0f);
-    CONSTRAIN(cutoff, 0.0f, 16000.0f / kSampleRate);
+    CONSTRAIN(cutoff, 0.0f, std::min(16000.0f / kSampleRate, 0.47f));
     noise_coloration_svf_.set_f_q<stmlib::FREQUENCY_ACCURATE>(
         cutoff, resonance ? 3.0f + 3.0f * tone : 1.0f);
     noise_coloration_svf_.Process<stmlib::FILTER_MODE_BAND_PASS>(

@@ -176,6 +176,8 @@ class NullPlatform : public Platform {
   bool awake = false;  // what the app last asked keep_awake for
   bool long_buffer = false;  // what prefers_long_audio_buffer answers
   bool prefers_long_audio_buffer() const override { return long_buffer; }
+  bool engine_rates = false;
+  bool offers_engine_rates() const override { return engine_rates; }
   uint64_t draw_interval_us = 0;
   uint64_t playback_draw_interval_us() const override { return draw_interval_us; }
   size_t budget = 0;  // what sample_budget answers

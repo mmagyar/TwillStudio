@@ -33,6 +33,8 @@
 #include "stmlib/dsp/filter.h"
 #include "stmlib/utils/random.h"
 
+#include "plaits/dsp/dsp.h"
+
 namespace plaits {
 
 class Particle {
@@ -68,14 +70,15 @@ class Particle {
           const float u = 2.0f * stmlib::Random::GetFloat() - 1.0f;
           const float f = std::min(
               stmlib::SemitonesToRatio(spread * u) * frequency,
-              0.25f);
+              std::min(0.25f * kPeriodRatio, 0.45f));
           pre_gain_ = 0.5f / stmlib::Sqrt(q * f * stmlib::Sqrt(density));
+          if (PLAITS_SAMPLE_RATE != 48000) pre_gain_ *= sqrtf(sqrtf(kRateRatio));
           filter_.set_f_q<stmlib::FREQUENCY_DIRTY>(f, q);
           // Keep the cutoff constant for this whole block.
           can_radomize_frequency = false;
         }
       }
-      *aux++ += s;
+      *aux++ += s * kRateRatio;
       *out++ += filter_.Process<stmlib::FILTER_MODE_BAND_PASS>(pre_gain_ * s);
       u = stmlib::Random::GetFloat();
     }

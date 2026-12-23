@@ -64,7 +64,7 @@ void GrainEngine::Render(
       : 0.0f;
   const float carrier_bleed_fixed = carrier_bleed * (2.0f - carrier_bleed);
   const float carrier_shape = 0.33f + (parameters.morph - 0.33f) * \
-      max(1.0f - f0 * 24.0f, 0.0f);
+      max(1.0f - f0 * (24.0f * kRateRatio), 0.0f);
   
   grainlet_[0].Render(f0, f1, carrier_shape, carrier_bleed_fixed, out, size);
   grainlet_[1].Render(f0, f1 * ratio, carrier_shape, carrier_bleed_fixed, aux, size);

@@ -64,7 +64,7 @@ void PhaseDistortionEngine::Render(
       128.0f)));
   const float pw = 0.5f + parameters.morph * 0.49f;
   const float amount = 8.0f * parameters.timbre * parameters.timbre * \
-      (1.0f - modulator_f * 3.8f);
+      (1.0f - modulator_f * (3.8f * kRateRatio));
   
   // Upsample by 2x
   float* synced = &temp_buffer_[0];

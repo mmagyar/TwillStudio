@@ -473,6 +473,13 @@ void ArrangementView::open_main_menu() {
   if (!app.platform().system_sets_audio_buffer())
     fields.push_back({"Audio buffer", [&app] { return app.audio_buffer_text(); },
                       [&app](int, bool) { app.set_safe_audio(!app.safe_audio()); }});
+  if (app.platform().offers_engine_rates())
+    fields.push_back({"Engine rate", [&app] { return app.engine_rate_text(); },
+                      [&app](int step, bool) {
+                        const int rates[] = {24000, 32000, 48000};
+                        const int at = int(std::find(rates, rates + 2, app.engine_rate()) - rates);
+                        app.set_engine_rate(rates[(at + step + 3) % 3]);
+                      }});
 #ifdef __vita__
   fields.push_back({"Performance benchmark", [] { return button_labels("press A"); }, nullptr,
                     [&app] { app.open_benchmark(); }});

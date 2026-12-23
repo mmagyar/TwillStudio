@@ -123,7 +123,7 @@ void ChiptuneEngine::Render(
     CONSTRAIN(aux_envelope_amount, 0.0f, 1.0f);
     
     for (size_t i = 0; i < size; ++i) {
-      ONE_POLE(aux_envelope_amount_, aux_envelope_amount, 0.01f);
+      ONE_POLE(aux_envelope_amount_, aux_envelope_amount, ScaleCoefficient(0.01f));
       envelope_state_ *= decay;
       out[i] *= envelope_state_;
       aux[i] *= 1.0f + aux_envelope_amount_ * (envelope_state_ - 1.0f);

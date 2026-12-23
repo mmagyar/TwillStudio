@@ -56,7 +56,7 @@ void ParticleEngine::Render(
   const float f0 = NoteToFrequency(parameters.note);
   const float density_sqrt = NoteToFrequency(
       60.0f + parameters.timbre * parameters.timbre * 72.0f);
-  const float density = density_sqrt * density_sqrt * (1.0f / kNumParticles);
+  const float density = density_sqrt * density_sqrt * (kRateRatio / kNumParticles);
   const float gain = 1.0f / density;
   const float q_sqrt = SemitonesToRatio(parameters.morph >= 0.5f
       ? (parameters.morph - 0.5f) * 120.0f

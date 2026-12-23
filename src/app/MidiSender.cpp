@@ -12,14 +12,14 @@ int64_t MidiSender::now_us() {
 }
 
 void MidiSender::pump(int64_t now) {
-  constexpr double kUsPerSample = 1e6 / Engine::kSampleRate;
+  const double us_per_sample = 1e6 / engine_.sample_rate();
   Engine::MidiEvent e;
   while (engine_.pop_midi_out(e)) {
     switch (e.kind) {
       case Engine::MidiEvent::Anchor: {
         // Callbacks run early or late by up to a block; follow the average slowly, but jump if
         // the two drift far apart (the audio stalled, or this is the first anchor).
-        const double offset = double(e.wall_us) - double(e.sample) * kUsPerSample;
+        const double offset = double(e.wall_us) - double(e.sample) * us_per_sample;
         if (!have_offset_ || std::fabs(offset - offset_us_) > 50000) offset_us_ = offset;
         else offset_us_ += (offset - offset_us_) * 0.05;
         have_offset_ = true;
@@ -39,7 +39,7 @@ void MidiSender::pump(int64_t now) {
   const double latency = double(latency_us_.load());
   size_t sent = 0;
   for (; sent < pending_.size(); ++sent) {
-    const double due = offset_us_ + double(pending_[sent].sample) * kUsPerSample + latency;
+    const double due = offset_us_ + double(pending_[sent].sample) * us_per_sample + latency;
     if (have_offset_ && due > double(now)) break;
     if (port_) port_->send(pending_[sent].m);
   }

@@ -18,7 +18,7 @@ namespace twill {
 
 class Effects {
  public:
-  Effects();
+  explicit Effects(int sample_rate = 48000);
   ~Effects();
 
   // In: the three send buses (interleaved stereo, n frames). Out: added to `out`.
@@ -90,7 +90,7 @@ class Effects {
   // look-ahead peak limiter with its ceiling at -0.3 dBFS, or with the limiter off, a tanh soft
   // clip. Either way the audio is delayed by kLimiterDelay frames, so switching doesn't jump.
   // `boost` multiplies the master level, before the limiter (the device's output boost).
-  static constexpr int kLimiterDelay = 64;  // 1.3 ms
+  static constexpr int kLimiterDelay = 64;  // 1.3 ms at 48 kHz, 2.7 ms at 24 kHz
   static constexpr float kCeiling = 0.966f;
   void master_out(const MixSettings& m, float* io, int n, float boost = 1);
 #ifdef TWILL_VITA_NEON
@@ -158,7 +158,19 @@ class Effects {
       return y;
     }
   };
+  struct Rate {
+    float hz;
+    float comp_attack, limiter_release, level_glide;
+    float delay_glide, delay_damping;
+    int delay_frames;
+  };
+  template <int Hz>
+  static Rate make_rate();
+  static Rate rate_for(int sample_rate);
+  template <typename Fn>
+  void with_reverb(Fn&& fn);
   void update_eq(const MixSettings& m);
+  const Rate rate_;
   float comp_gr_db_ = 0;  // current gain reduction, dB (positive)
   // Master level and limiter.
   float master_gain_ = -1;                 // smoothed; -1 until the first block

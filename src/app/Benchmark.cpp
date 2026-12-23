@@ -18,7 +18,7 @@
 namespace twill {
 namespace {
 
-constexpr int rate = Engine::kSampleRate;
+constexpr int output_rate = Engine::kSampleRate;
 
 void scroll_and_pan(App& app, int step) {
   Gesture g;
@@ -94,7 +94,7 @@ bool Benchmark::save(const std::string& tail) {
 }
 
 void Benchmark::start(Run run) {
-  if (owner_.engine().transport_active() || owner_.audio_change_pending_ || !owner_.loader_->idle() ||
+  if (owner_.engine().transport_active() || owner_.audio_change_pending_ || owner_.engine_rate_pending() || !owner_.loader_->idle() ||
       !owner_.load_queue_.empty()) {
     owner_.message("Stop playback and wait for samples");
     return;
@@ -135,7 +135,7 @@ void Benchmark::begin_pass() {
   stop_ = false;
   cancel_ = false;
   elapsed_us_ = 0;
-  audio_ = {rate, safe_ ? 1024 : 512, 0};
+  audio_ = {output_rate, safe_? 1024 : 512, 0};
 #ifdef __vita__
   cpu_mhz_ = scePowerGetArmClockFrequency();
 #endif
@@ -145,7 +145,7 @@ void Benchmark::begin_pass() {
              " level=" + std::to_string(level) + " mode=" + (safe_ ? "Safe" : "Low") +
              " test=" + (live_ ? "live" : "offline") + " calibration=" + (run_ == Run::Calibrate ? "yes" : "no") +
              " script=" + (live_ ? preset.script : "none") + " cpu_mhz=" + std::to_string(cpu_mhz_) +
-             " engine_hz=" + std::to_string(rate) + " target_frames=" + std::to_string(passage);
+             " target_frames=" + std::to_string(passage);
   if (!save(" status=incomplete\n")) return finish("Cannot write report");
 #ifdef __vita__
   try {
@@ -165,9 +165,11 @@ void Benchmark::prepare_editor(int level) {
   editor_ = std::make_unique<App>(platform_);
   editor_->benchmark_pass_ = true;
   editor_->audio_pref_ = safe_ ? 1 : 0;
+  editor_->engine_rate_ = owner_.engine().sample_rate();
   editor_->scale_ = owner_.scale_;
   editor_->theme_ = owner_.theme_;
   editor_->init_engine();
+  editor_->out_rs_.reset(editor_->engine_rate_, output_rate);
   presets[preset_].build(*editor_, level);
   editor_->init_views();
   editor_->engine().locate(0);
@@ -178,12 +180,12 @@ void Benchmark::prepare_editor(int level) {
   started_us_ = platform_.micros();
   if (live_) {
     platform_.queued_output.reset(passage / audio_.block_frames);
-    editor_->audio_ok_ = platform_.audio_open(rate, audio_.block_frames, [](void* user, float* buffer, int n) {
+    editor_->audio_ok_ = platform_.audio_open(output_rate, audio_.block_frames, [](void* user, float* buffer, int n) {
       static_cast<Benchmark*>(user)->render(buffer, n);
     }, this);
     audio_ = platform_.audio_info();
     if (!editor_->audio_ok_) return finish_pass("Audio failed. Retry.");
-    if (audio_.sample_rate != rate || audio_.block_frames <= 0 || action_interval % audio_.block_frames ||
+    if (audio_.sample_rate != output_rate || audio_.block_frames <= 0 || action_interval % audio_.block_frames ||
         safe_ != (audio_.queued_frames > 0) || (safe_ && audio_.block_frames != 1024))
       return finish_pass("Buffer unavailable. Switch mode.");
   } else {
@@ -202,13 +204,18 @@ void Benchmark::render(float* out, int frames) {
     std::fill_n(out, 2 * frames, 0.f);
     return;
   }
+  const auto engine = [](void* user, float* buffer, int n) {
+    auto& pass = *static_cast<Benchmark*>(user);
 #ifdef TWILL_VITA_DEV
-  const auto begin = dev::now();
+    const auto begin = dev::now();
 #endif
-  editor_->engine().render(out, frames);
+    pass.editor_->engine().render(buffer, n);
 #ifdef TWILL_VITA_DEV
-  dev::record(begin, frames, editor_->engine().playing());
+    dev::record(begin, n, pass.editor_->engine().playing());
 #endif
+  };
+  if (editor_->engine_rate_ == output_rate) engine(this, out, frames);
+  else editor_->out_rs_.process(out, frames, engine, this);
   const int end = rendered_ + frames;
   if (live_ && end % action_interval == 0)
     applied_revision_[end / action_interval - 1] = editor_->engine().playing_revision();
@@ -262,12 +269,13 @@ void Benchmark::finish_pass(const char* interruption) {
   const auto& output = platform_.queued_output;
   const unsigned empty = audio_.queued_frames ? output.empty : 0;
   const unsigned callbacks = audio_.queued_frames ? output.delivered.load() + empty : renders;
-  const double seconds = double(rendered_) / rate;
+  const double seconds = double(rendered_) / output_rate;
   char row[512];
   std::snprintf(row, sizeof row,
-                " tracks=%u workers=%d output_hz=%d block_frames=%d queued_frames=%d actions=%d audio_s=%.6f "
+                " tracks=%u workers=%d engine_hz=%d output_hz=%d block_frames=%d queued_frames=%d actions=%d audio_s=%.6f "
                 "elapsed_us=%llu late=%u renders=%u",
-                unsigned(editor_->project().tracks.size()), editor_->engine().workers(), audio_.sample_rate,
+                unsigned(editor_->project().tracks.size()), editor_->engine().workers(),
+                editor_->engine().sample_rate(), audio_.sample_rate,
                 audio_.block_frames, audio_.queued_frames, actions_, seconds, (unsigned long long)elapsed_us_, late, renders);
   report_ += row;
   if (live_) {

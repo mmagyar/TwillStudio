@@ -104,7 +104,7 @@ void VirtualAnalogVCFEngine::Render(
   ParameterInterpolator gain_modulation(&previous_gain_, gain, size);
   
   for (size_t i = 0; i < size; ++i) {
-    const float cutoff = min(cutoff_modulation.Next(), 0.25f);
+    const float cutoff = min(cutoff_modulation.Next(), min(0.25f * kPeriodRatio, 0.497f));
     const float q = q_modulation.Next();
     const float stage2_gain = stage2_gain_modulation.Next();
 

@@ -33,6 +33,7 @@
 
 #include "stmlib/dsp/dsp.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/dsp/oscillator/sine_oscillator.h"
 #include "plaits/dsp/fx/fx_engine.h"
 #include "plaits/resources.h"
@@ -83,8 +84,8 @@ class Ensemble {
       const uint32_t one_third = 1417339207UL;
       const uint32_t two_third = 2834678415UL;
       
-      phase_1_ += 67289; // 0.75 Hz
-      phase_2_ += 589980; // 6.57 Hz
+      phase_1_ += kSlowIncrement; // 0.75 Hz
+      phase_2_ += kFastIncrement; // 6.57 Hz
       float slow_0 = SineRaw(phase_1_);
       float slow_120 = SineRaw(phase_1_ + one_third);
       float slow_240 = SineRaw(phase_1_ + two_third);
@@ -93,8 +94,8 @@ class Ensemble {
       float fast_240 = SineRaw(phase_2_ + two_third);
       
       // Max deviation: 176
-      float a = depth_ * 160.0f;
-      float b = depth_ * 16.0f;
+      float a = depth_ * (160.0f * kRateRatio);
+      float b = depth_ * (16.0f * kRateRatio);
       
       float mod_1 = slow_0 * a + fast_0 * b;
       float mod_2 = slow_120 * a + fast_120 * b;
@@ -108,15 +109,15 @@ class Ensemble {
       c.Read(*right, 1.0f);
       c.Write(line_r, 0.0f);
     
-      c.Interpolate(line_l, mod_1 + 192, 0.33f);
-      c.Interpolate(line_l, mod_2 + 192, 0.33f);
-      c.Interpolate(line_r, mod_3 + 192, 0.33f);
+      c.Interpolate(line_l, mod_1 + kCenter, 0.33f);
+      c.Interpolate(line_l, mod_2 + kCenter, 0.33f);
+      c.Interpolate(line_r, mod_3 + kCenter, 0.33f);
       c.Write(wet, 0.0f);
       *left = wet * amount_ + *left * dry_amount;
       
-      c.Interpolate(line_r, mod_1 + 192, 0.33f);
-      c.Interpolate(line_r, mod_2 + 192, 0.33f);
-      c.Interpolate(line_l, mod_3 + 192, 0.33f);
+      c.Interpolate(line_r, mod_1 + kCenter, 0.33f);
+      c.Interpolate(line_r, mod_2 + kCenter, 0.33f);
+      c.Interpolate(line_l, mod_3 + kCenter, 0.33f);
       c.Write(wet, 0.0f);
       *right = wet * amount_ + *right * dry_amount;
       left++;
@@ -133,8 +134,8 @@ class Ensemble {
 
     static_assert(decltype(line_r)::base == 512);
     const float dry_amount = 1.0f - amount_ * 0.5f;
-    const float a = depth_ * 160.0f;
-    const float b = depth_ * 16.0f;
+    const float a = depth_ * (160.0f * kRateRatio);
+    const float b = depth_ * (16.0f * kRateRatio);
     constexpr uint32_t shift = 32 - kSineLUTBits;
     if (depth_ != cached_depth_) {
       for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
@@ -147,14 +148,14 @@ class Ensemble {
       const float left_in = left[j];
       const float right_in = right[j];
       vst1_f32(ring + 2 * rp, float32x2_t{left_in, right_in});
-      phase_1_ += 67289;
-      phase_2_ += 589980;
+      phase_1_ += kSlowIncrement;
+      phase_2_ += kFastIncrement;
       auto tap = [&](int k, uint32_t step) {
         uint32_t slow = (phase_1_ + step) >> shift;
         uint32_t fast = (phase_2_ + step) >> shift;
         uint32_t key = (slow << kSineLUTBits) | fast;
         if (key != previous_[k]) {
-          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + 192.0f;
+          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + kCenter;
           integral_[k] = int(offset);
           fraction_[k] = offset - float(integral_[k]);
           older_[k] = vld1_f32(ring + 2 * ((rp + integral_[k] + 1) & 511));
@@ -185,8 +186,12 @@ class Ensemble {
   }
   
  private:
+  static constexpr uint32_t kSlowIncrement = uint32_t(67289.0 * 48000 / PLAITS_SAMPLE_RATE);
+  static constexpr uint32_t kFastIncrement = uint32_t(589980.0 * 48000 / PLAITS_SAMPLE_RATE);
+  static constexpr float kCenter = 192.0f * kRateRatio;
+
   E engine_;
-  
+
   float amount_;
   float depth_;
   

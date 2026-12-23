@@ -234,7 +234,7 @@ void LPCSpeechSynthController::Render(
     float* output,
     size_t size) {
   const float rate_ratio = SemitonesToRatio((formant_shift - 0.5f) * 36.0f);
-  const float rate = rate_ratio / 6.0f;
+  const float rate = rate_ratio / (6.0f * kRateRatio);
   
   // All utterances have been normalized for an average f0 of 100 Hz.
   const float pitch_shift = frequency / \
@@ -263,7 +263,7 @@ void LPCSpeechSynthController::Render(
     if (bank == -1) {
       // Pick a pseudo-random consonant, and play it for the duration of a
       // frame.
-      int r = (address + 3.0f * formant_shift + 7.0f * frequency) * 8.0f;
+      int r = (address + 3.0f * formant_shift + 7.0f * kRateRatio * frequency) * 8.0f;
       playback_frame_ = (r % kLPCSpeechSynthNumConsonants);
       playback_frame_ += kLPCSpeechSynthNumVowels;
       last_playback_frame_ = playback_frame_ + 1;

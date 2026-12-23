@@ -34,6 +34,7 @@
 #include "stmlib/dsp/dsp.h"
 #include "stmlib/dsp/units.h"
 
+#include "plaits/dsp/dsp.h"
 #include "plaits/resources.h"
 
 namespace plaits {
@@ -101,10 +102,11 @@ void Resonator::Process(
     if (mode_frequency >= 0.499f) {
       mode_frequency = 0.499f;
     }
-    const float mode_attenuation = 1.0f - mode_frequency * 2.0f;
-    
+    float mode_attenuation = 1.0f - mode_frequency * (2.0f * kRateRatio);
+    if (PLAITS_SAMPLE_RATE != 48000 && mode_frequency == 0.499f) mode_attenuation = 0.0f;
+
     mode_f[batch_counter] = mode_frequency;
-    mode_q[batch_counter] = 1.0f + mode_frequency * q;
+    mode_q[batch_counter] = 1.0f + mode_frequency * kRateRatio * q;
     mode_a[batch_counter] = mode_amplitude_[i] * mode_attenuation;
     ++batch_counter;
     

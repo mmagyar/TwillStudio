@@ -107,8 +107,8 @@ void ChordEngine::Render(
     float* aux,
     size_t size,
     bool* already_enveloped) {
-  ONE_POLE(morph_lp_, parameters.morph, 0.1f);
-  ONE_POLE(timbre_lp_, parameters.timbre, 0.1f);
+  ONE_POLE(morph_lp_, parameters.morph, ScaleCoefficient(0.1f));
+  ONE_POLE(timbre_lp_, parameters.timbre, ScaleCoefficient(0.1f));
 
   chords_.set_chord(parameters.harmonics);
 
@@ -139,7 +139,7 @@ void ChordEngine::Render(
     float* destination = (1 << note) & aux_note_mask ? aux : out;
     
     const float note_f0 = f0 * ratios[note];
-    float divide_down_gain = 4.0f - note_f0 * 32.0f;
+    float divide_down_gain = 4.0f - note_f0 * (32.0f * kRateRatio);
     CONSTRAIN(divide_down_gain, 0.0f, 1.0f);
     divide_down_amount *= divide_down_gain;
     
