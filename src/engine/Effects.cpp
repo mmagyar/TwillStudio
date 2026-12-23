@@ -18,41 +18,28 @@ constexpr int kChorusFrames = 4096;  // 85 ms at 48 kHz
 constexpr int kDelaySeconds = 8;     // a bar of 4/4 down to 30 BPM (longer ones are held to it)
 
 #ifdef TWILL_VITA_NEON
-float gain_to_db(float x) {
-  uint32_t bits;
-  std::memcpy(&bits, &x, sizeof bits);
-  const int32_t exponent = int32_t(bits - 0x3f3504f3u) >> 23;
-  bits -= uint32_t(exponent) << 23;
-  std::memcpy(&x, &bits, sizeof x);
-  const float z = x - 1;
-  float y = 7.0376836292e-2f;
-  y = y * z - 1.1514610310e-1f;
-  y = y * z + 1.1676998740e-1f;
-  y = y * z - 1.2420140846e-1f;
-  y = y * z + 1.4249322787e-1f;
-  y = y * z - 1.6668057665e-1f;
-  y = y * z + 2.0000714765e-1f;
-  y = y * z - 2.4999993993e-1f;
-  y = y * z + 3.3333331174e-1f;
-  return (z + (y * z - 0.5f) * z * z) * 8.68588964f + float(exponent) * 6.02059991f;
+float32x4_t gain_to_db(float32x4_t x) {
+  constexpr float kLog[] = {-1.1514610310e-1f, 1.1676998740e-1f,  -1.2420140846e-1f, 1.4249322787e-1f,
+                            -1.6668057665e-1f, 2.0000714765e-1f, -2.4999993993e-1f, 3.3333331174e-1f};
+  const auto bits = vreinterpretq_s32_f32(x);
+  const auto exponent = vshrq_n_s32(vsubq_s32(bits, vdupq_n_s32(0x3f3504f3)), 23);
+  const auto z = vsubq_f32(vreinterpretq_f32_s32(vsubq_s32(bits, vshlq_n_s32(exponent, 23))), vdupq_n_f32(1));
+  auto y = vdupq_n_f32(7.0376836292e-2f);
+  for (const float term : kLog) y = vmlaq_f32(vdupq_n_f32(term), y, z);
+  y = vmlaq_f32(vdupq_n_f32(-0.5f), y, z);
+  const auto natural = vmlaq_f32(z, y, vmulq_f32(z, z));
+  return vmlaq_n_f32(vmulq_n_f32(natural, 8.68588964f), vcvtq_f32_s32(exponent), 6.02059991f);
 }
 
-float db_to_gain(float db) {
-  const float octaves = db * 0.166096405f;
-  const int32_t whole = int32_t(octaves + 128.5f) - 128;
-  const float x = octaves - float(whole);
-  float y = 1.535336188e-4f;
-  y = y * x + 1.339887440e-3f;
-  y = y * x + 9.618437358e-3f;
-  y = y * x + 5.550332471e-2f;
-  y = y * x + 2.402264791e-1f;
-  y = y * x + 6.931472029e-1f;
-  y = y * x + 1.0f;
-  uint32_t bits;
-  std::memcpy(&bits, &y, sizeof bits);
-  bits += uint32_t(whole) << 23;
-  std::memcpy(&y, &bits, sizeof y);
-  return y;
+float32x4_t db_to_gain(float32x4_t db) {
+  constexpr float kPower[] = {1.339887440e-3f, 9.618437358e-3f, 5.550332471e-2f,
+                              2.402264791e-1f, 6.931472029e-1f, 1.0f};
+  const auto octaves = vmulq_n_f32(db, 0.166096405f);
+  const auto whole = vsubq_s32(vcvtq_s32_f32(vaddq_f32(octaves, vdupq_n_f32(128.5f))), vdupq_n_s32(128));
+  const auto x = vsubq_f32(octaves, vcvtq_f32_s32(whole));
+  auto y = vdupq_n_f32(1.535336188e-4f);
+  for (const float term : kPower) y = vmlaq_f32(vdupq_n_f32(term), y, x);
+  return vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(y), vshlq_n_s32(whole, 23)));
 }
 #else
 float gain_to_db(float x) { return 20 * std::log10(x); }
@@ -199,40 +186,70 @@ void Effects::master_eq(const MixSettings& m, float* io, int n) {
 #endif
 }
 
+Effects::CompressorCurve Effects::compressor_curve(const MixSettings& m) const {
+  CompressorCurve c;
+  c.set_threshold = m.comp_threshold, c.set_ratio = m.comp_ratio, c.set_release = m.comp_release;
+  c.threshold = comp_threshold_db(m.comp_threshold);
+  c.slope = 1 - 1 / comp_ratio(m.comp_ratio);
+  // Makeup: half the reduction a full-scale signal would get, so it doesn't just get quieter.
+  c.makeup = comp_makeup_db(m.comp_threshold, m.comp_ratio);
+  c.release = std::exp(-1.0f / (comp_release_seconds(m.comp_release) * rate_.hz));
+  // Below the threshold there's no reduction: the gain is the makeup alone, with no logs to take.
+  c.below_env = std::pow(10.0f, c.threshold / 20) - 1e-9f;
+  c.makeup_gain = std::pow(10.0f, c.makeup / 20);
+  return c;
+}
+
 void Effects::master_compressor(const MixSettings& m, float* io, int n) {
   if (m.comp_threshold <= 0) {  // off: untouched
     comp_gr_db_ = 0;
     return;
   }
-  const float threshold = comp_threshold_db(m.comp_threshold);
-  const float slope = 1 - 1 / comp_ratio(m.comp_ratio);
-  // Makeup: half the reduction a full-scale signal would get, so it doesn't just get quieter.
-  const float makeup = comp_makeup_db(m.comp_threshold, m.comp_ratio);
-  const float attack = rate_.comp_attack;
-  const float release = std::exp(-1.0f / (comp_release_seconds(m.comp_release) * rate_.hz));
+  if (m.comp_threshold != comp_.set_threshold || m.comp_ratio != comp_.set_ratio || m.comp_release != comp_.set_release)
+    comp_ = compressor_curve(m);
   // A peak envelope (instant up, falling at the release rate) sets the target reduction; the
   // reduction then rises towards it over the attack time and follows the envelope down.
+  const float attack = rate_.comp_attack;
   float gr = comp_gr_db_, env = comp_env_;
-  // Below the threshold there's no reduction: the gain is the makeup alone, with no logs to take.
-  const float below_env = std::pow(10.0f, threshold / 20) - 1e-9f;
-  const float makeup_gain = std::pow(10.0f, makeup / 20);
+#ifdef TWILL_VITA_NEON
+  for (int at = 0; at < n; at += 4) {
+    const int count = std::min(4, n - at);
+    float levels[4] = {};
+    for (int i = 0; i < count; ++i) {
+      const float* frame = io + 2 * (at + i);
+      env = std::max(std::max(std::fabs(frame[0]), std::fabs(frame[1])), env * comp_.release);
+      levels[i] = env;
+    }
+    float gains[4] = {comp_.makeup_gain, comp_.makeup_gain, comp_.makeup_gain, comp_.makeup_gain};
+    if (gr != 0 || *std::max_element(levels, levels + 4) > comp_.below_env) {
+      const auto over = vsubq_f32(gain_to_db(vaddq_f32(vld1q_f32(levels), vdupq_n_f32(1e-9f))),
+                                  vdupq_n_f32(comp_.threshold));
+      float targets[4], reductions[4] = {};
+      vst1q_f32(targets, vmulq_n_f32(vmaxq_f32(over, vdupq_n_f32(0)), comp_.slope));
+      for (int i = 0; i < count; ++i) {
+        gr = targets[i] > gr ? targets[i] + (gr - targets[i]) * attack : targets[i];
+        reductions[i] = gr;
+      }
+      vst1q_f32(gains, db_to_gain(vsubq_f32(vdupq_n_f32(comp_.makeup), vld1q_f32(reductions))));
+    }
+    for (int i = 0; i < count; ++i)
+      vst1_f32(io + 2 * (at + i), vmul_n_f32(vld1_f32(io + 2 * (at + i)), gains[i]));
+  }
+#else
   for (int i = 0; i < n; ++i) {
     const float peak = std::max(std::fabs(io[2 * i]), std::fabs(io[2 * i + 1]));
-    env = std::max(peak, env * release);
-    float g = makeup_gain;
-    if (env > below_env || gr != 0) {
-      const float over = gain_to_db(env + 1e-9f) - threshold;
-      const float target = over > 0 ? over * slope : 0;
+    env = std::max(peak, env * comp_.release);
+    float g = comp_.makeup_gain;
+    if (env > comp_.below_env || gr != 0) {
+      const float over = gain_to_db(env + 1e-9f) - comp_.threshold;
+      const float target = over > 0 ? over * comp_.slope : 0;
       gr = target > gr ? target + (gr - target) * attack : target;
-      g = db_to_gain(makeup - gr);
+      g = db_to_gain(comp_.makeup - gr);
     }
-#ifdef TWILL_VITA_NEON
-    vst1_f32(io + 2 * i, vmul_n_f32(vld1_f32(io + 2 * i), g));
-#else
     io[2 * i] *= g;
     io[2 * i + 1] *= g;
-#endif
   }
+#endif
   comp_gr_db_ = gr;
   comp_env_ = env;
 }
