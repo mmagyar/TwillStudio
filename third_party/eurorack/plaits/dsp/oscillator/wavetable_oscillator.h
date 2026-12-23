@@ -59,6 +59,11 @@ class Differentiator {
     previous_ = s;
     return lp_;
   }
+
+  void Settle(float sample, float slope) {
+    previous_ = sample;
+    lp_ = slope;
+  }
  private:
   float lp_;
   float previous_;
@@ -111,6 +116,9 @@ class WavetableOscillator {
     amplitude_ = 0.0f;
     waveform_ = 0.0f;
     lp_ = 0.0f;
+#ifdef TWILL_VITA_NEON
+    skipped_ = false;
+#endif
     differentiator_.Init();
   }
   
@@ -181,10 +189,32 @@ class WavetableOscillator {
 
   void Skip(float frequency, float waveform, size_t size) {
     CONSTRAIN(frequency, 0.0000001f, kMaxFrequency)
+    const float frames = static_cast<float>(size);
+    phase_ += frames * frequency_ + 0.5f * (frames + 1.0f) * (frequency - frequency_);
+    phase_ -= static_cast<float>(static_cast<int>(phase_));
     frequency_ = frequency;
     waveform_ = waveform * float(num_waves - 1.0001f);
-    phase_ += frequency * static_cast<float>(size);
-    phase_ -= static_cast<float>(static_cast<int>(phase_));
+    skipped_ = true;
+  }
+
+  void Resume(const int16_t* const* wavetable) {
+    if (!skipped_) return;
+    skipped_ = false;
+    constexpr float kSettlingTimeConstants = 6.0f;
+    constexpr int kMaxSettlingFrames = 192;
+    const float cutoff = std::min(float(wavetable_size) * frequency_, 1.0f);
+    const int settling_frames = 1 + int(std::min(kSettlingTimeConstants / cutoff, float(kMaxSettlingFrames)));
+    float phase = phase_ - float(settling_frames) * frequency_;
+    phase -= static_cast<float>(static_cast<int>(phase));
+    if (phase < 0.0f) phase += 1.0f;
+    const float slope = Read(wavetable, phase + frequency_) - Read(wavetable, phase);
+    differentiator_.Settle(Read(wavetable, phase), slope);
+    lp_ = slope;
+    for (int i = 0; i < settling_frames; ++i) {
+      phase += frequency_;
+      if (phase >= 1.0f) phase -= 1.0f;
+      ONE_POLE(lp_, differentiator_.Process(cutoff, Read(wavetable, phase)), cutoff);
+    }
   }
 
   __attribute__((noinline)) static void AddFour(
@@ -288,6 +318,20 @@ class WavetableOscillator {
 #endif
 
  private:
+#ifdef TWILL_VITA_NEON
+  float Read(const int16_t* const* wavetable, float phase) const {
+    if (phase >= 1.0f) phase -= 1.0f;
+    const float waveform = waveform_;
+    MAKE_INTEGRAL_FRACTIONAL(waveform);
+    const float p = phase * float(wavetable_size);
+    MAKE_INTEGRAL_FRACTIONAL(p);
+    const float x0 = InterpolateWave(wavetable[waveform_integral], p_integral, p_fractional);
+    const float x1 = InterpolateWave(wavetable[waveform_integral + 1], p_integral, p_fractional);
+    return x0 + (x1 - x0) * waveform_fractional;
+  }
+
+  bool skipped_ = false;
+#endif
   // Oscillator state.
   float phase_;
 

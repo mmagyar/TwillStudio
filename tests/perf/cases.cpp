@@ -3946,10 +3946,58 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
   print_measurement("helper-lanes", units, counts, {}, output.bytes);
 }
 
+void run_chord_wake(const std::string& output_path, const std::string& guest_path, const std::string& inject) {
+  constexpr uint64_t kWakes = 72;
+  constexpr double kLoudestDifference = 0.03;
+  constexpr double kQuietestPeak = 0.1;
+  if (!inject.empty() && inject != "click" && inject != "empty-run")
+    fail("chord-wake: unknown injection %s", inject.c_str());
+  if (guest_path.empty()) infra("chord-wake: no guest directory was given");
+  const std::string elf = guest_path + "/chord_wake";
+  std::string guest_text =
+      run_guest("chord-wake", elf, {"qemu-arm", "-cpu", "cortex-a15", elf, inject == "click" ? "click" : "clean"});
+  if (inject == "empty-run") guest_text.clear();
+  std::string text = "twill-perf/chord-wake/1\n";
+  uint64_t wakes = 0, compared = 0;
+  bool ended = false;
+  for (const std::string& line : split_lines(guest_text)) {
+    if (line.empty()) continue;
+    if (ended) fail("chord-wake: output after the end line: %s", line.c_str());
+    if (line == "end") {
+      ended = true;
+      continue;
+    }
+    char change[32] = {};
+    int note = 0, held = 0, frames = 0;
+    double peak = 0, before = 0, after = 0;
+    if (std::sscanf(line.c_str(), "wake %31s %d %d %d %lf %lf %lf", change, &note, &held, &frames, &peak, &before,
+                    &after) != 7)
+      fail("chord-wake: unexpected guest line: %s", line.c_str());
+    if (!(peak > kQuietestPeak)) fail("chord-wake: silent run change=%s note=%d held=%d", change, note, held);
+    if (!(before <= kLoudestDifference * peak))
+      fail("chord-wake: held sound differs change=%s note=%d held=%d", change, note, held);
+    if (!(after <= kLoudestDifference * peak)) fail("chord-wake: click change=%s note=%d held=%d", change, note, held);
+    ++wakes;
+    compared += uint64_t(frames);
+    text += "change=" + std::string(change) + " note=" + std::to_string(note) + " held=" + std::to_string(held) +
+            " frames=" + std::to_string(frames) + "\n";
+  }
+  if (wakes != kWakes)
+    fail("chord-wake: %llu wakes expected, %llu ran", static_cast<unsigned long long>(kWakes),
+         static_cast<unsigned long long>(wakes));
+  if (!ended) fail("chord-wake: no end line");
+  Output output(output_path);
+  output.text(text);
+  output.close();
+  const std::vector<Count> counts = {{"chord_wakes", wakes}, {"compared_frames", compared}};
+  const std::vector<Unit> units = {{"chord_wakes", "wake"}, {"compared_frames", "frame"}};
+  print_measurement("chord-wake", units, counts, {}, output.bytes);
+}
+
 int usage() {
   std::fprintf(stderr,
                "usage: twill_perf <editor|queue|audio-kernel|render-trace|dispatch|pluck|pluck-master|pluck-song|"
-               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|helper-lanes|steady-voices> "
+               "subdivision|pad|chords|chords-demo|sampler-mix|realtime-audio|audio-equivalence|helper-lanes|chord-wake|steady-voices> "
                "--output PATH [--tape PATH] [--demo PATH] [--project PATH] [--pcm PATH] [--fixture PATH] [--guest PATH] "
                "[--expected PATH] [--inject NAME]\n");
   return 2;
@@ -3997,6 +4045,7 @@ int main(int argc, char** argv) {
   else if (name == "audio-equivalence")
     run_audio_equivalence(output, fixture, expected, guest, inject);
   else if (name == "helper-lanes") run_helper_lanes(output, guest, inject);
+  else if (name == "chord-wake") run_chord_wake(output, guest, inject);
   else if (name == "steady-voices") run_steady_voices(output, tape, expected, inject);
   else return usage();
   return 0;

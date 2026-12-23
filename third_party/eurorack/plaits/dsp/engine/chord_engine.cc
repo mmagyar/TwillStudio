@@ -148,6 +148,7 @@ void ChordEngine::Render(
         if (wave_gain == 0.0f && wavetable_voice_[note].Silent()) {
           wavetable_voice_[note].Skip(note_f0 * 1.004f, waveform, size);
         } else {
+          wavetable_voice_[note].Resume(wavetable);
           wave_voices[waves] = &wavetable_voice_[note];
           wave_frequencies[waves] = note_f0 * 1.004f;
           wave_gains[waves++] = wave_gain;
