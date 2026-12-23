@@ -803,6 +803,7 @@ The reference file of each case also pins its input hashes:
 | `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
 | `references/18/helper-lanes.json` | `dc90d26d34a9859d5bec938c65c9c9aad98e1e5f63eb0b6bb79105d9b951db0e` |
+| `references/18/chord-wake.json` | `31fbf294afdb3f66c44f5560864f6babdfc481bc40bb4c96c0e3b3191334bb84` |
 
 ## Runner profiles
 

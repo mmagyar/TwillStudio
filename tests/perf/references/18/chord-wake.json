@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "rank": "18",
+  "case": "chord-wake",
+  "seed": 20260100,
+  "units": {
+    "chord_wakes": "wake",
+    "compared_frames": "frame"
+  },
+  "inputs": {
+    "chord_wake_adapter": "sha256:ad193f24195af20156a4e3bb7ff8843869dcc71de4569655c7ff100329269d27"
+  },
+  "limits": {
+    "chord_wakes": 72,
+    "compared_frames": 199296
+  },
+  "output_digest": "sha256:d218fa2e651316f6fbf2a5bbec0848490c037d4f085da4a75e57451ce6946361",
+  "provenance": {
+    "revision": "c72f543defbcd395c6de767729b8862f43b8200a",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}
