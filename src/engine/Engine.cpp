@@ -1583,7 +1583,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       v.block_peak = 0;
       uint64_t at = clock_ + uint64_t(j * n);
       finish_grid(v, prepared_[size_t(jobs_[group.first[i]])], v.last_peak, n, at);
-      retired |= v.track < 0;
+      retired |= v.track < 0 || v.asleep;
     }
     if (retired) {
       ++j;
