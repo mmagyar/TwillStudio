@@ -27,7 +27,7 @@ The containers run with `--network none`.
 ./tools/perf check 06                    # steady voice parameter and filter coefficient reuse
 ./tools/perf check 07                    # sampler interpolation and stereo mixing instruction budgets
 ./tools/perf check 17                    # real-time callback audit in direct and Safe playback
-./tools/perf check 18                    # scalar and NEON audio equivalence, and helper lanes against serial rendering
+./tools/perf check 18                    # scalar and NEON audio equivalence, helper lanes against serial rendering, and Chords voices waking from silence
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
@@ -82,8 +82,8 @@ The lock is the source for the host build type and the guest kernel flags.
 The guest kernel, the QEMU plugin and the host cases are built on every run, so a stale object cannot be measured.
 The image is built locally from the digest-pinned base image; the repository does not publish its own image digest.
 
-`helper-lanes` runs in a second image, built from `tests/perf/Dockerfile.threads` on top of the first, which adds `qemu-user` at the locked QEMU version.
-Its tag also covers that file, and the case pins the file's hash as an input.
+`helper-lanes` and `chord-wake` run in a second image, built from `tests/perf/Dockerfile.threads` on top of the first, which adds `qemu-user` at the locked QEMU version.
+Its tag also covers that file, and `helper-lanes` pins the file's hash as an input.
 Only rank 18, `all` and `selfcheck` build it.
 
 ## The rank 00 cases
@@ -465,6 +465,13 @@ The output holds no audio digest, so an intended sound change leaves the referen
 Those decide how often work goes to the helpers, which the reference counts exactly.
 The reference was frozen at `985046e` with the measurement adapter applied.
 
+`chord-wake` checks that a Chords voice does not click when it starts sounding again.
+With Main output only, the NEON path skips a voice whose gain is zero and restores its state when the gain returns.
+The guest renders two `ChordEngine` instances in 12-frame blocks at 48 kHz. One also renders Aux, which keeps every voice running, and the other renders Main only.
+Timbre or morph jumps after 400, 407 or 431 blocks, at four pitches and for six changes, which gives 72 wakes.
+The Main outputs may differ by at most 3% of the peak, both while the first setting is held and for 24 blocks after the jump.
+The stale state this guards against gave differences up to 66%, and restored state stays below 1.4%.
+
 ## Counter definitions
 
 | Counter | Unit | What it counts |
@@ -642,6 +649,8 @@ The reference was frozen at `985046e` with the measurement adapter applied.
 | `scalar_tail_frames` | frame | frames processed by scalar tails after vector chunks |
 | `compared_callbacks` | audio_callback | callbacks with helpers compared with the serial run |
 | `rendered_frames` | frame | stereo frames summed over the nine `helper-lanes` runs |
+| `chord_wakes` | wake | parameter jumps rendered by `chord-wake` |
+| `compared_frames` | frame | frames `chord-wake` compared between its two engines |
 | `wet_mix_dispatches` | dispatch | voice mixes with effect sends shared out to the helpers |
 | `effect_dispatches` | dispatch | callbacks whose chorus, delay and reverb were shared out to the helpers |
 | `constant_parameter_evaluations` / `changed_parameter_evaluations` / `automated_parameter_evaluations` | evaluation | cache misses computing base track macro and tone settings with automation and locks |

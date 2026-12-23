@@ -28,6 +28,7 @@
     "helper_lanes_adapter": "tests/perf/guest/helper_lanes.cpp",
     "helper_lanes_tape_header": "tests/perf/HelperLanesTape.h",
     "helper_lanes_image": "tests/perf/Dockerfile.threads",
+    "chord_wake_adapter": "tests/perf/guest/chord_wake.cpp",
     "realtime_tape": "tests/perf/fixtures/17/realtime-tape.txt",
     "realtime_expected": "tests/perf/fixtures/17/realtime-expected.txt",
     "worker_tape": "tests/perf/fixtures/05/worker-tape.txt",
@@ -356,6 +357,13 @@
             "helper_lanes_adapter",
             "helper_lanes_tape_header",
             "helper_lanes_image"
+          ]
+        },
+        {
+          "id": "chord-wake",
+          "description": "Chords voices that start sounding after a silent stretch, with the Main-only NEON path held to the path that also renders Aux.",
+          "fixtures": [
+            "chord_wake_adapter"
           ]
         }
       ]

@@ -521,6 +521,13 @@ function build(cpus: string | null, selector: string) {
       "build helper lanes guest",
       { cpus },
     );
+    const chordWake = `${guestDir}/chord-wake`;
+    mkdirSync(hostPath(chordWake), { recursive: true });
+    mustDocker(
+      ["sh", "tests/perf/guest/build-chord-wake.sh", chordWake, `${equiv}/vector/objs`, ...lock.guest_flags],
+      "build chord wake guest",
+      { cpus },
+    );
   }
 
   const samplerMix = `${guestDir}/sampler-mix`;
@@ -624,7 +631,7 @@ function caseTimeoutMs(caseDef: CaseDef): number {
 }
 
 function caseImage(caseDef: CaseDef): string {
-  return caseDef.id === "helper-lanes" ? threadImage : image;
+  return caseDef.id === "helper-lanes" || caseDef.id === "chord-wake" ? threadImage : image;
 }
 
 function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): string[] {
@@ -668,6 +675,7 @@ function caseArguments(caseDef: CaseDef, overrides: Record<string, string>): str
     args.push("--guest", containerPath(`${guestDir}/audio-equivalence`));
   }
   if (caseDef.id === "helper-lanes") args.push("--guest", containerPath(`${guestDir}/helper-lanes`));
+  if (caseDef.id === "chord-wake") args.push("--guest", containerPath(`${guestDir}/chord-wake`));
   if (caseDef.id === "pluck") {
     args.push("--tape", containerPath(overrides.pluck_tape ?? registry.fixtures.pluck_tape));
     args.push("--expected", containerPath(overrides.pluck_expected ?? registry.fixtures.pluck_expected));
@@ -1541,6 +1549,18 @@ async function commandSelfcheck(cpus: string | null) {
       inject,
       expected: () => [
         { field: "case", expected: "a completed measurement", actual: `twill_perf: helper-lanes: ${message}` },
+      ],
+    })),
+    ...[
+      ["click", "click change=timbre-saw note=24 held=400"],
+      ["empty-run", "72 wakes expected, 0 ran"],
+    ].map(([inject, message]): Control => ({
+      name: `chord-wake-${inject}`,
+      rank: "18",
+      caseId: "chord-wake",
+      inject,
+      expected: () => [
+        { field: "case", expected: "a completed measurement", actual: `twill_perf: chord-wake: ${message}` },
       ],
     })),
     {
