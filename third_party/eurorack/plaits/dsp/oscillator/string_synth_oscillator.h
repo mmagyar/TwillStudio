@@ -305,9 +305,11 @@ class StringSynthOscillator {
   }
 
   void Skip(float frequency, size_t size) {
-    frequency_ = frequency * 8.0f;
-    phase_ += frequency_ * static_cast<float>(size);
-    if (phase_ >= 8.0f) phase_ -= 8.0f;
+    frequency *= 8.0f;
+    const float frames = static_cast<float>(size);
+    phase_ += frames * frequency_ + 0.5f * (frames + 1.0f) * (frequency - frequency_);
+    frequency_ = frequency;
+    phase_ -= 8.0f * static_cast<float>(static_cast<int>(phase_ * 0.125f));
     segment_ = static_cast<int>(phase_);
     next_sample_ = 0.0f;
   }
