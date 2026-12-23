@@ -14,7 +14,10 @@ i=0
 pids=""
 for f in $(find third_party/eurorack -name '*.cc' | sort) src/engine/PlaitsVoice.cpp src/engine/Engine.cpp src/engine/Dispatch.cpp src/engine/Effects.cpp src/engine/Snapshot.cpp src/model/Project.cpp src/perf/Counters.cpp; do
   i=$((i + 1))
-  o="$OUT/objs/$i.o"
+  case "$f" in
+    third_party/*) o="$OUT/objs/dsp$i.o" ;;
+    *) o="$OUT/objs/$i.o" ;;
+  esac
   arm-linux-gnueabihf-g++ $FLAGS -DTEST -DTWILL_PERF_COUNTERS=1 -Isrc -Ithird_party/eurorack -include cstdio -w -ffunction-sections -fdata-sections -c "$f" -o "$o" &
   pids="$pids $!"
   if [ $((i % 8)) -eq 0 ]; then

@@ -27,7 +27,7 @@ The containers run with `--network none`.
 ./tools/perf check 06                    # steady voice parameter and filter coefficient reuse
 ./tools/perf check 07                    # sampler interpolation and stereo mixing instruction budgets
 ./tools/perf check 17                    # real-time callback audit in direct and Safe playback
-./tools/perf check 18                    # scalar and NEON audio equivalence across six fixtures
+./tools/perf check 18                    # scalar and NEON audio equivalence, and helper lanes against serial rendering
 ./tools/perf check all                   # every registered rank, in rank order
 ./tools/perf verify 00                   # three normal plus three loaded runs
 ./tools/perf verify 01
@@ -81,6 +81,10 @@ Every run verifies the package versions and the compiler, QEMU, CMake, Ninja and
 The lock is the source for the host build type and the guest kernel flags.
 The guest kernel, the QEMU plugin and the host cases are built on every run, so a stale object cannot be measured.
 The image is built locally from the digest-pinned base image; the repository does not publish its own image digest.
+
+`helper-lanes` runs in a second image, built from `tests/perf/Dockerfile.threads` on top of the first, which adds `qemu-user` at the locked QEMU version.
+Its tag also covers that file, and the case pins the file's hash as an input.
+Only rank 18, `all` and `selfcheck` build it.
 
 ## The rank 00 cases
 
@@ -414,7 +418,7 @@ The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a0
 It checks the frozen header and master digest `fnv1a64:7d4ec0e6513be4e1` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
 The case output file digest is `sha256:3e232d0661e489b20a61b60807a5df47f80a7a5b0b24b76e177d5a8da7a2317e`.
 
-## The rank 18 case
+## The rank 18 cases
 
 `audio-equivalence` renders six fixtures for 4,096 stereo frames each plus 1,024 continuation frames:
 Pluck, Pad, Chords, sampler loops, pan ramps and release tails.
@@ -443,6 +447,23 @@ and coverage checks. A failure there names its `rate`. The frozen output and cou
 digest, the fixture hashes, counter units and exact integer limits. The reference was frozen at
 `2d2d1d4` with 61,440 compared channel samples, zero bit differences, 6 fixtures, 24,576 main frames
 and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling never enter the result.
+
+`helper-lanes` compares the production `Engine` with 0, 1 and 2 helper threads at 24, 32 and 48 kHz.
+The guest is an ARM Linux program with real threads under `qemu-arm`, built with the locked guest flags.
+Each of the nine runs is a separate process that renders two scenes of 42 callbacks from 1 to 2,048 frames:
+
+- `steady` starts with reverb sends only and sends to all three effects from callback 13.
+- `automated` moves reverb size, delay time, low EQ, compressor threshold and master level, so neighbouring grids use different settings.
+
+Both scenes change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
+The guest digests the audio, meters, compressor reduction, voice count and position of every callback.
+The host requires each digest with 1 and 2 helpers to equal the one without helpers, and names the first callback that differs.
+
+A run fails when it lacks a callback, frame or its end line, is silent, or reports another rate or helper count.
+`wet_mix_dispatches` and `effect_dispatches` must be above zero with helpers and zero without them.
+Two rates with the same audio also fail.
+The output holds no audio digest, so an intended sound change leaves the reference valid.
+The reference was frozen at `985046e` with the measurement adapter applied.
 
 ## Counter definitions
 
@@ -619,6 +640,10 @@ and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling n
 | `pan_vector_frames` | frame | frames processed by the vector pan path |
 | `scale_vector_frames` | frame | frames processed by the vector gain-ramp path |
 | `scalar_tail_frames` | frame | frames processed by scalar tails after vector chunks |
+| `compared_callbacks` | audio_callback | callbacks with helpers compared with the serial run |
+| `rendered_frames` | frame | stereo frames summed over the nine `helper-lanes` runs |
+| `wet_mix_dispatches` | dispatch | voice mixes with effect sends shared out to the helpers |
+| `effect_dispatches` | dispatch | callbacks whose chorus, delay and reverb were shared out to the helpers |
 | `constant_parameter_evaluations` / `changed_parameter_evaluations` / `automated_parameter_evaluations` | evaluation | cache misses computing base track macro and tone settings with automation and locks |
 | `constant_macro_param_evaluations` / `changed_macro_param_evaluations` / `automated_macro_param_evaluations` | evaluation | cache misses constructing base `MacroParams` values |
 | `constant_filter_evaluations` / `changed_filter_evaluations` / `automated_filter_evaluations` | evaluation | cache misses computing enabled `ToneStage` filter coefficients |
@@ -645,17 +670,17 @@ A result has no timestamp, host name, path, runtime or live clock value.
     "sampler_pcm": "sha256:761157710345aa0f66cbbbff4a031a4abc1f919fa79a5f5054032f42e73ad4f5"
   },
   "counters": {
-    "guest_instructions": 35507,
+    "guest_instructions": 22697,
     "host_frames": 1026
   },
   "limits": {
-    "guest_instructions": 35507,
+    "guest_instructions": 22697,
     "host_frames": 1026
   },
   "output_digest": "sha256:a6f7e508bc05ea993e999920d5d9cf77c1e18d3e40760306133ca04944a46f6c",
   "reference": {
-    "revision": "735717c60249acb3f6c227d4528d50ee41814936",
-    "sha256": "sha256:cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075"
+    "revision": "985046e0b73053b7f52020daa37a8fd0cdb15596",
+    "sha256": "sha256:7bf65cd7e278bcb3bfde8023637f97970bd6b350d056a57404a432e83a0f8016"
   },
   "verdict": "pass"
 }
@@ -670,18 +695,18 @@ There is no tolerance, retry or slower-result acceptance.
 A failed check prints one readable line and one machine-readable line per difference:
 
 ```
-FAIL 00/editor: counters.canvas_fills expected 67230 actual 67231
-DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":67230,"actual":67231}
+FAIL 00/editor: counters.canvas_fills expected 58555 actual 58556
+DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":58555,"actual":58556}
 ```
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs sixty mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs 64 mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
 | --- | --- | --- |
-| One excess operation | Editor draws one extra 1 × 1 canvas fill | `counters.canvas_fills` 67,230 → 67,231, `counters.canvas_pixels` 34,531,459 → 34,531,460, and the output digest |
+| One excess operation | Editor draws one extra 1 × 1 canvas fill | `counters.canvas_fills` 58,555 → 58,556, `counters.canvas_pixels` 29,899,606 → 29,899,607, and the output digest |
 | One altered sample | One low bit flipped in host sampler output | `output_digest` differs from the reference |
 | One lost queue event | The locate event is dropped from the tape | `counters.queue_events_applied` 6 → 5, note starts and note events 4 → 2, and the output digest |
 | One lost trace event | The first parsed stage event is removed after parsing | `counters.trace_events` 78 → 77, `counters.stage_setup_ticks` 45 → 40, and the output digest |
@@ -733,6 +758,10 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Audio equivalence boundary sample flip | One low bit flipped in fixture 0, frame 4096, channel 1 | Case fails naming `fixture=pluck frame=4096 channel=1`, scalar bits `0xbc480cca`, vector bits `0xbc480ccb` and `differences=1` |
 | Audio equivalence final sample flip | One low bit flipped in fixture 0, frame 5119, channel 0 | Case fails naming `fixture=pluck frame=5119 channel=0`, scalar bits `0xba18021b`, vector bits `0xba18021a` and `differences=1` |
 | Audio equivalence vector disabled | Rank 18 vector guest replaced by the scalar guest | Case fails with `missing coverage fixture=pluck path=pluck_grouped actual=0` |
+| Altered helper callback | One low bit flipped in the last callback digest with two helpers at 48 kHz | Case fails with `mismatch rate=48000 helpers=2 scene=automated callback=41` |
+| Missing helper callback | The last callback with two helpers at 48 kHz is dropped | Case fails with `short run rate=48000 helpers=2 scene=automated callbacks=41 of 42` |
+| Empty helper run | The guest output with two helpers at 48 kHz is emptied | Case fails with `short run rate=48000 helpers=2 scene=steady callbacks=0 of 42` |
+| Helpers left out of rendering | Two helpers start but the callbacks render without them | Case fails with `wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0` |
 | Missing steady fixture | Rank 06 interaction tape path absent | `inputs.steady_tape` expected hash, actual `missing` |
 | Missing steady expected | Rank 06 expected output path absent | `inputs.steady_expected` expected hash, actual `missing` |
 | Altered steady sample | One low bit flipped in the rank 06 constant output | `output_digest` differs from the reference |
@@ -749,8 +778,8 @@ The reference file of each case also pins its input hashes:
 
 | Reference | SHA-256 |
 | --- | --- |
-| `references/00/editor.json` | `04a69cc97d1147c24c4f04349a02979ea84e3ac204135bef4d640d45b6aeaa88` |
-| `references/00/audio-kernel.json` | `cfa3680191fec92d3d0c49bb866012aa95c39fc754695e86cf620b1942824075` |
+| `references/00/editor.json` | `44462e28a9fbaa13ed750eafc3770acfa1677dc109ede1288011926e4d2fc385` |
+| `references/00/audio-kernel.json` | `7bf65cd7e278bcb3bfde8023637f97970bd6b350d056a57404a432e83a0f8016` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
 | `references/01/dispatch.json` | `1ed2a613be07d9b9c12026b482d7e9cd2387600b712dda70c57f3223a26370b1` |
@@ -764,6 +793,7 @@ The reference file of each case also pins its input hashes:
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `cc72b751f2d45cdb4b266e3258206d628e7b7e2bf27d82167b79e14358804d1f` |
 | `references/18/audio-equivalence.json` | `ce865546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
+| `references/18/helper-lanes.json` | `dc90d26d34a9859d5bec938c65c9c9aad98e1e5f63eb0b6bb79105d9b951db0e` |
 
 ## Runner profiles
 

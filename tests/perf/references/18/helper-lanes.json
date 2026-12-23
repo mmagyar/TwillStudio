@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "rank": "18",
+  "case": "helper-lanes",
+  "seed": 20260100,
+  "units": {
+    "compared_callbacks": "audio_callback",
+    "effect_dispatches": "dispatch",
+    "rendered_frames": "frame",
+    "wet_mix_dispatches": "dispatch"
+  },
+  "inputs": {
+    "helper_lanes_adapter": "sha256:66c71b3b419cefc06850a9252655991b59e0ba92e34996c89a4f25c87566a6fb",
+    "helper_lanes_image": "sha256:42db6966fbaf561fb9cff1cb6be11ba8cd7b46034e53ce9bcc10cca52a4f14b7",
+    "helper_lanes_tape_header": "sha256:b1d1c26e60c3b24ac7fba3d24cb1043fb60ba69f8a8feeccad6f11115d6ec36d"
+  },
+  "limits": {
+    "compared_callbacks": 504,
+    "effect_dispatches": 300,
+    "rendered_frames": 501552,
+    "wet_mix_dispatches": 314
+  },
+  "output_digest": "sha256:d0db50beed8e0478e7127d5b9a8eaa67c00be30f9ea9378b20f6f428c620661c",
+  "provenance": {
+    "revision": "985046e0b73053b7f52020daa37a8fd0cdb15596",
+    "adapter": "twill_perf/1",
+    "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
+  }
+}
