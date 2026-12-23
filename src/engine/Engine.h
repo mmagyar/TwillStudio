@@ -338,8 +338,8 @@ class Engine {
     return clock_;
 #endif
   }
-  void watch_residue(Voice& v, const VoiceOut& out, float gain, float peak, int n, bool grid_start);
-  bool residue_holds(Voice& v, float gain) const;
+  void watch_residue(Voice& v, const VoiceOut& out, float gain, int n, bool grid_start);
+  bool leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const;
   void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {
     bool valid = false;

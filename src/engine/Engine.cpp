@@ -1598,7 +1598,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       v.last_peak = std::max(peak[i], v.block_peak);
       v.block_peak = 0;
       uint64_t at = clock_ + uint64_t(j * n);
-      watch_residue(v, o, gl[i] + gr[i], v.last_peak, n, true);
+      if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, o, gl[i] + gr[i], n, true);
       finish_grid(v, prepared_[size_t(jobs_[group.first[i]])], v.last_peak, n, at);
       retired |= v.track < 0 || v.asleep;
     }
@@ -1629,9 +1629,9 @@ bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending, float
   return ceiling <= limit;
 }
 
-void Engine::watch_residue(Voice& v, const VoiceOut& out, float gain, float peak, int n, bool grid_start) {
+__attribute__((noinline)) void Engine::watch_residue(Voice& v, const VoiceOut& out, float gain, int n, bool grid_start) {
   if (grid_start) v.block_low = FLT_MAX, v.block_high = -FLT_MAX;
-  if (excess_gain_ <= 1 || peak > kLastBit || v.instrument != InstrumentType::Macro) return;
+  if (v.instrument != InstrumentType::Macro) return;
   if (gain <= 0) {
     v.block_low = -FLT_MAX, v.block_high = FLT_MAX;
     return;
@@ -1643,23 +1643,23 @@ void Engine::watch_residue(Voice& v, const VoiceOut& out, float gain, float peak
   }
 }
 
-bool Engine::residue_holds(Voice& v, float gain) const {
+__attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const {
+  if (peak > kLastBit) {
+    v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
+    return false;
+  }
   const float low = std::min(v.residue_low, v.block_low), high = std::max(v.residue_high, v.block_high);
   const bool holds = low <= high && (high - low) * gain < kFaintestCut;
   v.residue_low = holds ? low : v.block_low;
   v.residue_high = holds ? high : v.block_high;
-  return holds;
+  return holds || decayed(v, pc, true, kFaintestCut);
 }
 
 void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at) {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const float level = peak * v.gain * t.loudest_level;
   bool inaudible = level * excess_gain_ < kInaudibleLevel;
-  if (excess_gain_ > 1 && peak <= kLastBit) {
-    inaudible |= residue_holds(v, v.gain * t.loudest_level * post_gain_) || decayed(v, pc, true, kFaintestCut);
-  } else {
-    v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
-  }
+  if (excess_gain_ > 1) inaudible |= leftover(v, pc, peak, v.gain * t.loudest_level * post_gain_);
   v.settled = inaudible ? v.settled + 1 : 0;
   if (v.gate > 0) {
     v.gate -= n;
@@ -1773,7 +1773,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       out.meter = std::max(std::fabs(peak * gl), std::fabs(peak * gr));
       v.last_peak = std::max(peak, v.block_peak);
       v.block_peak = 0;
-      watch_residue(v, out, gl + gr, v.last_peak, n, true);
+      if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, out, gl + gr, n, true);
       finish_grid(v, pc, v.last_peak, n, voice_clock);
       start = j + 1;
       return v.track >= 0 && !v.asleep;
@@ -1904,7 +1904,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     }
 #endif
     out.meter = meter;
-    watch_residue(v, out, gl + gr, peak, n, grid_start);
+    if (excess_gain_ > 1 && peak <= kLastBit) watch_residue(v, out, gl + gr, n, grid_start);
 
     if (grid_end) {
       finish_grid(v, pc, peak, n, voice_clock);
