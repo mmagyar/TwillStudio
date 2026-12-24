@@ -601,18 +601,25 @@ class NaiveSvf {
   }
   
 #ifdef TWILL_VITA_NEON
-  __attribute__((noinline)) static void LowPassPair(NaiveSvf* pair, float* left, float* right, size_t size, float direct, float cross) {
-    auto& a = pair[0];
-    auto& b = pair[1];
-    float32x2_t f = {a.f_, b.f_}, damp = {a.damp_, b.damp_};
+  __attribute__((noinline)) static void LowPassPair(NaiveSvf* filters, float (*pair)[2], int size, float direct,
+                                                    float cross) {
+    NaiveSvf& a = filters[0];
+    NaiveSvf& b = filters[1];
+    const auto apart = [](float32x2_t x) {
+      asm("" : "+w"(x));
+      return x;
+    };
+    const float32x2_t f = {a.f_, b.f_}, damp = {a.damp_, b.damp_}, mix = {direct, cross};
+    const float32x2_t keep = vsub_f32(vdup_n_f32(1.0f), vmul_f32(f, vadd_f32(damp, f)));
     float32x2_t lp = {a.lp_, b.lp_}, bp = {a.bp_, b.bp_};
-    for (size_t i = 0; i < size; ++i) {
-      auto notch = vmls_f32(float32x2_t{left[i], right[i]}, bp, damp);
-      lp = vmla_f32(lp, f, bp);
-      bp = vmla_f32(bp, f, vsub_f32(notch, lp));
-      auto mix = vmla_n_f32(vmul_n_f32(lp, direct), vrev64_f32(lp), cross);
-      left[i] = mix[0];
-      right[i] = mix[1];
+#pragma GCC unroll 4
+    for (int i = 0; i < size; ++i) {
+      const float32x2_t in = apart(vmul_f32(vld1_f32(pair[i]), f)), kept = apart(vmul_f32(bp, keep));
+      const float32x2_t back = apart(vmul_f32(lp, f)), rise = apart(vmul_f32(bp, f));
+      bp = vsub_f32(vadd_f32(in, kept), back);
+      lp = vadd_f32(lp, rise);
+      const float32x2_t crossed = apart(vmul_lane_f32(vrev64_f32(lp), mix, 1));
+      vst1_f32(pair[i], vadd_f32(apart(vmul_lane_f32(lp, mix, 0)), crossed));
     }
     a.lp_ = lp[0];
     b.lp_ = lp[1];

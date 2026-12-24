@@ -52,8 +52,7 @@ class Ensemble {
     phase_1_ = 0;
     phase_2_ = 0;
 #ifdef TWILL_VITA_NEON
-    for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
-    cached_depth_ = -1.0f;
+    std::fill_n(engine_.raw_buffer(), kBufferSize, 0.0f);
     ring_pos_ = 0;
 #endif
   }
@@ -61,15 +60,16 @@ class Ensemble {
   void Reset() {
     engine_.Clear();
 #ifdef TWILL_VITA_NEON
-    for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
-    cached_depth_ = -1.0f;
+    std::fill_n(engine_.raw_buffer(), kBufferSize, 0.0f);
     ring_pos_ = 0;
 #endif
   }
   
   void Process(float* left, float* right, size_t size) {
 #ifdef TWILL_VITA_NEON
-    ProcessNeon(left, right, size);
+    float pair[kLongestRun][2];
+    for (size_t i = 0; i < size; ++i) pair[i][0] = left[i], pair[i][1] = right[i];
+    ProcessPair(pair, left, right, static_cast<int>(size));
 #else
     typedef E::Reserve<511, E::Reserve<511> > Memory;
     E::DelayLine<Memory, 0> line_l;
@@ -126,56 +126,51 @@ class Ensemble {
 #endif
   }
 #ifdef TWILL_VITA_NEON
-  __attribute__((noinline)) void ProcessNeon(float* left, float* right, size_t size) {
-    typedef E::Reserve<511, E::Reserve<511> > Memory;
-    E::DelayLine<Memory, 0> line_l;
-    E::DelayLine<Memory, 1> line_r;
-    E::Context c;
-
-    static_assert(decltype(line_r)::base == 512);
-    const float dry_amount = 1.0f - amount_ * 0.5f;
-    const float a = depth_ * (160.0f * kRateRatio);
-    const float b = depth_ * (16.0f * kRateRatio);
-    constexpr uint32_t shift = 32 - kSineLUTBits;
-    if (depth_ != cached_depth_) {
-      for (int k = 0; k < 3; ++k) previous_[k] = UINT32_MAX;
-      cached_depth_ = depth_;
+  __attribute__((noinline)) void ProcessPair(const float (*pair)[2], float* left, float* right, int size) {
+    static_assert(kRing >= int(kCenter + 176.0f * kRateRatio) + 2 + kLongestRun && kMirror > kLongestRun);
+    float* const lines[2] = {engine_.raw_buffer(), engine_.raw_buffer() + kRing + kMirror};
+    const float dry = 1.0f - amount_ * 0.5f;
+    for (int n = 0; n < size; n += 4) {
+      const float32x4x2_t in = vld2q_f32(pair[n]);
+      const int at = (ring_pos_ + n) & (kRing - 1);
+      vst1q_f32(lines[0] + at, in.val[0]);
+      vst1q_f32(lines[1] + at, in.val[1]);
+      if (at < kMirror) {
+        vst1q_f32(lines[0] + at + kRing, in.val[0]);
+        vst1q_f32(lines[1] + at + kRing, in.val[1]);
+      }
+      vst1q_f32(left + n, vmulq_n_f32(in.val[0], dry));
+      if (right) vst1q_f32(right + n, vmulq_n_f32(in.val[1], dry));
     }
-    float* const ring = engine_.raw_buffer();
-    int32_t rp = ring_pos_;
-    for (size_t j = 0; j < size; ++j) {
-      rp = (rp - 1) & 511;
-      const float left_in = left[j];
-      const float right_in = right[j];
-      vst1_f32(ring + 2 * rp, float32x2_t{left_in, right_in});
-      phase_1_ += kSlowIncrement;
-      phase_2_ += kFastIncrement;
-      auto tap = [&](int k, uint32_t step) {
-        uint32_t slow = (phase_1_ + step) >> shift;
-        uint32_t fast = (phase_2_ + step) >> shift;
-        uint32_t key = (slow << kSineLUTBits) | fast;
-        if (key != previous_[k]) {
-          float offset = (lut_sine[slow] * a + lut_sine[fast] * b) + kCenter;
-          integral_[k] = int(offset);
-          fraction_[k] = offset - float(integral_[k]);
-          older_[k] = vld1_f32(ring + 2 * ((rp + integral_[k] + 1) & 511));
-          previous_[k] = key;
-        }
-        auto curr = vld1_f32(ring + 2 * ((rp + integral_[k]) & 511));
-        auto val = vmla_n_f32(curr, vsub_f32(older_[k], curr), fraction_[k]);
-        older_[k] = curr;
-        return val;
-      };
-      auto wet = vmul_n_f32(tap(0, 0), 0.33f);
-      wet = vmla_n_f32(wet, tap(1, 1417339207u), 0.33f);
-      wet = vmla_n_f32(wet, vrev64_f32(tap(2, 2834678415u)), 0.33f);
-      auto dry = float32x2_t{left_in, right_in};
-      auto mix = vmla_n_f32(vmul_n_f32(wet, amount_), dry, dry_amount);
-      left[j] = mix[0];
-      right[j] = mix[1];
+    const float a = depth_ * (160.0f * kRateRatio), b = depth_ * (16.0f * kRateRatio), wet = 0.33f * amount_;
+    constexpr uint32_t kShift = 32 - kSineLUTBits, kPart = (1u << kShift) - 1;
+    for (int tap = 0; tap < 3; ++tap) {
+      const uint32_t turn = tap == 0 ? 0u : tap == 1 ? 1417339207u : 2834678415u;
+      uint32_t slow = phase_1_ + turn + kSlowIncrement, fast = phase_2_ + turn + kFastIncrement;
+      const float* const first = lines[tap == 2], *const second = lines[tap != 2];
+      for (int n = 0; n < size;) {
+        const float offset = (lut_sine[slow >> kShift] * a + lut_sine[fast >> kShift] * b) + kCenter;
+        const int delay = static_cast<int>(offset);
+        const float older = (offset - static_cast<float>(delay)) * wet;
+        const uint32_t held = std::min((kPart - (slow & kPart)) / kSlowIncrement, (kPart - (fast & kPart)) / kFastIncrement);
+        const int count = std::min(size - n, static_cast<int>(held) + 1);
+        const int at = (ring_pos_ + n - delay - 1) & (kRing - 1);
+        AddTap(left + n, first + at, older, wet - older, count);
+        if (right) AddTap(right + n, second + at, older, wet - older, count);
+        n += count;
+        slow += static_cast<uint32_t>(count) * kSlowIncrement;
+        fast += static_cast<uint32_t>(count) * kFastIncrement;
+      }
     }
-    ring_pos_ = rp;
+    phase_1_ += static_cast<uint32_t>(size) * kSlowIncrement;
+    phase_2_ += static_cast<uint32_t>(size) * kFastIncrement;
+    ring_pos_ = (ring_pos_ + size) & (kRing - 1);
   }
+  static constexpr int kLongestRun = 96;
+  static constexpr int kRing = 512, kMirror = 128;
+  static constexpr size_t kBufferSize = 2 * (kRing + kMirror);
+#else
+  static constexpr size_t kBufferSize = 1024;
 #endif
   inline void set_amount(float amount) {
     amount_ = amount;
@@ -186,6 +181,24 @@ class Ensemble {
   }
   
  private:
+#ifdef TWILL_VITA_NEON
+  static inline void AddTap(float* out, const float* line, float older, float newer, int count) {
+    const float32x2_t weights = {older, newer};
+    int i = 0;
+    for (; i + 4 <= count; i += 4) {
+      const float32x4_t a = Apart(vmulq_lane_f32(vld1q_f32(line + i), weights, 0));
+      const float32x4_t b = Apart(vmulq_lane_f32(vld1q_f32(line + i + 1), weights, 1));
+      vst1q_f32(out + i, vaddq_f32(vaddq_f32(vld1q_f32(out + i), a), b));
+    }
+    for (; i < count; ++i) out[i] += line[i] * older + line[i + 1] * newer;
+  }
+
+  static inline float32x4_t Apart(float32x4_t x) {
+    asm("" : "+w"(x));
+    return x;
+  }
+#endif
+
   static constexpr uint32_t kSlowIncrement = uint32_t(67289.0 * 48000 / PLAITS_SAMPLE_RATE);
   static constexpr uint32_t kFastIncrement = uint32_t(589980.0 * 48000 / PLAITS_SAMPLE_RATE);
   static constexpr float kCenter = 192.0f * kRateRatio;
@@ -198,12 +211,7 @@ class Ensemble {
   uint32_t phase_1_;
   uint32_t phase_2_;
 #ifdef TWILL_VITA_NEON
-  uint32_t previous_[3];
-  float fraction_[3];
-  int integral_[3];
-  float32x2_t older_[3];
-  float cached_depth_ = -1.0f;
-  int32_t ring_pos_ = 0;
+  int ring_pos_ = 0;
 #endif
   
   DISALLOW_COPY_AND_ASSIGN(Ensemble);

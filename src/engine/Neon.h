@@ -8,6 +8,16 @@
 #include "perf/Counters.h"
 
 namespace twill::neon {
+inline float32x4_t apart(float32x4_t x) {
+  asm("" : "+w"(x));
+  return x;
+}
+
+inline float apart(float x) {
+  asm("" : "+t"(x));
+  return x;
+}
+
 struct Four {
   float32x4_t v;
   Four() = default;
@@ -160,20 +170,14 @@ inline void scale(float* l, float* r, int n, float from, float to) {
   }
 }
 
-template <bool Mono, bool Quantize = false>
+template <bool Mono>
 inline float pan(const float* l, const float* r, float gl, float gr, float* left, float* right, int n,
                  float& peak) {
-  static_assert(!Quantize || Mono);
   const float32x2_t gains = {gl, gr};
   auto left_peak = vdupq_n_f32(0), right_peak = left_peak;
   int i = 0;
   for (; i + 4 <= n; i += 4) {
-    auto a = vld1q_f32(l + i);
-    if constexpr (Quantize) {
-      auto scaled = vcvtq_s32_f32(vmulq_n_f32(a, -32767.0f));
-      auto clipped = vqmovn_s32(vaddq_s32(scaled, vdupq_n_s32(1)));
-      a = vcvtq_n_f32_s32(vmovl_s16(clipped), 15);
-    }
+    const auto a = vld1q_f32(l + i);
     const auto b = Mono ? a : vld1q_f32(r + i);
     vst1q_f32(left + i, vmulq_lane_f32(a, gains, 0));
     vst1q_f32(right + i, vmulq_lane_f32(b, gains, 1));
@@ -192,8 +196,7 @@ inline float pan(const float* l, const float* r, float gl, float gr, float* left
     meter = vget_lane_f32(vpmax_f32(meters, meters), 0);
   }
   for (; i < n; ++i) {
-    float a = l[i];
-    if constexpr (Quantize) a = std::clamp(1 + int(a * -32767.0f), -32768, 32767) * (1.0f / 32768.0f);
+    const float a = l[i];
     const float b = Mono ? a : r[i];
     left[i] = a * gl;
     right[i] = b * gr;

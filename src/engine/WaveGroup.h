@@ -2,6 +2,7 @@
 #include <type_traits>
 #include "plaits/dsp/voice.h"
 #include "engine/Neon.h"
+#include "engine/VoiceDsp.h"
 
 namespace twill {
 struct WaveState {
@@ -58,9 +59,7 @@ struct WaveGroup : twill::WaveState {
   };
 
   static F product(F a, F b) {
-    float32x4_t result = vmulq_f32(a.v, b.v);
-    asm("" : "+w"(result));
-    return result;
+    return twill::neon::apart(vmulq_f32(a.v, b.v));
   }
 
   __attribute__((always_inline)) static F hermite(const float* const* wave, uint64_t near, uint64_t far, F f) {
@@ -104,12 +103,6 @@ struct WaveGroup : twill::WaveState {
       }
     }
     blended = true;
-  }
-
-  static bool settled(const Voice& v, float trigger) {
-    if (v.lpg_envelope_.ramp_up_ || v.trigger_state_ != (trigger > 0.3f)) return false;
-    const auto& line = v.trigger_delay_line_;
-    return std::all_of(line, line + kMaxTriggerDelay, [&](float x) { return x == trigger; });
   }
 
   static constexpr int kFrames = int(kBlockSize);
@@ -215,7 +208,8 @@ struct WaveGroup : twill::WaveState {
 
   template <int count>
   __attribute__((noinline)) void run(Voice** voices, int grids, const float* gl, const float* gr,
-                                     float* (*left)[4], float* (*right)[4], float (*peak)[4]) {
+                                     float* (*left)[4], float* (*right)[4], float (*peak)[4],
+                                     twill::ToneLanes* tone) {
     if (!blended) blend_waves(count);
     constexpr int last = count - 1;
     const F one = 1.0f;
@@ -276,7 +270,6 @@ struct WaveGroup : twill::WaveState {
       float(*const frames)[4] = mono + grid * kFrames;
       smooth_edges(lanes, frames);
       const F largest = close_gate(lanes, frames);
-      spread<count>(frames, gl, gr, left[grid], right[grid]);
       vst1q_f32(peak[grid], largest.v);
       loudest = vmaxq_f32(loudest.v, largest.v);
       fading = product(fading, fade);
@@ -302,21 +295,36 @@ struct WaveGroup : twill::WaveState {
       };
       finish(v.out_post_processor_.lpg_, gains.out_gain);
       finish(v.aux_post_processor_.lpg_, gains.aux_gain);
-      if (loudest[k] <= 1.0f) continue;
-      const float l = std::fabs(gl[k]), r = std::fabs(gr[k]);
-      for (int grid = 0; grid < grids; ++grid) {
-        peak[grid][k] = std::min(peak[grid][k], 1.0f);
-        for (int i = 0; i < int(kBlockSize); ++i) {
-          left[grid][k][i] = std::max(-l, std::min(l, left[grid][k][i]));
-          right[grid][k][i] = std::max(-r, std::min(r, right[grid][k][i]));
-        }
+    }
+    if (loudest[0] > 1 || loudest[1] > 1 || loudest[2] > 1 || loudest[3] > 1) {
+      for (int j = 0; j < grids * kFrames; ++j)
+        vst1q_f32(mono[j], vmaxq_f32(vminq_f32(vld1q_f32(mono[j]), one.v), vnegq_f32(one.v)));
+      for (int grid = 0; grid < grids; ++grid) vst1q_f32(peak[grid], vminq_f32(vld1q_f32(peak[grid]), one.v));
+    }
+    deliver<count>(mono, grids, gl, gr, left, right, peak, tone);
+  }
+
+  template <int count>
+  static void deliver(float (*mono)[4], int grids, const float* gl, const float* gr, float* (*left)[4],
+                      float* (*right)[4], float (*peak)[4], twill::ToneLanes* tone) {
+    if (tone) {
+      tone->process(mono, grids * kFrames);
+      tone->store();
+    }
+    for (int grid = 0; grid < grids; ++grid) {
+      float(*const frames)[4] = mono + grid * kFrames;
+      if (tone) {
+        float32x4_t largest = vdupq_n_f32(0);
+        for (int j = 0; j < kFrames; ++j) largest = vmaxq_f32(largest, vabsq_f32(vld1q_f32(frames[j])));
+        vst1q_f32(peak[grid], largest);
       }
+      spread<count>(frames, gl, gr, left[grid], right[grid]);
     }
   }
 
   template <int count>
   void render(Voice** voices, WaveInput* params, const float* gl, const float* gr,
-              float** left, float** right, float* peak) {
+              float* (*left)[4], float* (*right)[4], float (*peak)[4], twill::ToneLanes* tone) {
     bool hold = unmodulated;
     constexpr int last = count - 1;
     auto gather = [&](auto fn) { return F(fn(0), fn(1), fn(2), fn(last)); };
@@ -369,7 +377,6 @@ struct WaveGroup : twill::WaveState {
       float aux_gain = gains.aux_gain * -32767.0f * env.gain();
       gain_delta[k] = (gain - main[k]->previous_gain_) / float(kBlockSize);
       aux_delta[k] = (aux_gain - aux[k]->previous_gain_) / float(kBlockSize);
-      peak[k] = 0;
     }
     auto delta = [&](auto fn) { return gather([&](int i) { return fn(i) / float(kBlockSize); }); };
     F phase = gather([&](int i) { return engine[i]->phase_; });
@@ -531,30 +538,20 @@ struct WaveGroup : twill::WaveState {
     F gain = gather([&](int i) { return main[i]->previous_gain_; });
     F dg = gather([&](int i) { return gain_delta[i]; });
     float32x4_t largest = vdupq_n_f32(0);
-    float32x4_t slice[4];
+    alignas(16) float mono[kBlockSize][4];
     for (size_t j = 0; j < kBlockSize; ++j) {
       gain = gain + dg;
       F s = samples[j] * gain;
       F filtered = primary.run(s, g, r, h);
       F val = filtered + (s - filtered) * bleed;
       auto pcm = vqmovn_s32(vaddq_s32(vcvtq_s32_f32(val.v), vdupq_n_s32(1)));
-      F mono = vcvtq_n_f32_s32(vmovl_s16(pcm), 15);
-      largest = vmaxq_f32(largest, vabsq_f32(mono.v));
-      slice[j % 4] = mono.v;
-      if (j % 4 == 3) {
-        auto ab = vtrnq_f32(slice[0], slice[1]), cd = vtrnq_f32(slice[2], slice[3]);
-        auto store = [&](int i, float32x4_t m) {
-          vst1q_f32(left[i] + j - 3, vmulq_n_f32(m, gl[i]));
-          vst1q_f32(right[i] + j - 3, vmulq_n_f32(m, gr[i]));
-        };
-        store(0, vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0])));
-        store(1, vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1])));
-        store(2, vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0])));
-        if (count == 4) store(3, vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1])));
-      }
+      const float32x4_t out = vcvtq_n_f32_s32(vmovl_s16(pcm), 15);
+      largest = vmaxq_f32(largest, vabsq_f32(out));
+      vst1q_f32(mono[j], out);
     }
+    vst1q_f32(peak[0], largest);
+    deliver<count>(mono, 1, gl, gr, left, right, peak, tone);
     for (int k = 0; k < count; ++k) {
-      peak[k] = largest[k];
       auto& e = *engine[k];
       e.phase_ = phase[k];
       e.previous_f0_ = freq[k];

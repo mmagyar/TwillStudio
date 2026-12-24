@@ -49,6 +49,9 @@ class StringMachineEngine : public Engine {
       float* aux,
       size_t size,
       bool* already_enveloped);
+#ifdef TWILL_VITA_NEON
+  bool Run(const EngineParameters& parameters, float* out, int size);
+#endif
 
  private:
   void ComputeRegistration(float registration, float* amplitudes);

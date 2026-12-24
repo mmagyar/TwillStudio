@@ -15,9 +15,9 @@ struct PlaitsDsp {
   static bool run_strings(PlaitsVoice& v, float* dst, int blocks);
   static int string_reject_reason(const PlaitsVoice& v);
   static bool run_group(WaveState& waves, PlaitsVoice** voices, int count, int grids, const float* gl, const float* gr,
-                        float* (*left)[4], float* (*right)[4], float (*peak)[4]);
+                        float* (*left)[4], float* (*right)[4], float (*peak)[4], ToneLanes* tone);
   static void render_group(WaveState& waves, PlaitsVoice** voices, MacroParams** params, int count,
-                           float* gl, float* gr, float** left, float** right, float* peak, bool repeat);
+                           float* gl, float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4], bool repeat, ToneLanes* tone);
 #endif
 };
 
@@ -25,6 +25,8 @@ extern template struct PlaitsDsp<24000>;
 extern template struct PlaitsDsp<32000>;
 
 #ifdef TWILL_VITA_NEON
+inline bool runs_ahead(int engine) { return engine == 6 || engine == 19; }
+
 inline bool same_synth_params(const MacroParams& a, const MacroParams& b) {
   return a.engine == b.engine && a.note == b.note && a.harmonics == b.harmonics && a.timbre == b.timbre &&
          a.morph == b.morph && a.decay == b.decay && a.lpg_colour == b.lpg_colour && a.fm_amount == b.fm_amount &&

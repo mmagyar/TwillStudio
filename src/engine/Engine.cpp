@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <optional>
 #include <cstring>
 #include <chrono>
 #include <system_error>
@@ -1590,16 +1591,10 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       waves.cached = false;
     }
     ToneStage* stages[4];
-    float* toned[4];
-    int voice_of[4], shaped = 0;
-    float voice_gl[4], voice_gr[4];
+    bool shapes = false;
     for (int i = 0; i < group.count; ++i) {
-      const bool shapes = active[i]->tone.active();
-      voice_gl[i] = shapes ? 1 : gl[i];
-      voice_gr[i] = shapes ? 1 : gr[i];
-      if (!shapes) continue;
-      stages[shaped] = &active[i]->tone;
-      voice_of[shaped++] = i;
+      stages[i] = &active[i]->tone;
+      shapes |= stages[i]->active();
     }
     for (int g = 0; g < grids; ++g)
       for (int i = 0; i < group.count; ++i) {
@@ -1607,20 +1602,13 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
         left[g][i] = o.l;
         right[g][i] = o.r;
       }
+    std::optional<ToneLanes> tone;
+    if (shapes) tone.emplace(stages, group.count);
     if (moved || j == 0 ||
-        !PlaitsVoice::run_group(waves, synth, group.count, grids, voice_gl, voice_gr, left, right, peak)) {
+        !PlaitsVoice::run_group(waves, synth, group.count, grids, gl, gr, left, right, peak, tone ? &*tone : nullptr)) {
       grids = 1;
-      PlaitsVoice::render_group(waves, synth, params, group.count, voice_gl, voice_gr, left[0], right[0], peak[0],
-                                j != 0 && !moved);
-    }
-    for (int g = 0; shaped > 0 && g < grids; ++g) {
-      for (int s = 0; s < shaped; ++s) toned[s] = left[g][voice_of[s]];
-      ToneStage::process_group(stages, toned, shaped, n);
-      for (int s = 0; s < shaped; ++s) {
-        const int i = voice_of[s];
-        peak[g][i] = 0;
-        neon::pan<true>(left[g][i], left[g][i], gl[i], gr[i], left[g][i], right[g][i], n, peak[g][i]);
-      }
+      PlaitsVoice::render_group(waves, synth, params, group.count, gl, gr, left, right, peak,
+                                j != 0 && !moved, tone ? &*tone : nullptr);
     }
     bool retired = false;
     for (int i = 0; i < group.count; ++i) {
@@ -1799,18 +1787,8 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       VoiceOut& out = job_out_[k * batch_size_ + j];
       float peak = 0;
 #ifdef TWILL_VITA_NEON
-      if (v.tone.active()) {
-        if (mono != main)
-          neon::pan<true, true>(mono, mono, 1, 1, vl, vr, kSubBlock, peak);
-        else
-          std::copy(main, main + kSubBlock, vl);
-        v.tone.process_mono(vl, kSubBlock);
-        peak = 0;
-        neon::pan<true>(vl, vl, gl, gr, out.l, out.r, kSubBlock, peak);
-      } else if (mono != main)
-        neon::pan<true, true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
-      else
-        neon::pan<true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
+      if (mono == main && v.tone.active()) v.tone.process_mono(main, kSubBlock);
+      neon::pan<true>(mono, mono, gl, gr, out.l, out.r, kSubBlock, peak);
 #else
       for (int i = 0; i < kSubBlock; ++i) {
         out.l[i] = main[i] * gl;
@@ -1828,7 +1806,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       finish_grid(v, pc, v.last_peak, n, voice_clock);
       start = j + 1;
       return v.track >= 0 && !v.asleep;
-    });
+    }, &v.tone);
   }
   for (int j = start; j < limit; ++j) {
     VoiceOut& out = job_out_[k * batch_size_ + j];

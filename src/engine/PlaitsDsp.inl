@@ -66,14 +66,17 @@ bool PlaitsDsp<Rate>::run_strings(PlaitsVoice& v, float* dst, int blocks) {
   static_assert(PlaitsVoice::kStringBlocks == plaits::StringEngine::kRunBlocks);
   static_assert(PlaitsVoice::kStringWarmup > plaits::kTriggerDelay + 1);
   if (blocks < 1 || blocks > PlaitsVoice::kStringBlocks || v.string_warmup_ != 0) return false;
-  if (!dsp(v.voice_).RunStrings(v.gate_ ? 1.0f : 0.0f, dst, blocks)) return false;
+  plaits::Voice& voice = dsp(v.voice_);
+  const float trigger = v.gate_ ? 1.0f : 0.0f;
+  if (voice.active_engine() == 19 ? !voice.RunStrings(trigger, dst, blocks) : !voice.RunGated(trigger, dst, blocks))
+    return false;
   v.rendered_high_ = v.gate_;
   return true;
 }
 
 template <int Rate>
 bool PlaitsDsp<Rate>::run_group(WaveState& state, PlaitsVoice** voices, int count, int grids, const float* gl,
-                                const float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4]) {
+                                const float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4], ToneLanes* tone) {
   auto& waves = static_cast<plaits::WaveGroup&>(state);
   static_assert(PlaitsVoice::kWaveBlocks == WaveState::kRunBlocks);
   if (!waves.cached || !waves.unmodulated) return false;
@@ -81,19 +84,19 @@ bool PlaitsDsp<Rate>::run_group(WaveState& state, PlaitsVoice** voices, int coun
   for (int i = 0; i < count; ++i) {
     const PlaitsVoice& v = *voices[i];
     active[i] = &dsp(v.voice_);
-    if (v.retrigger_ || v.rendered_high_ != v.gate_ || !plaits::WaveGroup::settled(*active[i], v.gate_ ? 1.0f : 0.0f))
+    if (v.retrigger_ || v.rendered_high_ != v.gate_ || !active[i]->TriggerSettled(v.gate_ ? 1.0f : 0.0f))
       return false;
   }
-  if (count == 4) waves.template run<4>(active, grids, gl, gr, left, right, peak);
-  else if (count == 3) waves.template run<3>(active, grids, gl, gr, left, right, peak);
-  else if (count == 2) waves.template run<2>(active, grids, gl, gr, left, right, peak);
-  else waves.template run<1>(active, grids, gl, gr, left, right, peak);
+  if (count == 4) waves.template run<4>(active, grids, gl, gr, left, right, peak, tone);
+  else if (count == 3) waves.template run<3>(active, grids, gl, gr, left, right, peak, tone);
+  else if (count == 2) waves.template run<2>(active, grids, gl, gr, left, right, peak, tone);
+  else waves.template run<1>(active, grids, gl, gr, left, right, peak, tone);
   return true;
 }
 
 template <int Rate>
 void PlaitsDsp<Rate>::render_group(WaveState& state, PlaitsVoice** voices, MacroParams** params, int count,
-                                   float* gl, float* gr, float** left, float** right, float* peak, bool repeat) {
+                                   float* gl, float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4], bool repeat, ToneLanes* tone) {
   auto& waves = static_cast<plaits::WaveGroup&>(state);
   plaits::WaveInput pending[4];
   plaits::Voice* active[4];
@@ -101,10 +104,10 @@ void PlaitsDsp<Rate>::render_group(WaveState& state, PlaitsVoice** voices, Macro
     render_span(*voices[i], *params[i], nullptr, &pending[i], repeat);
     active[i] = &dsp(voices[i]->voice_);
   }
-  if (count == 4) waves.template render<4>(active, pending, gl, gr, left, right, peak);
-  else if (count == 3) waves.template render<3>(active, pending, gl, gr, left, right, peak);
-  else if (count == 2) waves.template render<2>(active, pending, gl, gr, left, right, peak);
-  else waves.template render<1>(active, pending, gl, gr, left, right, peak);
+  if (count == 4) waves.template render<4>(active, pending, gl, gr, left, right, peak, tone);
+  else if (count == 3) waves.template render<3>(active, pending, gl, gr, left, right, peak, tone);
+  else if (count == 2) waves.template render<2>(active, pending, gl, gr, left, right, peak, tone);
+  else waves.template render<1>(active, pending, gl, gr, left, right, peak, tone);
 }
 #endif
 
@@ -113,7 +116,7 @@ void PlaitsDsp<Rate>::render_span(PlaitsVoice& v, const MacroParams& p, float* o
   constexpr int kBlockSize = PlaitsVoice::kBlockSize;
   auto* pending = static_cast<plaits::WaveInput*>(wave_input);
 #ifdef TWILL_VITA_NEON
-  if (p.engine == 19) {
+  if (runs_ahead(p.engine)) {
     if (!v.have_params_ || !same_synth_params(p, v.last_params_)) {
       MacroParams shaped = v.last_params_;
       shaped.timbre = p.timbre;
@@ -173,7 +176,7 @@ template <int Rate>
 void PlaitsDsp<Rate>::render_block(PlaitsVoice& v, const MacroParams& p, bool with_aux) {
   constexpr int kBlockSize = PlaitsVoice::kBlockSize;
 #ifdef TWILL_VITA_NEON
-  if (p.engine != 19) {
+  if (!runs_ahead(p.engine)) {
     if (v.have_params_) {
       v.have_params_ = false;
       v.string_warmup_ = 0;

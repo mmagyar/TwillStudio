@@ -92,6 +92,7 @@ class LPGEnvelope {
   inline float gain() const { return gain_; }
   inline float frequency() const { return frequency_; }
   inline float hf_bleed() const { return hf_bleed_; }
+  inline bool rising() const { return ramp_up_; }
   inline float loudest_gain() const { return ramp_up_ ? 1.0f : gain_; }
   
  private:

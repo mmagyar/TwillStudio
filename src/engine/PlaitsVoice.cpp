@@ -63,9 +63,9 @@ bool PlaitsVoice::run_strings(float* dst, int blocks) {
 }
 
 bool PlaitsVoice::run_group(WaveState& waves, PlaitsVoice** voices, int count, int grids, const float* gl,
-                            const float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4]) {
+                            const float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4], ToneLanes* tone) {
   if (!at_rate(voices[0]->sample_rate_, [&](auto dsp) {
-        return dsp.run_group(waves, voices, count, grids, gl, gr, left, right, peak);
+        return dsp.run_group(waves, voices, count, grids, gl, gr, left, right, peak, tone);
       }))
     return false;
   perf::add(perf::kVectorWavetableVoiceBlocks, uint64_t(count) * uint64_t(grids));
@@ -73,11 +73,10 @@ bool PlaitsVoice::run_group(WaveState& waves, PlaitsVoice** voices, int count, i
 }
 
 void PlaitsVoice::render_group(WaveState& waves, PlaitsVoice** voices, MacroParams** params,
-                               int count, float* gl, float* gr, float** left, float** right,
-                               float* peak, bool repeat) {
+                               int count, float* gl, float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4], bool repeat, ToneLanes* tone) {
   perf::add(perf::kVectorWavetableVoiceBlocks, uint64_t(count));
   at_rate(voices[0]->sample_rate_, [&](auto dsp) {
-    dsp.render_group(waves, voices, params, count, gl, gr, left, right, peak, repeat);
+    dsp.render_group(waves, voices, params, count, gl, gr, left, right, peak, repeat, tone);
   });
 }
 #endif

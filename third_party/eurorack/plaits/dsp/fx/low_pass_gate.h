@@ -135,6 +135,34 @@ class LowPassGate {
     }
   }
   
+#ifdef TWILL_VITA_NEON
+  void Shape(float gain, float frequency, float bleed, float* x, int size) {
+    const auto apart = [](float value) {
+      asm("" : "+t"(value));
+      return value;
+    };
+    SetFilter(frequency);
+    const float step = (gain - previous_gain_) / static_cast<float>(size);
+    const float g = filter_.g(), sum = g + filter_.r(), gh = g * filter_.h(), keep = 1.0f - gh * sum;
+    const float band_band = 2.0f * keep - 1.0f, band_low = 4.0f * gh, band_in = 2.0f * gh;
+    const float low_band = g * keep, low_in = g * gh, low_low = 1.0f - 2.0f * low_in, open = 1.0f - bleed;
+    float level = previous_gain_, band = filter_.band_state(), low = 0.5f * filter_.low_state();
+#pragma GCC unroll 4
+    for (int i = 0; i < size; ++i) {
+      level += step;
+      const float in = apart(x[i] * level);
+      const float a = apart(band * band_band), b = apart(low * band_low), c = apart(band * low_band);
+      const float d = apart(low * low_low), e = apart(in * band_in), f = apart(in * low_in), before = low;
+      band = apart(a - b) + e;
+      low = apart(c + d) + f;
+      x[i] = apart((before + low) * open) + apart(in * bleed);
+    }
+    previous_gain_ = gain;
+    filter_.band_state() = band;
+    filter_.low_state() = 2.0f * low;
+  }
+#endif
+
  private:
   void SetFilter(float frequency) {
     if (frequency == filter_frequency_) return;

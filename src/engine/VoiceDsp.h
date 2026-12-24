@@ -5,6 +5,9 @@
 #include <cmath>
 
 #include "engine/Interpolation.h"
+#ifdef TWILL_VITA_NEON
+#include "engine/Neon.h"
+#endif
 #include "model/Project.h"
 #include "perf/Counters.h"
 #include "stmlib/dsp/filter.h"
@@ -192,6 +195,9 @@ inline ToneFilterCoefficients compute_tone_filter(const ToneSettings& t, float s
 // pair of filters after the first, both at a Q of 0.707 (no resonance), so a cutoff left at its end
 // leaves its side flat.
 class ToneStage {
+#ifdef TWILL_VITA_NEON
+  friend class ToneLanes;
+#endif
  public:
   void reset() {
     for (auto& f : svf_) f.Init();
@@ -226,35 +232,6 @@ class ToneStage {
       filter_mono<stmlib::FILTER_MODE_LOW_PASS>(svf_[0], x, n);
     if (type_ == FilterType::LowHighPass) filter_mono<stmlib::FILTER_MODE_HIGH_PASS>(hp_[0], x, n);
     if (drive_ > 0.001f) saturate(x, n);
-  }
-
-  static void process_group(ToneStage** stages, float** x, int count, int n) {
-    if (count == 1) return stages[0]->process_mono(x[0], n);
-    stmlib::Svf *svf[4], *hp[4];
-    FilterType first[4], second[4];
-    bool filters = false, high_passes = false;
-    for (int i = 0; i < count; ++i) {
-      const bool both = stages[i]->type_ == FilterType::LowHighPass;
-      svf[i] = &stages[i]->svf_[0];
-      hp[i] = &stages[i]->hp_[0];
-      first[i] = both ? FilterType::LowPass : stages[i]->type_;
-      second[i] = both ? FilterType::HighPass : FilterType::Off;
-      filters |= first[i] != FilterType::Off;
-      high_passes |= both;
-    }
-    if (filters) filter_group(svf, first, x, count, n);
-    if (high_passes) filter_group(hp, second, x, count, n);
-    int waiting = -1;
-    for (int i = 0; i < count; ++i) {
-      if (stages[i]->drive_ <= 0.001f) continue;
-      if (waiting < 0) {
-        waiting = i;
-      } else {
-        saturate_pair(*stages[waiting], *stages[i], x[waiting], x[i], n);
-        waiting = -1;
-      }
-    }
-    if (waiting >= 0) stages[waiting]->saturate(x[waiting], n);
   }
 #endif
   void process(float* l, float* r, int n) {
@@ -323,137 +300,92 @@ class ToneStage {
 
   template<stmlib::FilterMode mode>
   static void filter_mono(stmlib::Svf& state, float* x, int n) {
-    const float g = state.g(), r = state.r(), h = state.h();
-    float band_state = state.band_state(), low_state = state.low_state();
+    const auto c = steps(state.g(), state.r(), state.h(), mode);
+    const float aa = c.band[0], ab = c.band[1], ac = c.band[2], ba = c.low[0], bb = c.low[1], bc = c.low[2];
+    const float ca = c.in[0], cb = c.in[1], cc = c.in[2];
+    float band = state.band_state(), low = 0.5f * state.low_state();
+    using neon::apart;
+#pragma GCC unroll 4
     for (int i = 0; i < n; ++i) {
-      const float high = (x[i] - r * band_state - g * band_state - low_state) * h;
-      const float band = band_state + g * high;
-      band_state = band + g * high;
-      const float low = low_state + g * band;
-      low_state = low + g * band;
-      x[i] = mode == stmlib::FILTER_MODE_HIGH_PASS ? high
-             : mode == stmlib::FILTER_MODE_BAND_PASS_NORMALIZED ? band * r : low;
+      const float in = x[i];
+      const float a = apart(band * aa), b = apart(low * ba), c = apart(band * ab), d = apart(low * bb);
+      const float e = apart(band * ac), g = apart(low * bc);
+      const float h = apart(in * ca), k = apart(in * cb), m = apart(in * cc);
+      band = apart(a + b) + h;
+      low = apart(c + d) + k;
+      x[i] = apart(e + g) + m;
     }
-    state.band_state() = band_state;
-    state.low_state() = low_state;
+    state.band_state() = band;
+    state.low_state() = 2.0f * low;
   }
 
-  static void transpose(float32x4_t* rows) {
-    const auto a = vtrnq_f32(rows[0], rows[1]), b = vtrnq_f32(rows[2], rows[3]);
-    rows[0] = vcombine_f32(vget_low_f32(a.val[0]), vget_low_f32(b.val[0]));
-    rows[1] = vcombine_f32(vget_low_f32(a.val[1]), vget_low_f32(b.val[1]));
-    rows[2] = vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0]));
-    rows[3] = vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1]));
+  struct Steps {
+    float band[3], low[3], in[3];
+  };
+
+  static Steps steps(float g, float r, float h, stmlib::FilterMode mode) {
+    const float gh = g * h, keep = 1 - gh * (g + r);
+    Steps c = {{2 * keep - 1, g * keep, 0}, {-4 * gh, 1 - 2 * g * gh, 0}, {2 * gh, g * gh, 0}};
+    if (mode == stmlib::FILTER_MODE_HIGH_PASS) {
+      c.band[2] = -h * (g + r), c.low[2] = -2 * h, c.in[2] = h;
+    } else if (mode == stmlib::FILTER_MODE_BAND_PASS_NORMALIZED) {
+      c.band[2] = keep * r, c.low[2] = -2 * gh * r, c.in[2] = gh * r;
+    } else {
+      c.band[2] = g * keep, c.low[2] = 2 - 2 * g * gh, c.in[2] = g * gh;
+    }
+    return c;
   }
 
-  static void filter_group(stmlib::Svf** states, const FilterType* types, float** x, int count, int n) {
-    float gains[4] = {}, damping[4] = {}, scales[4] = {}, bands[4] = {}, lows[4] = {};
-    float low_mix[4] = {}, band_mix[4] = {}, high_mix[4] = {}, dry_mix[4] = {};
-    for (int i = 0; i < count; ++i) {
-      bands[i] = states[i]->band_state();
-      lows[i] = states[i]->low_state();
-      if (types[i] == FilterType::Off) {
-        dry_mix[i] = 1;
-        continue;
-      }
-      gains[i] = states[i]->g();
-      damping[i] = states[i]->r();
-      scales[i] = states[i]->h();
-      if (types[i] == FilterType::HighPass) high_mix[i] = 1;
-      else if (types[i] == FilterType::BandPass) band_mix[i] = damping[i];
-      else low_mix[i] = 1;
-    }
-    const auto g = vld1q_f32(gains), r = vld1q_f32(damping), h = vld1q_f32(scales);
-    const auto low_part = vld1q_f32(low_mix), band_part = vld1q_f32(band_mix);
-    const auto high_part = vld1q_f32(high_mix), dry_part = vld1q_f32(dry_mix);
-    auto band_state = vld1q_f32(bands), low_state = vld1q_f32(lows);
-    for (int at = 0; at < n; at += 4) {
-      float32x4_t frames[4] = {};
-      for (int i = 0; i < count; ++i) frames[i] = vld1q_f32(x[i] + at);
-      transpose(frames);
-      for (auto& frame : frames) {
-        const auto high =
-            vmulq_f32(vsubq_f32(vmlsq_f32(vmlsq_f32(frame, r, band_state), g, band_state), low_state), h);
-        const auto band = vmlaq_f32(band_state, g, high);
-        band_state = vmlaq_f32(band, g, high);
-        const auto low = vmlaq_f32(low_state, g, band);
-        low_state = vmlaq_f32(low, g, band);
-        frame = vaddq_f32(vmlaq_f32(vmulq_f32(low, low_part), band, band_part),
-                          vmlaq_f32(vmulq_f32(high, high_part), frame, dry_part));
-      }
-      transpose(frames);
-      for (int i = 0; i < count; ++i) vst1q_f32(x[i] + at, frames[i]);
-    }
-    vst1q_f32(bands, band_state);
-    vst1q_f32(lows, low_state);
-    for (int i = 0; i < count; ++i) {
-      states[i]->band_state() = bands[i];
-      states[i]->low_state() = lows[i];
-    }
-  }
+  static constexpr float kTanhScale = 28;
 
-  static float32x4_t drive_input(const float* x, float gain) {
-    constexpr float kFullScale = 5;
-    const auto limit = vdupq_n_f32(kFullScale);
-    return vmaxq_f32(vnegq_f32(limit), vminq_f32(limit, vmulq_n_f32(vld1q_f32(x), gain)));
-  }
-
-  static void drive_output(float* x, float32x4_t top, float32x4_t inverse, float makeup) {
-    const auto one = vdupq_n_f32(1);
-    const auto y = vmaxq_f32(vnegq_f32(one), vminq_f32(one, vmulq_f32(top, inverse)));
-    vst1q_f32(x, vmulq_n_f32(y, makeup));
-  }
-
-  __attribute__((noinline)) static void saturate_pair(const ToneStage& first, const ToneStage& second, float* a, float* b,
-                                                      int n) {
-    const auto c0 = vdupq_n_f32(135135.0f);
-    int i = 0;
-    for (; i + 4 <= n; i += 4) {
-      const auto xa = drive_input(a + i, first.drive_g_), xb = drive_input(b + i, second.drive_g_);
-      const auto qa = vmulq_f32(xa, xa), qb = vmulq_f32(xb, xb);
-      auto ta = vaddq_f32(vdupq_n_f32(378.0f), qa), tb = vaddq_f32(vdupq_n_f32(378.0f), qb);
-      auto da = vmlaq_n_f32(vdupq_n_f32(3150.0f), qa, 28.0f), db = vmlaq_n_f32(vdupq_n_f32(3150.0f), qb, 28.0f);
-      ta = vmlaq_f32(vdupq_n_f32(17325.0f), qa, ta);
-      tb = vmlaq_f32(vdupq_n_f32(17325.0f), qb, tb);
-      da = vmlaq_f32(vdupq_n_f32(62370.0f), qa, da);
-      db = vmlaq_f32(vdupq_n_f32(62370.0f), qb, db);
-      ta = vmlaq_f32(c0, qa, ta);
-      tb = vmlaq_f32(c0, qb, tb);
-      da = vmlaq_f32(c0, qa, da);
-      db = vmlaq_f32(c0, qb, db);
-      ta = vmulq_f32(xa, ta);
-      tb = vmulq_f32(xb, tb);
-      auto ia = vrecpeq_f32(da), ib = vrecpeq_f32(db);
-      ia = vmulq_f32(ia, vrecpsq_f32(da, ia));
-      ib = vmulq_f32(ib, vrecpsq_f32(db, ib));
-      ia = vmulq_f32(ia, vrecpsq_f32(da, ia));
-      ib = vmulq_f32(ib, vrecpsq_f32(db, ib));
-      drive_output(a + i, ta, ia, first.drive_makeup_);
-      drive_output(b + i, tb, ib, second.drive_makeup_);
+  __attribute__((noinline)) static void drive(float* x, int quads, float32x4_t gain, float32x4_t makeup) {
+    constexpr float kFullScale = 4.9704f;
+    const float32x4_t top = vdupq_n_f32(kFullScale), a = vdupq_n_f32(378.0f), b = vdupq_n_f32(17325.0f);
+    const float32x4_t c = vdupq_n_f32(135135.0f), d = vdupq_n_f32(3150.0f / kTanhScale);
+    const float32x4_t e = vdupq_n_f32(62370.0f / kTanhScale), f = vdupq_n_f32(135135.0f / kTanhScale);
+    const float32x4_t bottom = vnegq_f32(top);
+    using neon::apart;
+    for (; quads >= 2; quads -= 2, x += 8) {
+      float32x4_t p = apart(vmulq_f32(vld1q_f32(x), gain)), q = apart(vmulq_f32(vld1q_f32(x + 4), gain));
+      p = vminq_f32(p, top), q = vminq_f32(q, top);
+      p = vmaxq_f32(p, bottom), q = vmaxq_f32(q, bottom);
+      const float32x4_t pp = apart(vmulq_f32(p, p)), qq = apart(vmulq_f32(q, q));
+      float32x4_t t = vaddq_f32(pp, a), u = vaddq_f32(qq, a), v = vaddq_f32(pp, d), w = vaddq_f32(qq, d);
+      t = apart(vmulq_f32(t, pp)), u = apart(vmulq_f32(u, qq));
+      v = apart(vmulq_f32(v, pp)), w = apart(vmulq_f32(w, qq));
+      t = vaddq_f32(t, b), u = vaddq_f32(u, b), v = vaddq_f32(v, e), w = vaddq_f32(w, e);
+      t = apart(vmulq_f32(t, pp)), u = apart(vmulq_f32(u, qq));
+      v = apart(vmulq_f32(v, pp)), w = apart(vmulq_f32(w, qq));
+      t = vaddq_f32(t, c), u = vaddq_f32(u, c), v = vaddq_f32(v, f), w = vaddq_f32(w, f);
+      p = vmulq_f32(p, makeup), q = vmulq_f32(q, makeup);
+      t = vmulq_f32(t, p), u = vmulq_f32(u, q);
+      float32x4_t g = vrecpeq_f32(v), h = vrecpeq_f32(w);
+      g = vmulq_f32(g, vrecpsq_f32(v, g)), h = vmulq_f32(h, vrecpsq_f32(w, h));
+      g = vmulq_f32(g, vrecpsq_f32(v, g)), h = vmulq_f32(h, vrecpsq_f32(w, h));
+      vst1q_f32(x, vmulq_f32(t, g));
+      vst1q_f32(x + 4, vmulq_f32(u, h));
     }
-    if (i < n) {
-      first.saturate(a + i, n - i);
-      second.saturate(b + i, n - i);
-    }
+    if (!quads) return;
+    const float32x4_t p = vmaxq_f32(vminq_f32(apart(vmulq_f32(vld1q_f32(x), gain)), top), bottom);
+    const float32x4_t pp = apart(vmulq_f32(p, p));
+    float32x4_t t = apart(vmulq_f32(vaddq_f32(pp, a), pp)), v = apart(vmulq_f32(vaddq_f32(pp, d), pp));
+    t = apart(vmulq_f32(vaddq_f32(t, b), pp)), v = apart(vmulq_f32(vaddq_f32(v, e), pp));
+    t = vmulq_f32(vaddq_f32(t, c), vmulq_f32(p, makeup)), v = vaddq_f32(v, f);
+    float32x4_t g = vrecpeq_f32(v);
+    g = vmulq_f32(g, vrecpsq_f32(v, g));
+    g = vmulq_f32(g, vrecpsq_f32(v, g));
+    vst1q_f32(x, vmulq_f32(t, g));
   }
 
   void saturate(float* x, int n) const {
-    int i = 0;
-    for (; i + 4 <= n; i += 4) {
-      const auto in = drive_input(x + i, drive_g_);
-      const auto x2 = vmulq_f32(in, in);
-      auto top = vaddq_f32(vdupq_n_f32(378.0f), x2);
-      top = vmlaq_f32(vdupq_n_f32(17325.0f), x2, top);
-      top = vmulq_f32(in, vmlaq_f32(vdupq_n_f32(135135.0f), x2, top));
-      auto bottom = vmlaq_n_f32(vdupq_n_f32(3150.0f), x2, 28.0f);
-      bottom = vmlaq_f32(vdupq_n_f32(62370.0f), x2, bottom);
-      bottom = vmlaq_f32(vdupq_n_f32(135135.0f), x2, bottom);
-      auto inverse = vrecpeq_f32(bottom);
-      inverse = vmulq_f32(inverse, vrecpsq_f32(bottom, inverse));
-      inverse = vmulq_f32(inverse, vrecpsq_f32(bottom, inverse));
-      drive_output(x + i, top, inverse, drive_makeup_);
-    }
-    for (; i < n; ++i) x[i] = fast_tanh(x[i] * drive_g_) * drive_makeup_;
+    const float32x4_t gain = vdupq_n_f32(drive_g_), makeup = vdupq_n_f32(drive_makeup_ / kTanhScale);
+    const int whole = n & ~3;
+    if (whole) drive(x, whole / 4, gain, makeup);
+    if (whole == n) return;
+    float rest[4] = {};
+    std::copy(x + whole, x + n, rest);
+    drive(rest, 1, gain, makeup);
+    std::copy(rest, rest + n - whole, x + whole);
   }
 #endif
   stmlib::Svf svf_[2];
@@ -463,5 +395,104 @@ class ToneStage {
   float drive_g_ = 0, drive_makeup_ = 0;
   bool drive_ready_ = false;
 };
+
+#ifdef TWILL_VITA_NEON
+class ToneLanes {
+ public:
+  ToneLanes(ToneStage* const* stages, int count) : stages_(stages), count_(count) {
+    float gain[4] = {1, 1, 1, 1}, makeup[4] = {};
+    uint32_t driven[4] = {};
+    for (int i = 0; i < count; ++i) {
+      ToneStage& s = *stages[i];
+      const bool both = s.type_ == FilterType::LowHighPass;
+      load(first_, i, s.svf_[0], both ? FilterType::LowPass : s.type_);
+      load(second_, i, s.hp_[0], both ? FilterType::HighPass : FilterType::Off);
+      if (s.drive_ <= 0.001f) continue;
+      gain[i] = s.drive_g_;
+      makeup[i] = s.drive_makeup_ / ToneStage::kTanhScale;
+      driven[i] = UINT32_MAX;
+      ++drives_;
+    }
+    gain_ = vld1q_f32(gain);
+    makeup_ = vld1q_f32(makeup);
+    driven_ = vld1q_u32(driven);
+  }
+
+  void process(float (*x)[4], int frames) {
+    if (first_.used) filter(first_, x, frames);
+    if (second_.used) filter(second_, x, frames);
+    if (drives_ == 0) return;
+    if (drives_ == count_) return ToneStage::drive(x[0], frames, gain_, makeup_);
+    float wet[kChunk][4];
+    for (int at = 0; at < frames; at += kChunk) {
+      const int n = std::min(kChunk, frames - at);
+      std::copy(x[at], x[at] + 4 * n, wet[0]);
+      ToneStage::drive(wet[0], n, gain_, makeup_);
+      for (int i = 0; i < n; ++i)
+        vst1q_f32(x[at + i], vbslq_f32(driven_, vld1q_f32(wet[i]), vld1q_f32(x[at + i])));
+    }
+  }
+
+  void store() const {
+    for (int i = 0; i < count_; ++i) {
+      if (first_.used) store(first_, i, stages_[i]->svf_[0]);
+      if (second_.used) store(second_, i, stages_[i]->hp_[0]);
+    }
+  }
+
+ private:
+  static constexpr int kChunk = 12;
+
+  struct Filter {
+    alignas(16) float band[3][4] = {{-1, -1, -1, -1}}, low[3][4] = {{}, {1, 1, 1, 1}}, in[3][4] = {{}, {}, {1, 1, 1, 1}};
+    alignas(16) float states[2][4] = {};
+    bool used = false;
+  };
+
+  static void load(Filter& f, int lane, stmlib::Svf& svf, FilterType type) {
+    if (type == FilterType::Off) return;
+    const auto c = ToneStage::steps(svf.g(), svf.r(), svf.h(),
+                                    type == FilterType::HighPass   ? stmlib::FILTER_MODE_HIGH_PASS
+                                    : type == FilterType::BandPass ? stmlib::FILTER_MODE_BAND_PASS_NORMALIZED
+                                                                   : stmlib::FILTER_MODE_LOW_PASS);
+    for (int i = 0; i < 3; ++i) f.band[i][lane] = c.band[i], f.low[i][lane] = c.low[i], f.in[i][lane] = c.in[i];
+    f.states[0][lane] = svf.band_state();
+    f.states[1][lane] = 0.5f * svf.low_state();
+    f.used = true;
+  }
+
+  static void store(const Filter& f, int lane, stmlib::Svf& svf) {
+    svf.band_state() = f.states[0][lane];
+    svf.low_state() = 2.0f * f.states[1][lane];
+  }
+
+  __attribute__((noinline)) static void filter(Filter& f, float (*x)[4], int frames) {
+    using neon::apart;
+    const float32x4_t aa = vld1q_f32(f.band[0]), ab = vld1q_f32(f.band[1]), ac = vld1q_f32(f.band[2]);
+    const float32x4_t ba = vld1q_f32(f.low[0]), bb = vld1q_f32(f.low[1]), bc = vld1q_f32(f.low[2]);
+    const float32x4_t ca = vld1q_f32(f.in[0]), cb = vld1q_f32(f.in[1]), cc = vld1q_f32(f.in[2]);
+    float32x4_t band = vld1q_f32(f.states[0]), low = vld1q_f32(f.states[1]);
+    do {
+      const float32x4_t in = vld1q_f32(x[0]);
+      const float32x4_t a = apart(vmulq_f32(band, aa)), b = apart(vmulq_f32(low, ba));
+      const float32x4_t c = apart(vmulq_f32(band, ab)), d = apart(vmulq_f32(low, bb));
+      const float32x4_t e = apart(vmulq_f32(band, ac)), g = apart(vmulq_f32(low, bc));
+      const float32x4_t h = apart(vmulq_f32(in, ca)), i = apart(vmulq_f32(in, cb)), j = apart(vmulq_f32(in, cc));
+      band = vaddq_f32(vaddq_f32(a, b), h);
+      low = vaddq_f32(vaddq_f32(c, d), i);
+      vst1q_f32(x[0], vaddq_f32(vaddq_f32(e, g), j));
+      ++x;
+    } while (--frames);
+    vst1q_f32(f.states[0], band);
+    vst1q_f32(f.states[1], low);
+  }
+
+  ToneStage* const* stages_;
+  int count_, drives_ = 0;
+  Filter first_, second_;
+  float32x4_t gain_, makeup_;
+  uint32x4_t driven_;
+};
+#endif
 
 }  // namespace twill
