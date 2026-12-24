@@ -341,10 +341,11 @@ class Engine {
   }
   void watch_residue(Voice& v, const VoiceOut& out, float gain, int n, bool grid_start);
   bool near_silent(const Voice& v, float peak) const {
-    return (excess_gain_ > 1 || v.tone.driven()) && peak <= kLastBit * v.tone.quiet_gain();
+    return peak <= kLastBit * v.tone.quiet_gain() && (v.tone.driven() || excess_gain_ > 1);
   }
-  bool leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const;
+  bool leftover(Voice& v, const PreparedVoice& pc, float gain) const;
   static float ringing(Voice& v);
+  static bool envelope_over(Voice& v, float gain);
   float envelope_floor(const Voice& v) const;
   void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {

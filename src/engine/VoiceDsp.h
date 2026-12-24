@@ -52,6 +52,7 @@ class Adsr {
     }
   }
   bool idle() const { return stage_ == kIdle; }
+  bool releasing() const { return stage_ == kRelease; }
   float level() const { return level_; }
   float loudest_level() const { return stage_ == kDuck || stage_ == kAttack ? 1.0f : level_; }
 
@@ -212,6 +213,8 @@ class ToneStage {
         drive_g_ = 1 + drive_ * 9;
         drive_makeup_ = 1.0f / std::tanh(drive_g_);
       }
+      driven_ = drive_ > 0.001f;
+      quiet_gain_ = driven_ ? drive_g_ * drive_makeup_ : 1.0f;
     }
     if (type_ == FilterType::Off) return;
     for (auto& s : svf_) s.set_g_r_h(c.svf.g, c.svf.r, c.svf.h);
@@ -222,8 +225,8 @@ class ToneStage {
     apply(compute_tone_filter(t, sample_rate), t);
   }
   bool active() const { return type_ != FilterType::Off || driven(); }
-  bool driven() const { return drive_ > 0.001f; }
-  float quiet_gain() const { return driven() ? drive_g_ * drive_makeup_ : 1.0f; }
+  bool driven() const { return driven_; }
+  float quiet_gain() const { return quiet_gain_; }
   float ringing(int channels) {
     if (type_ == FilterType::Off) return 0;
     float loudest = 0;
@@ -405,6 +408,8 @@ class ToneStage {
   FilterType type_ = FilterType::Off;
   float drive_ = 0;
   float drive_g_ = 0, drive_makeup_ = 0;
+  float quiet_gain_ = 1;
+  bool driven_ = false;
   bool drive_ready_ = false;
 };
 

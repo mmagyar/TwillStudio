@@ -1676,11 +1676,7 @@ __attribute__((noinline)) void Engine::watch_residue(Voice& v, const VoiceOut& o
   }
 }
 
-__attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const {
-  if (!near_silent(v, peak)) {
-    v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
-    return false;
-  }
+__attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& pc, float gain) const {
   const float low = std::min(v.residue_low, v.block_low), high = std::max(v.residue_high, v.block_high);
   const bool holds = low <= high && (high - low) * gain < kFaintestCut;
   v.residue_low = holds ? low : v.block_low;
@@ -1693,21 +1689,25 @@ float Engine::ringing(Voice& v) {
 }
 
 float Engine::envelope_floor(const Voice& v) const {
-  if (!v.tone.driven()) return envelope_floor_;
+  if (!v.tone.driven() || !v.env.releasing()) return envelope_floor_;
   const float gain = v.gain * snap_->tracks[size_t(v.track)].loudest_level * post_gain_;
   return std::min(envelope_floor_, Adsr::kSilence / (gain * v.tone.quiet_gain()));
+}
+
+bool Engine::envelope_over(Voice& v, float gain) {
+  const bool decay_over = v.fade_per_block < 1 && v.fade * v.tone.quiet_gain() * gain < Adsr::kSilence;
+  return (decay_over || v.env.idle()) && ringing(v) * gain < kInaudibleLevel;
 }
 
 void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at) {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const float level = peak * v.gain * t.loudest_level;
-  const float gain = v.gain * t.loudest_level * post_gain_;
   bool inaudible = level * excess_gain_ < kInaudibleLevel;
-  if (excess_gain_ > 1 || v.tone.driven()) inaudible |= leftover(v, pc, peak, gain);
+  if (near_silent(v, peak)) inaudible |= leftover(v, pc, v.gain * t.loudest_level * post_gain_);
+  else v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
   v.settled = inaudible ? v.settled + 1 : 0;
   const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
-  const bool decay_over = v.fade_per_block < 1 && v.fade * v.tone.quiet_gain() * gain < Adsr::kSilence;
-  const bool faded = uses_adsr && (decay_over || v.env.idle()) && ringing(v) * gain < kInaudibleLevel;
+  const bool faded = uses_adsr && envelope_over(v, v.gain * t.loudest_level * post_gain_);
   if (v.gate > 0) {
     v.gate -= n;
     if (v.gate <= 0) release(v, at);
