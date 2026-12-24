@@ -1927,6 +1927,7 @@ void InstrumentView::pointer_list(const Gesture& g) {
     }
     case Gesture::DragEnd:
     case Gesture::Cancel:
+      press_was_selected_ = false;
       slide_ = Slide::Off;
       end_group();
       return;
@@ -2054,6 +2055,7 @@ void InstrumentView::pointer_browser(const Gesture& g) {
     }
     case Gesture::DragEnd:
     case Gesture::Cancel:
+      press_was_selected_ = false;
       slide_ = Slide::Off;
       return;
     case Gesture::Wheel: {

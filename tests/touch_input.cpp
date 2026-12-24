@@ -144,6 +144,22 @@ void test_touch_and_buttons_share_the_selection() {
 }
 
 void test_suspend_lets_go_of_everything() {
+  {
+    Vita vita;
+    const twill::ArrangementView& arrangement = vita.app.arrangement();
+    vita.finger(SDL_FINGERDOWN, 0.7f, 0.5f, kFront, 0);
+    vita.finger(SDL_FINGERDOWN, 0.9f, 0.5f, kFront, 1);
+    vita.frame();
+    vita.finger(SDL_FINGERMOTION, 0.4f, 0.5f, kFront, 0);
+    vita.finger(SDL_FINGERMOTION, 0.6f, 0.5f, kFront, 1);
+    vita.frame();
+    CHECK(arrangement.scroll_bar() == 3);
+    CHECK(arrangement.bars_per_cell() == 1);
+    vita.fingers.cancel(vita.platform.pointer);
+    vita.frame();
+    vita.tap(vita.app.tab_rect(twill::App::View::Mixer));
+    CHECK(vita.app.view() == twill::App::View::Mixer);
+  }
   Vita vita;
   vita.app.show(twill::App::View::PianoRoll);
   vita.frame();

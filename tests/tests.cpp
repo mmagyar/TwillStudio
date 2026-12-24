@@ -6226,7 +6226,7 @@ void test_pointer_gestures() {
   // Two fingers: a pan by their middle, and no tap from the first.
   run({ev(PointerEvent::Down, 100, 100, true, 1)});
   g = run({ev(PointerEvent::Down, 200, 100, true, 2)});
-  CHECK(g.empty());
+  CHECK(g.size() == 1 && g[0].kind == Gesture::Cancel);
   g = run({ev(PointerEvent::Move, 100, 120, true, 1), ev(PointerEvent::Move, 200, 120, true, 2)});
   int dy = 0;
   for (const Gesture& x : g) {
@@ -6236,6 +6236,24 @@ void test_pointer_gestures() {
   CHECK(dy == 20);
   g = run({ev(PointerEvent::Up, 100, 120, true, 1), ev(PointerEvent::Up, 200, 120, true, 2)});
   CHECK(g.empty());
+  auto pans = [](const std::vector<Gesture>& all) {
+    int dx = 0, dy = 0, pinches = 0;
+    for (const Gesture& x : all) {
+      dx += x.dx;
+      dy += x.dy;
+      pinches += x.kind == Gesture::Pinch;
+    }
+    return std::vector<int>{dx, dy, pinches};
+  };
+  run({ev(PointerEvent::Down, 100, 100, true, 1), ev(PointerEvent::Down, 200, 100, true, 2)});
+  run({ev(PointerEvent::Up, 200, 100, true, 2)});
+  CHECK(run({ev(PointerEvent::Down, 500, 400, true, 3)}).empty());
+  CHECK((pans(run({ev(PointerEvent::Move, 100, 100, true, 1)})) == std::vector<int>{0, 0, 0}));
+  run({ev(PointerEvent::Down, 700, 100, true, 4)});
+  CHECK(run({ev(PointerEvent::Up, 100, 100, true, 1)}).empty());
+  CHECK((pans(run({ev(PointerEvent::Move, 500, 400, true, 3)})) == std::vector<int>{0, 0, 0}));
+  run({ev(PointerEvent::Cancel, 500, 400, true, 3), ev(PointerEvent::Cancel, 700, 100, true, 4)});
+
   // The wheel passes straight through.
   PointerEvent w = ev(PointerEvent::Wheel, 5, 6);
   w.wheel_y = -1.5f;
@@ -6602,6 +6620,143 @@ void test_ui_touch_held_press_is_let_go() {
   ui.pointer(PointerEvent::Cancel, x, y, 1, true);
   ui.step(0);
   CHECK(ui.app.roll().key_held() == -1);
+}
+
+void test_ui_touch_new_press_survives_the_old_one_ending() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.tap(twill::kRight, twill::kSelect);
+  ui.step(0);
+  const twill::Rect keys = ui.app.roll().keys_rect();
+  const twill::Note first = ui.clip().notes.front();
+  const twill::Rect row = ui.app.roll().cell_rect(first.start, first.pitch);
+  const int x = keys.x + keys.w / 2, y = row.y + row.h / 2;
+  ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Cancel, x, y, 1, true, 1);
+  ui.pointer(PointerEvent::Down, x, y, 1, true, 2);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Up, x, y, 1, true, 2);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+}
+
+void test_ui_touch_key_is_let_go_behind_whatever_opened() {
+  using twill::PointerEvent;
+  const std::function<void(UiDriver&)> openers[] = {
+      [](UiDriver& ui) { ui.app.open_main_menu(); },
+      [](UiDriver& ui) { ui.app.show_notice("Loaded", "A preset"); },
+      [](UiDriver& ui) { ui.app.save_sound_preset(0); },
+      [](UiDriver& ui) { ui.app.ask_render(false); },
+  };
+  for (const bool slide : {false, true}) {
+    for (const auto& open : openers) {
+      UiDriver ui;
+      ui.tap(twill::kRight, twill::kSelect);
+      ui.step(0);
+      const twill::Rect keys = ui.app.roll().keys_rect();
+      const int x = keys.x + keys.w / 2, y = keys.y + keys.h / 2;
+      ui.pointer(PointerEvent::Down, x, y, 1, true);
+      ui.step(0);
+      if (slide) ui.pointer(PointerEvent::Move, x, y + 60, 1, true);
+      ui.step(0);
+      CHECK(ui.app.roll().key_held() >= 0);
+      open(ui);
+      ui.step(0);
+      ui.pointer(PointerEvent::Up, x, slide ? y + 60 : y, 1, true);
+      ui.step(0);
+      CHECK(ui.app.roll().key_held() == -1);
+    }
+  }
+}
+
+void test_ui_touch_tap_needs_its_own_press() {
+  using twill::PointerEvent;
+  using V = twill::App::View;
+  {
+    UiDriver ui;
+    ui.app.show(V::PianoRoll);
+    ui.step(0);
+    const size_t notes = ui.clip().notes.size();
+    const twill::Rect cell = ui.app.roll().cell_rect(3 * ui.app.roll().grid_ticks(), ui.clip().notes.front().pitch + 2);
+    const int x = cell.x + cell.w / 2, y = cell.y + cell.h / 2;
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Down, x + 200, y, 1, true, 2);
+    ui.step(0);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x + 200, y, 1, true, 2);
+    ui.step(0);
+    auto tap = [&](const twill::Rect& r) {
+      ui.pointer(PointerEvent::Down, r.x + r.w / 2, r.y + r.h / 2, 1, true);
+      ui.step(0);
+      ui.pointer(PointerEvent::Up, r.x + r.w / 2, r.y + r.h / 2, 1, true);
+      ui.step(0);
+    };
+    ui.pause();
+    tap(ui.app.tab_rect(V::Arrangement));
+    CHECK(ui.app.view() == V::Arrangement);
+    ui.pause();
+    const twill::Rect clip = ui.app.arrangement().bar_rect(0, 1);
+    tap(clip);
+    tap(clip);
+    CHECK(ui.app.view() == V::PianoRoll);
+    CHECK(ui.clip().notes.size() == notes);
+  }
+  {
+    UiDriver ui;
+    ui.app.show(V::Instrument);
+    ui.step(0);
+    const int row = ui.app.instrument().find_row("Timbre");
+    const twill::Rect r = ui.app.instrument().row_rect(row);
+    const int x = r.x + 10, y = r.y + r.h / 2;
+    ui.click(x, y);
+    CHECK(ui.app.instrument().selection() == row);
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Down, x + 100, y, 1, true, 2);
+    ui.step(0);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x + 100, y, 1, true, 2);
+    ui.step(0);
+    const float timbre = ui.app.project().tracks[0].macro.timbre;
+    ui.app.open_main_menu();
+    ui.step(0);
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true);
+    ui.step(0);
+    CHECK(!ui.app.inspector_open());
+    ui.pointer(PointerEvent::Up, x, y, 1, true);
+    ui.step(0);
+    CHECK(ui.app.project().tracks[0].macro.timbre == timbre);
+  }
+  {
+    UiDriver ui;
+    ui.app.open_main_menu();
+    ui.step(0);
+    const twill::Rect r = ui.app.inspector_row_rect(ui.app.inspector_selection());
+    const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Down, x, y + 60, 1, true, 2);
+    ui.step(0);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x, y + 60, 1, true, 2);
+    ui.step(0);
+    ui.app.close_inspector();
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true);
+    ui.step(0);
+    ui.app.open_main_menu();
+    ui.step(0);
+    const std::string title = ui.app.inspector_title();
+    const auto project = ui.app.project();
+    ui.pointer(PointerEvent::Up, x, y, 1, true);
+    ui.step(0);
+    CHECK(ui.app.inspector_open() && ui.app.inspector_title() == title);
+    CHECK(ui.app.project() == project);
+    CHECK(!ui.app.notice_open() && !ui.app.render_dialog_open());
+  }
 }
 
 void test_ui_touch_edits_stay_separate_undo_steps() {
@@ -9333,6 +9488,9 @@ int main(int argc, char** argv) {
       {"ui_touch_roll", test_ui_touch_roll},
       {"ui_two_fingers_pan_and_pinch", test_ui_two_fingers_pan_and_pinch},
       {"ui_touch_held_press_is_let_go", test_ui_touch_held_press_is_let_go},
+      {"ui_touch_new_press_survives_the_old_one_ending", test_ui_touch_new_press_survives_the_old_one_ending},
+      {"ui_touch_key_is_let_go_behind_whatever_opened", test_ui_touch_key_is_let_go_behind_whatever_opened},
+      {"ui_touch_tap_needs_its_own_press", test_ui_touch_tap_needs_its_own_press},
       {"ui_touch_edits_stay_separate_undo_steps", test_ui_touch_edits_stay_separate_undo_steps},
       {"ui_pointer_arrangement", test_ui_pointer_arrangement},
       {"ui_touch_arrangement", test_ui_touch_arrangement},

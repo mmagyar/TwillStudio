@@ -2009,6 +2009,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   if (state.quit_requested) quit_ = true;
   if (benchmarking()) {
     pointer_.update(state.pointer, now, u(4));
+    for (const Gesture& g : pointer_.gestures()) let_go_view(g);
     if (p_.select_start_quits() && input_.held(kSelect) && input_.held(kStart) && input_.pressed(kSelect | kStart))
       quit_ = true;
     benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
@@ -2075,10 +2076,15 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   // The pointer, where there is one: the quit menu's, or the app's (a plugin's screen takes none).
   pointer_.update(state.pointer, now, u(4));
   if (quit_menu_) {
-    for (const Gesture& g : pointer_.gestures()) pointer_quit_menu(g);
+    for (const Gesture& g : pointer_.gestures()) {
+      pointer_quit_menu(g);
+      let_go_view(g);
+    }
   } else if (app_has_buttons) {
     handle_pointer();
     if (benchmarking()) return !quit_;
+  } else {
+    for (const Gesture& g : pointer_.gestures()) let_go_view(g);
   }
 
   if (history_.revision() != last_revision_seen_) {
