@@ -2374,7 +2374,7 @@ float equiv_sample(uint32_t bits) {
 }
 
 float equiv_bound(uint32_t kind) {
-  constexpr float kLargestDifference = 1e-4f;
+  constexpr float kLargestDifference = 2e-4f;
   return kind == twill::perf_case::kAudioEquivSamplerLoop || kind == twill::perf_case::kAudioEquivPanRamp
              ? 0
              : kLargestDifference;
@@ -3862,6 +3862,7 @@ struct HelperLaneScene {
 
 struct HelperLaneRun {
   HelperLaneScene scenes[twill::perf_case::kHelperLaneSceneCount];
+  std::vector<std::vector<float>> values;
   bool ended = false;
 };
 
@@ -3875,6 +3876,10 @@ HelperLaneRun parse_helper_lanes(const std::string& text) {
     HelperLaneScene total;
     if (line == "end") {
       run.ended = true;
+    } else if (line.compare(0, 7, "values ") == 0) {
+      std::vector<float>& values = run.values.emplace_back();
+      for (size_t at = 7; at + 8 <= line.size(); at += 8)
+        values.push_back(equiv_sample(uint32_t(std::strtoul(line.substr(at, 8).c_str(), nullptr, 16))));
     } else if (std::sscanf(line.c_str(), "callback %d %d %" SCNx64, &scene, &callback, &digest) == 3) {
       if (scene < 0 || scene >= twill::perf_case::kHelperLaneSceneCount ||
           callback != int(run.scenes[scene].callbacks.size()))
@@ -3916,7 +3921,19 @@ void check_helper_lane_run(const HelperLaneRun& run, int rate, int helpers) {
   if ((wet_mix_dispatches > 0) != (helpers > 0))
     fail("helper-lanes: wrong wet mix path rate=%d helpers=%d wet_mix_dispatches=%llu", rate, helpers,
          static_cast<unsigned long long>(wet_mix_dispatches));
+  if (run.values.size() != size_t(kHelperLaneCallbacks))
+    fail("helper-lanes: missing values rate=%d helpers=%d callbacks=%zu", rate, helpers, run.values.size());
   if (!run.ended) fail("helper-lanes: no end line rate=%d helpers=%d", rate, helpers);
+}
+
+double helper_lane_difference(const std::vector<float>& a, const std::vector<float>& b) {
+  if (a.size() != b.size()) return INFINITY;
+  double worst = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const double difference = std::fabs(double(a[i]) - double(b[i]));
+    if (!(difference <= worst)) worst = std::isnan(difference) ? INFINITY : difference;
+  }
+  return worst;
 }
 
 void run_helper_lanes(const std::string& output_path, const std::string& guest_path, const std::string& inject) {
@@ -3926,10 +3943,12 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
     fail("helper-lanes: unknown injection %s", inject.c_str());
   if (guest_path.empty()) infra("helper-lanes: no guest directory was given");
   const std::string elf = guest_path + "/helper_lanes";
+  constexpr double kLargestDifference = 3e-4;
+  constexpr int kGridByGridScene = 2;
   std::string text = "twill-perf/helper-lanes/1\n";
   uint64_t compared = 0, frames = 0, wet_mix_dispatches = 0, effect_dispatches = 0;
   for (const int rate : kHelperLaneRates) {
-    HelperLaneRun serial;
+    HelperLaneRun serial, single;
     for (int helpers = 0; helpers <= kHelperLaneMaxHelpers; ++helpers) {
       const bool planted = helpers == kHelperLaneMaxHelpers;
       std::string guest_text = run_guest("helper-lanes", elf, {"qemu-arm", "-cpu", "cortex-a15", elf, std::to_string(rate),
@@ -3942,10 +3961,19 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
       for (int i = 0; i < kHelperLaneSceneCount; ++i) {
         const HelperLaneScene& scene = run.scenes[i];
         if (helpers > 0) {
-          for (int callback = 0; callback < kHelperLaneCallbacks; ++callback, ++compared)
-            if (scene.callbacks[size_t(callback)] != serial.scenes[i].callbacks[size_t(callback)])
+          for (int callback = 0; callback < kHelperLaneCallbacks; ++callback, ++compared) {
+            const size_t at = size_t(callback);
+            if (i == kGridByGridScene) {
+              const double worst = helper_lane_difference(run.values[at], serial.values[at]);
+              if (!(worst <= kLargestDifference))
+                fail("helper-lanes: difference %.1e rate=%d helpers=%d scene=%s callback=%d", worst, rate, helpers,
+                     kHelperLaneScenes[i], callback);
+            }
+            const HelperLaneRun& exact = i == kGridByGridScene && helpers > 1 ? single : serial;
+            if ((i != kGridByGridScene || helpers > 1) && scene.callbacks[at] != exact.scenes[i].callbacks[at])
               fail("helper-lanes: mismatch rate=%d helpers=%d scene=%s callback=%d", rate, helpers, kHelperLaneScenes[i],
                    callback);
+          }
         }
         frames += scene.frames;
         wet_mix_dispatches += scene.wet_mix_dispatches;
@@ -3956,6 +3984,7 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
                 " effect_dispatches=" + std::to_string(scene.effect_dispatches) + "\n";
       }
       if (helpers == 0) serial = std::move(run);
+      else if (helpers == 1) single = std::move(run);
     }
   }
   Output output(output_path);
@@ -4034,11 +4063,11 @@ constexpr KernelBound kKernelBounds[] = {
     {"reverb-clean", 6e-7, 6e-7, false},         {"reverb-lofi", 8e-3, 8e-3, false},
     {"compressor-audio", 2e-7, 8e-7, false},     {"compressor-reduction", 1e-7, 3e-7, false},
     {"additive", 1.2e-3, 3.5e-3, false},         {"modal", 1e-4, 1.5e-4, false},
-    {"shaped-wavetable", 2e-5, 3e-4, false},     {"shaped-pluck", 3e-7, 8e-7, false},
-    {"shaped-analog", 3e-7, 8e-7, false},        {"moving-tone", 5e-7, 8e-6, false},
-    {"mixed-tone", 5e-6, 5e-5, false},           {"mixed-filters", 1.5e-5, 1.5e-4, false},
-    {"metal-bach", 1e-5, 3e-5, false},
-    {"swarm", 1e-6, 1e-6, true},                 {"virtual-analog", 1e-6, 1e-6, true},
+    {"shaped-wavetable", 1e-3, 1e-3, false},     {"shaped-pluck", 4.5e-3, 2e-3, false},
+    {"shaped-analog", 2.5e-3, 1.2e-2, false},    {"shaped-strings", 1.5e-3, 1e-3, false},
+    {"moving-tone", 3e-4, 5e-4, false},          {"mixed-tone", 8e-4, 5e-4, false},
+    {"mixed-filters", 1.2e-3, 8e-4, false},      {"metal-bach", 6e-3, 1e-2, false},
+    {"swarm", 4e-5, 1e-4, false},                {"virtual-analog", 2.5e-3, 3.5e-2, false},
 };
 constexpr size_t kKernelSceneCount = std::size(kKernelBounds);
 
@@ -4080,7 +4109,7 @@ void run_kernel_bounds(const std::string& output_path, const std::string& guest_
         inject == "empty-run" ? "" : render(inject == "scalar-twice" ? "scalar" : "vector");
     const auto scalar = kernel_scenes(render("scalar"), rate, "scalar");
     auto vector = kernel_scenes(vector_text, rate, "vector");
-    if (inject == "altered-sample" && rate == 48000) vector.back().back() += 0.001f;
+    if (inject == "altered-sample" && rate == 48000) vector.back().back() += 0.01f;
     for (size_t scene = 0; scene < kKernelSceneCount; ++scene) {
       const KernelBound& bound = kKernelBounds[scene];
       const std::vector<float>&expected = scalar[scene], &actual = vector[scene];

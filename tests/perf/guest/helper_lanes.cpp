@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -163,10 +164,12 @@ void run_scene(int scene, int rate, int helpers, bool allow_workers, const Sampl
     const int frames = kHelperLaneCallbackFrames[callback % kHelperLaneCallbackSizes];
     if (scene == kRisingSend && helpers == 0) render_grids(engine, out, frames, frames_rendered);
     else engine.render(out, frames, allow_workers);
+    std::vector<float> values(out, out + 2 * frames);
     uint64_t digest = add_bytes(1469598103934665603ull, out, size_t(frames) * 2 * sizeof(float));
     for (int track = 0; track < int(project.tracks.size()); ++track) {
       const float peak = engine.take_track_peak(track);
       digest = add_bytes(digest, &peak, sizeof peak);
+      values.push_back(peak);
     }
     const float master = engine.take_master_peak(), reduction = engine.compressor_reduction_db();
     const int active = scene == kRisingSend ? 0 : engine.active_voices();
@@ -178,6 +181,16 @@ void run_scene(int scene, int rate, int helpers, bool allow_workers, const Sampl
     loudest = std::max(loudest, master);
     frames_rendered += uint64_t(frames);
     std::printf("callback %d %d %016llx\n", scene, callback, static_cast<unsigned long long>(digest));
+    if (scene == kRisingSend) {
+      values.insert(values.end(), {master, reduction, float(position)});
+      std::printf("values ");
+      for (const float value : values) {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof bits);
+        std::printf("%08x", bits);
+      }
+      std::printf("\n");
+    }
   }
   std::printf("scene %d %d %d %llu %llu %llu %d\n", scene, engine.sample_rate(), engine.workers(),
               static_cast<unsigned long long>(frames_rendered),

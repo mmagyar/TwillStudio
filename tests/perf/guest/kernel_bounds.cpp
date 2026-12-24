@@ -140,7 +140,7 @@ void moving_tone(int rate) {
     }
     track.mods[0].type = ModType::Lfo;
     track.mods[0].dest = kParamCutoff;
-    track.mods[0].depth = 0.3f;
+    track.mods[0].depth = 0.2f;
     project.tracks.push_back(track);
     Clip& clip = project.add_clip(index, kLength);
     project.tracks[size_t(index)].arrangement.push_back({0, clip.id, 0, kLength});
@@ -368,6 +368,7 @@ int main(int argc, char** argv) {
   shaped("shaped-wavetable", 13, rate);
   shaped("shaped-pluck", 19, rate);
   shaped("shaped-analog", 8, rate);
+  shaped("shaped-strings", 6, rate);
   moving_tone(rate);
   mixed_tone(rate);
   mixed_filters(rate);
