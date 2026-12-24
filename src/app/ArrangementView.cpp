@@ -473,6 +473,7 @@ void ArrangementView::open_main_menu() {
   if (!app.platform().system_sets_audio_buffer())
     fields.push_back({"Audio buffer", [&app] { return app.audio_buffer_text(); },
                       [&app](int, bool) { app.set_safe_audio(!app.safe_audio()); }});
+  app.add_voice_limit_field(fields);
   if (app.platform().offers_engine_rates())
     fields.push_back({"Engine rate", [&app] { return app.engine_rate_text(); },
                       [&app](int step, bool) {

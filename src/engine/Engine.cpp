@@ -197,7 +197,7 @@ Engine::Engine(int max_voices, int max_synth_voices, int sample_rate)
       effects_(std::make_unique<Effects>(sample_rate_)) {
   max_synth_voices_ = max_synth_voices > 0 && max_synth_voices < max_voices ? max_synth_voices : 0;
   reset_midi_cc();
-  max_voices_ = std::max(1, max_voices);
+  max_voices_ = std::max(1, std::min(max_voices, kMaxVoices));
   const int slots = max_voices_ + kCutReserve;
   voices_.reserve(size_t(slots));
   for (int i = 0; i < slots; ++i) {

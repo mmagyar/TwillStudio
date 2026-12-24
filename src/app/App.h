@@ -95,6 +95,10 @@ class App {
   int engine_rate() const { return engine_rate_; }
   void set_engine_rate(int hz);
   std::string engine_rate_text() const;
+  int voice_limit() const { return voice_limit_ ? voice_limit_ : p_.max_voices(); }
+  void set_voice_limit(int voices);
+  void reset_voice_limit() { change_voice_limit(0); }
+  std::string voice_limit_text() const;
   std::string fresh_song_name();  // one no saved project has
   // A battery readout in the top bar ("73%"), for a handheld. Off until the user turns it on; the
   // menu has the row only where the platform reports a battery. It asks the platform every 5 s.
@@ -231,6 +235,7 @@ class App {
   void add_output_boost_field(std::vector<InspectorField>& fields);
   // The Battery setting, where the platform has a battery.
   void add_battery_field(std::vector<InspectorField>& fields);
+  void add_voice_limit_field(std::vector<InspectorField>& fields);
   void open_about();  // version, commit and build date
   // A screenshot on request, for a handheld whose screen can't be read from outside: when the file
   // kScreenshotRequest appears in the data folder, the frame on screen is saved as
@@ -398,6 +403,12 @@ class App {
   bool audio_change_pending_ = false;
   int engine_rate_ = Engine::kSampleRate;
   bool engine_rate_pending() const;
+  int voice_limit_ = 0;
+  uint64_t voice_limit_settles_us_ = 0;
+  int synth_voice_limit() const { return voice_limit_ ? 0 : p_.max_synth_voices(); }
+  void change_voice_limit(int voices);
+  bool voice_limit_pending() const;
+  bool engine_change_pending() const { return engine_rate_pending() || voice_limit_pending(); }
   void apply_audio_change();
   void connect_engine();
   bool open_audio();  // with the buffer the setting asks for; logs what the device gave

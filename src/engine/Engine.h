@@ -57,6 +57,7 @@ class Engine {
   // Audio leaves the engine this many frames after the sample clock it was made at (the master
   // limiter's look-ahead); MIDI out waits the same.
   static constexpr int kOutputDelay = Effects::kLimiterDelay;
+  static constexpr int kMaxVoices = 256;
 #if TWILL_PLUGINS
   // Plugin tracks: their notes are gathered over this long, timed within it, and each plugin plays
   // the whole of it at once at its end, so it sounds this much after the other instruments (2 ms;
@@ -73,6 +74,8 @@ class Engine {
   // max_synth_voices: how many of them may play the macro oscillator at once (it costs far more
   // than playing a sample); 0: as many as there are voices.
   explicit Engine(int max_voices, int max_synth_voices = 0, int sample_rate = kSampleRate);
+  int max_voices() const { return max_voices_; }
+  int max_synth_voices() const { return max_synth_voices_; }
   static constexpr bool supports_rate(int rate) { return PlaitsVoice::supports_rate(rate); }
   int sample_rate() const { return sample_rate_; }
   // Helper threads that render voices alongside the audio thread, a grid block at a time (none by
@@ -275,7 +278,7 @@ class Engine {
   MacroParams prepared_macro_params(int vi, float note);
   void render_voices(int n, bool grid_start, bool grid_end, float glide_step);
 #ifdef TWILL_VITA_NEON
-  static constexpr int kGroupSlots = 64 + kCutReserve;
+  static constexpr int kGroupSlots = kMaxVoices + kCutReserve;
   struct Group {
     int first[4];
     int count;

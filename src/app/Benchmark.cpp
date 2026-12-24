@@ -94,7 +94,7 @@ bool Benchmark::save(const std::string& tail) {
 }
 
 void Benchmark::start(Run run) {
-  if (owner_.engine().transport_active() || owner_.audio_change_pending_ || owner_.engine_rate_pending() || !owner_.loader_->idle() ||
+  if (owner_.engine().transport_active() || owner_.audio_change_pending_ || owner_.engine_change_pending() || !owner_.loader_->idle() ||
       !owner_.load_queue_.empty()) {
     owner_.message("Stop playback and wait for samples");
     return;
