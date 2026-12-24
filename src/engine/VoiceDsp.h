@@ -217,6 +217,10 @@ class ToneStage {
       quiet_gain_ = driven_ ? drive_g_ * drive_makeup_ : 1.0f;
     }
     if (type_ == FilterType::Off) return;
+    if (c.svf.r != damping_) {
+      damping_ = c.svf.r;
+      resonance_gain_ = damping_ > 0 ? std::max(1.0f, 1 / damping_) : 1.0f;
+    }
     for (auto& s : svf_) s.set_g_r_h(c.svf.g, c.svf.r, c.svf.h);
     if (type_ == FilterType::LowHighPass)
       for (auto& s : hp_) s.set_g_r_h(c.hp.g, c.hp.r, c.hp.h);
@@ -227,6 +231,8 @@ class ToneStage {
   bool active() const { return type_ != FilterType::Off || driven(); }
   bool driven() const { return driven_; }
   float quiet_gain() const { return quiet_gain_; }
+  bool resonates() const { return type_ == FilterType::LowPass || type_ == FilterType::HighPass; }
+  float resonance_gain() const { return resonates() ? resonance_gain_ : 1.0f; }
   float ringing(int channels) {
     if (type_ == FilterType::Off) return 0;
     float loudest = 0;
@@ -235,7 +241,7 @@ class ToneStage {
       if (type_ == FilterType::LowHighPass)
         loudest = std::max({loudest, std::fabs(hp_[i].band_state()), std::fabs(hp_[i].low_state())});
     }
-    return loudest * quiet_gain();
+    return loudest;
   }
 #ifdef TWILL_VITA_NEON
   void process_mono(float* x, int n) {
@@ -409,6 +415,7 @@ class ToneStage {
   float drive_ = 0;
   float drive_g_ = 0, drive_makeup_ = 0;
   float quiet_gain_ = 1;
+  float damping_ = 0, resonance_gain_ = 1;
   bool driven_ = false;
   bool drive_ready_ = false;
 };

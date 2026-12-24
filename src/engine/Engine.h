@@ -347,8 +347,9 @@ class Engine {
     return peak <= kLastBit * v.tone.quiet_gain() && (v.tone.driven() || excess_gain_ > 1);
   }
   bool leftover(Voice& v, const PreparedVoice& pc, float gain) const;
-  static float ringing(Voice& v);
-  static bool envelope_over(Voice& v, float gain);
+  float drive_gain(const Voice& v) const;
+  float ringing(Voice& v) const;
+  bool envelope_over(Voice& v, float gain) const;
   float envelope_floor(const Voice& v) const;
   void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {

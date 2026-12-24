@@ -7214,6 +7214,8 @@ TailEnd tail_end(const std::vector<float>& out, int cut_ms) {
   return {zeros >= kSilence, double(last) / 2 / kRate, (high - low) / 2};
 }
 
+double ring_seconds(double hz, double q, double db) { return q / (3.14159265 * hz) * db / 8.686; }
+
 twill::SampleData sine_sample(int frames, double step) {
   twill::SampleData tone;
   tone.channels = 1;
@@ -7362,7 +7364,10 @@ void test_loud_tones_fade_out() {
       const std::vector<float> out = render_seconds(p, source == Drum ? drum : tone, 3);
       const TailEnd end = tail_end(out, 10);
       CHECK_MSG(end.ends, "source %d shape %d never ends", source, shape);
-      CHECK_MSG(end.seconds > 0.25, "source %d shape %d has no tail", source, shape);
+      const double released = 0.5 + (shape == SlowResonance ? ring_seconds(80, 20, 40) : 0.251 * 60 / 40);
+      const double least = source == Gate ? 0.25 : source == Drum ? 0.45 : released;
+      CHECK_MSG(end.seconds > least, "source %d shape %d ends after %.3f s, before %.3f s", source, shape,
+                end.seconds, least);
       CHECK_MSG(peak_between(out, kRate, 0, 0.25) > 0.05f, "source %d shape %d has no sound", source, shape);
       CHECK_MSG(end.peak < kFaint, "source %d shape %d: cut at %.1f dBFS after %.2f s", source, shape,
                 20 * std::log10(end.peak), end.seconds);
@@ -7388,9 +7393,95 @@ void test_slow_releases_fade_out() {
       }
       p.clips[0].notes = {note_at(0, 60, Q)};
       p.clips[0].notes[0].velocity = 127;
-      const TailEnd end = tail_end(render_seconds(p, tone, 30), 20);
+      const std::vector<float> out = render_seconds(p, tone, 30);
+      const TailEnd end = tail_end(out, 20);
+      const double fallen_60_db = 0.5 + 10 * 60.0 / 40;
+      CHECK_MSG(peak_between(out, kRate, 0, 0.5) > 0.05f, "sampler %d drive %g has no sound", sampler, drive);
       CHECK_MSG(end.ends, "sampler %d drive %g never ends", sampler, drive);
+      CHECK_MSG(end.seconds > fallen_60_db, "sampler %d drive %g ends after %.2f s", sampler, drive, end.seconds);
       CHECK_MSG(end.peak < 1.78e-4f, "sampler %d drive %g: cut at %.1f dBFS after %.2f s", sampler, drive,
+                20 * std::log10(end.peak), end.seconds);
+    }
+}
+
+void test_resonant_releases_fade_out() {
+  const twill::SampleData tone = sine_sample(4800, 0.1308997);
+  for (bool sampler : {false, true})
+    for (auto filter : {twill::FilterType::LowPass, twill::FilterType::HighPass})
+      for (float drive : {0.0f, 1.0f}) {
+        twill::Project p = make_project();
+        twill::Track& t = p.tracks[0];
+        t.macro.engine = 8;
+        t.level = 1;
+        t.tone.amp_mode = 1;
+        t.tone.sustain = 1;
+        t.tone.release = 0.75f;
+        t.tone.filter = filter;
+        t.tone.cutoff = sampler ? 0.5663f : 0.5646f;
+        t.tone.resonance = 1;
+        t.tone.drive = drive;
+        if (sampler) {
+          t.instrument = twill::InstrumentType::Sampler;
+          t.sampler.sample = "tone";
+          t.sampler.loop = twill::LoopMode::Forward;
+        }
+        p.clips[0].notes = {note_at(0, sampler ? 60 : 83, Q)};
+        p.clips[0].notes[0].velocity = 127;
+        const std::vector<float> out = render_seconds(p, tone, 6);
+        const TailEnd end = tail_end(out, 100);
+        CHECK_MSG(peak_between(out, kRate, 0, 0.5) > 0.05f, "sampler %d filter %d has no sound", sampler, int(filter));
+        CHECK_MSG(end.ends, "sampler %d filter %d drive %g never ends", sampler, int(filter), drive);
+        CHECK_MSG(end.seconds > 0.5 + 1.5, "sampler %d filter %d drive %g ends after %.2f s", sampler, int(filter),
+                  drive, end.seconds);
+        CHECK_MSG(end.peak < 2.8e-4f, "sampler %d filter %d drive %g: collapses from %.1f dBFS after %.2f s", sampler,
+                  int(filter), drive, 20 * std::log10(end.peak), end.seconds);
+      }
+}
+
+void test_moving_drive_and_resonance_fade_out() {
+  const twill::SampleData tone = sine_sample(4 * kRate, 0.1308997);
+  enum Source { Envelope, Sample, Drum };
+  for (int source : {Envelope, Sample, Drum})
+    for (auto moving : {twill::kParamDrive, twill::kParamResonance}) {
+      twill::Project p = make_project();
+      twill::Track& t = p.tracks[0];
+      t.macro.engine = 8;
+      t.level = 1;
+      t.tone.amp_mode = 1;
+      t.tone.sustain = 1;
+      t.tone.release = 0.75f;
+      t.mods[0].type = twill::ModType::Lfo;
+      t.mods[0].dest = moving;
+      t.mods[0].shape = twill::LfoShape::Square;
+      t.mods[0].rate = 0.884f;
+      t.mods[0].depth = 0.5f;
+      if (moving == twill::kParamDrive) {
+        t.tone.drive = 0.5f;
+      } else {
+        t.tone.filter = twill::FilterType::LowPass;
+        t.tone.cutoff = source == Envelope ? 0.5646f : 0.5663f;
+        t.tone.resonance = 0.5f;
+      }
+      p.clips[0].notes = {note_at(0, source == Envelope ? 83 : 60, Q)};
+      if (source != Envelope) {
+        t.instrument = twill::InstrumentType::Sampler;
+        t.sampler.sample = "tone";
+        t.sampler.loop = twill::LoopMode::Forward;
+      }
+      if (source == Drum) {
+        t.sampler.mode = twill::SamplerMode::Kit;
+        t.sampler.kit[0].sample = "tone";
+        t.sampler.kit[0].decay = 0.8f;
+        p.clips[0].notes[0].pitch = twill::kKitFirstNote;
+      }
+      p.clips[0].notes[0].velocity = 127;
+      const std::vector<float> out = render_seconds(p, tone, 6);
+      const TailEnd end = tail_end(out, 110);
+      CHECK_MSG(peak_between(out, kRate, 0, 0.5) > 0.05f, "source %d moving %d has no sound", source, int(moving));
+      CHECK_MSG(end.ends, "source %d moving %d never ends", source, int(moving));
+      CHECK_MSG(end.seconds > (source == Drum ? 1.2 : 2.0), "source %d moving %d ends after %.2f s", source, int(moving),
+                end.seconds);
+      CHECK_MSG(end.peak < 5.6e-4f, "source %d moving %d: collapses from %.1f dBFS after %.2f s", source, int(moving),
                 20 * std::log10(end.peak), end.seconds);
     }
 }
@@ -7426,7 +7517,10 @@ void test_boosted_ringing_fades_out() {
         p.clips[0].notes[0].velocity = 127;
         const TailEnd end = tail_end(render_seconds(p, tone, 4, 12), 20);
         CHECK_MSG(end.ends, "source %d drive %g cutoff %g never ends", source, drive, cutoff);
-        CHECK_MSG(end.seconds > 0.25, "source %d drive %g cutoff %g has no tail", source, drive, cutoff);
+        const double ring = ring_seconds(20 * std::pow(1000, cutoff), 20, 40);
+        const double least = source == Gate ? 0.25 : source == HeldEnvelope ? ring : 0.5 + ring;
+        CHECK_MSG(end.seconds > least, "source %d drive %g cutoff %g ends after %.3f s, before %.3f s", source, drive,
+                  cutoff, end.seconds, least);
         CHECK_MSG(end.peak < 1.78e-4f, "source %d drive %g cutoff %g: cut at %.1f dBFS after %.2f s", source, drive,
                   cutoff, 20 * std::log10(end.peak), end.seconds);
       }
@@ -9560,6 +9654,8 @@ int main(int argc, char** argv) {
       {"long_notes_keep_their_tails", test_long_notes_keep_their_tails},
       {"loud_tones_fade_out", test_loud_tones_fade_out},
       {"slow_releases_fade_out", test_slow_releases_fade_out},
+      {"resonant_releases_fade_out", test_resonant_releases_fade_out},
+      {"moving_drive_and_resonance_fade_out", test_moving_drive_and_resonance_fade_out},
       {"boosted_ringing_fades_out", test_boosted_ringing_fades_out},
       {"synth_after_a_drum_keeps_its_level", test_synth_after_a_drum_keeps_its_level},
       {"drum_decay_keeps_its_slope", test_drum_decay_keeps_its_slope},

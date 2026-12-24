@@ -41,6 +41,7 @@ constexpr float kAudibleTail = 0.03f;  // -30 dB
 constexpr float kInaudibleLevel = 3.1623e-5f;
 constexpr float kDecayedCeiling = 3.1623e-4f;
 constexpr float kHighestResonanceGain = 20;
+constexpr float kFullDriveGain = 10;
 constexpr float kPostGainRoom = 3.9811f;
 constexpr float kFaintestCut = 1.5849e-4f;
 
@@ -1684,18 +1685,29 @@ __attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& p
   return holds || (decayed(v, pc, true, kFaintestCut) && ringing(v) * gain <= kFaintestCut);
 }
 
-float Engine::ringing(Voice& v) {
-  return v.tone.ringing(v.instrument == InstrumentType::Sampler ? v.sample->channels : 1);
+float Engine::drive_gain(const Voice& v) const {
+  return snap_->tracks[size_t(v.track)].drive_moves ? kFullDriveGain : v.tone.quiet_gain();
+}
+
+float Engine::ringing(Voice& v) const {
+  return v.tone.ringing(v.instrument == InstrumentType::Sampler ? v.sample->channels : 1) * drive_gain(v);
 }
 
 float Engine::envelope_floor(const Voice& v) const {
-  if (!v.tone.driven() || !v.env.releasing()) return envelope_floor_;
-  const float gain = v.gain * snap_->tracks[size_t(v.track)].loudest_level * post_gain_;
-  return std::min(envelope_floor_, Adsr::kSilence / (gain * v.tone.quiet_gain()));
+  if (!v.env.releasing()) return envelope_floor_;
+  const SnapTrack& t = snap_->tracks[size_t(v.track)];
+  const float resonance = t.resonance_moves && v.tone.resonates() ? kHighestResonanceGain : v.tone.resonance_gain();
+  const float boost = drive_gain(v) * resonance;
+  if (boost <= 1) return envelope_floor_;
+  return std::min(envelope_floor_, Adsr::kSilence / (v.gain * t.loudest_level * post_gain_ * boost));
 }
 
-bool Engine::envelope_over(Voice& v, float gain) {
-  const bool decay_over = v.fade_per_block < 1 && v.fade * v.tone.quiet_gain() * gain < Adsr::kSilence;
+bool Engine::envelope_over(Voice& v, float gain) const {
+  bool decay_over = false;
+  if (v.fade_per_block < 1) {
+    const bool sweeps = snap_->tracks[size_t(v.track)].resonance_moves && v.tone.resonates();
+    decay_over = v.fade * drive_gain(v) * (sweeps ? kHighestResonanceGain : 1) * gain < Adsr::kSilence;
+  }
   return (decay_over || v.env.idle()) && ringing(v) * gain < kInaudibleLevel;
 }
 
