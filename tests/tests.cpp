@@ -8158,7 +8158,7 @@ void test_voice_limit_change_fails() {
   settle(t);
   CHECK(t.app->engine().max_voices() == 65 && t.app->voice_limit() == 65);
   CHECK(t.device.open && t.app->audio_ok());
-  CHECK(!t.app->message_text().empty());
+  CHECK_MSG(t.app->message_text().find("65") != std::string::npos, "%s", t.app->message_text().c_str());
   CHECK(RateApp(settings_of(t).c_str()).app->engine().max_voices() == 65);
 }
 
