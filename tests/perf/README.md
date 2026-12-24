@@ -315,7 +315,7 @@ The automated workload's three counters equal the 1,156 active voice-updates in 
 The case writes every rendered stereo sample for all three workloads, and `verify` requires all six canonical result files to match byte for byte.
 
 The constant and changed counts were frozen at `91c47b6cce0c1e6465a9e5764adf8739c76938f8`.
-The automated counts and output digests were recorded at `deecc911cd599c5756388ded383f797affa11e74`; `tests/perf/references/06/steady-voices.json` has SHA-256 `2c79068fb3f298f86188e7dad6ce5477cddd3d144daa573594671b12e9ed8952`.
+The automated counts and output digests were recorded at `091ca83e9bd5be087783247e70fee1c976e181ef`; `tests/perf/references/06/steady-voices.json` has SHA-256 `9305836fdfd14d91ca865a03e8367be66f122e875ead30d63436b87c2bf6ca45`.
 
 ## The rank 07 case
 
@@ -845,7 +845,7 @@ The reference file of each case also pins its input hashes:
 | `references/04/chords.json` | `fc4d70dd354180faf48f35ebffd39d0185d2f469bdd1c5e4007f2562a6025a3d` |
 | `references/04/chords-demo.json` | `168ad6fd483164c51b071fd8622f8fe1b895319be68a4588454951b8ff2eab9b` |
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
-| `references/06/steady-voices.json` | `2c79068fb3f298f86188e7dad6ce5477cddd3d144daa573594671b12e9ed8952` |
+| `references/06/steady-voices.json` | `9305836fdfd14d91ca865a03e8367be66f122e875ead30d63436b87c2bf6ca45` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `b4e2669c2697e3beb6cd66e123dca2a53fac4495c0550b753eabc9248799014d` |
 | `references/18/audio-equivalence.json` | `82f77a992f6a66d2cdfcd0f5fa1549cfac5d14c6483a0b42af14560c7734ac1a` |
