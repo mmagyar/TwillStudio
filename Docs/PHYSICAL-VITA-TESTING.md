@@ -86,6 +86,7 @@ Open **Main menu → Performance benchmark** on the Vita with playback stopped.
 Choose **Normal** or **Stress** and **Low** or **Safe** with Left/Right.
 The buffer selection applies only to the benchmark.
 The benchmark runs at the **Engine rate** chosen in Settings and reports it as `engine_hz`. Both tests convert to 48 kHz output, so every rate covers the same 8.192 seconds.
+It always uses the default voice limit, so results stay comparable.
 On a [paired Dev build](../BUILDING.md#vita-dev-diagnostics), use the existing `watch` and `stop` commands to monitor or cancel a menu run.
 Press **Circle** or **Start** to stop. The original editor, undo history and audio preference stay in place.
 
