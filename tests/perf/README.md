@@ -226,6 +226,7 @@ A voice that has faded out clears its strings before the next note, as `Engine` 
 The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`PluckSpanBatch`) and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
 The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output close to a scalar voice.
 That span may differ by 0.0001; the largest measured difference is 0.000061.
+It also requires a note held for more than 10 seconds to stay grouped with no ring fallback.
 It also checks unsupported modulated patches, a low-harmonics patch, a string-noise trigger rejection and `record_scalar_unsupported()` counter deltas.
 A second guest links the production `Engine`, `Dispatch`, `Snapshot` and project code and runs macro callbacks. It compares the model-19 grouped fast path with an independent scalar voice, splits callbacks and checks the scalar and unsupported counts, confirms split and whole-grid model-8 callbacks leave those counters and warmup unchanged, confirms one filtered model-19 callback records every grid, and calls the resumed `Engine::render_span` fast path and low-harmonics scalar path with `start` 3.
 The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any failed or missing guest self-check, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
@@ -310,10 +311,11 @@ The automated project has three mono tracks with distinct filter and macro setti
 Each update counts one full base parameter setup, one full macro parameter setup and one full enabled filter coefficient evaluation when the cache misses.
 Cache population counts as a miss.
 The constant workload allows at most one of each, and the changed workload allows at most four of each, including initialization.
-The automated workload's three counters equal the 1,110 active voice-updates in the frozen reference.
+The automated workload's three counters equal the 1,156 active voice-updates in the frozen reference, which grew from 1,110 when driven and filtered releases began to ring until they are inaudible.
 The case writes every rendered stereo sample for all three workloads, and `verify` requires all six canonical result files to match byte for byte.
 
-The reference was frozen at `91c47b6cce0c1e6465a9e5764adf8739c76938f8`; `tests/perf/references/06/steady-voices.json` has SHA-256 `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44`.
+The constant and changed counts were frozen at `91c47b6cce0c1e6465a9e5764adf8739c76938f8`.
+The automated counts and output digests were recorded at `091ca83e9bd5be087783247e70fee1c976e181ef`; `tests/perf/references/06/steady-voices.json` has SHA-256 `9305836fdfd14d91ca865a03e8367be66f122e875ead30d63436b87c2bf6ca45`.
 
 ## The rank 07 case
 
@@ -843,7 +845,7 @@ The reference file of each case also pins its input hashes:
 | `references/04/chords.json` | `fc4d70dd354180faf48f35ebffd39d0185d2f469bdd1c5e4007f2562a6025a3d` |
 | `references/04/chords-demo.json` | `168ad6fd483164c51b071fd8622f8fe1b895319be68a4588454951b8ff2eab9b` |
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
-| `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
+| `references/06/steady-voices.json` | `9305836fdfd14d91ca865a03e8367be66f122e875ead30d63436b87c2bf6ca45` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `b4e2669c2697e3beb6cd66e123dca2a53fac4495c0550b753eabc9248799014d` |
 | `references/18/audio-equivalence.json` | `82f77a992f6a66d2cdfcd0f5fa1549cfac5d14c6483a0b42af14560c7734ac1a` |

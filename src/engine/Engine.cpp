@@ -41,9 +41,9 @@ constexpr float kAudibleTail = 0.03f;  // -30 dB
 constexpr float kInaudibleLevel = 3.1623e-5f;
 constexpr float kDecayedCeiling = 3.1623e-4f;
 constexpr float kHighestResonanceGain = 20;
+constexpr float kFullDriveGain = 10;
 constexpr float kPostGainRoom = 3.9811f;
 constexpr float kFaintestCut = 1.5849e-4f;
-constexpr float kLastBit = 1.0f / 32768;
 
 inline uint32_t hash_u32(uint32_t h, uint32_t v) {
   h ^= v;
@@ -621,8 +621,6 @@ bool Engine::start_sampler(Voice& v, const SnapTrack& t, const Note& n, int zone
   v.pan = 0;
   v.send_add[0] = v.send_add[1] = v.send_add[2] = 0;
   v.choke = 0;
-  v.fade = 1;
-  v.fade_per_block = 1;
   v.done = false;
   v.dir = 1;
   const SampleData* smp = nullptr;
@@ -744,6 +742,8 @@ void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool 
   v.live = false;
   v.one_shot = false;
   v.zone = zone;
+  v.fade = 1;
+  v.fade_per_block = 1;
   if (!legato) {  // a legato note carries its modulators on, as it does the amp envelope
     v.mod_started = clock_;
     for (int m = 0; m < kModulators; ++m) {
@@ -1627,7 +1627,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
         v.last_peak = std::max(peak[g][i], v.block_peak);
         v.block_peak = 0;
         const uint64_t at = clock_ + uint64_t((j + g) * n);
-        if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, o, gl[i] + gr[i], n, true);
+        if (near_silent(v, v.last_peak)) watch_residue(v, o, gl[i] + gr[i], n, true);
         finish_grid(v, pc, v.last_peak, n, at);
       }
       for (; g < grids; ++g) {
@@ -1677,37 +1677,70 @@ __attribute__((noinline)) void Engine::watch_residue(Voice& v, const VoiceOut& o
   }
 }
 
-__attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const {
-  if (peak > kLastBit) {
-    v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
-    return false;
-  }
+__attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& pc, float gain) const {
   const float low = std::min(v.residue_low, v.block_low), high = std::max(v.residue_high, v.block_high);
   const bool holds = low <= high && (high - low) * gain < kFaintestCut;
   v.residue_low = holds ? low : v.block_low;
   v.residue_high = holds ? high : v.block_high;
-  return holds || decayed(v, pc, true, kFaintestCut);
+  return holds || (decayed(v, pc, true, kFaintestCut) && ringing(v) * gain <= kFaintestCut);
+}
+
+float Engine::drive_gain(const Voice& v) const {
+  return snap_->tracks[size_t(v.track)].drive_moves ? kFullDriveGain : v.tone.quiet_gain();
+}
+
+float Engine::ringing(Voice& v) const {
+  return v.tone.ringing(v.instrument == InstrumentType::Sampler ? v.sample->channels : 1) * drive_gain(v);
+}
+
+float Engine::resonance_gain(const Voice& v) const {
+  const bool sweeps = snap_->tracks[size_t(v.track)].resonance_moves && v.tone.resonates();
+  return sweeps ? kHighestResonanceGain : v.tone.resonance_gain();
+}
+
+float Engine::envelope_floor(const Voice& v) const {
+  if (!v.env.releasing()) return envelope_floor_;
+  const SnapTrack& t = snap_->tracks[size_t(v.track)];
+  const float boost = drive_gain(v) * resonance_gain(v);
+  if (boost <= 1) return envelope_floor_;
+  return std::min(envelope_floor_, Adsr::kSilence / (v.gain * t.loudest_level * post_gain_ * boost));
+}
+
+bool Engine::envelope_over(Voice& v, float gain) const {
+  bool decay_over = false;
+  if (v.fade_per_block < 1) {
+    const float resonance = snap_->tracks[size_t(v.track)].anything_moves ? resonance_gain(v) : 1;
+    decay_over = v.fade * drive_gain(v) * resonance * gain < Adsr::kSilence;
+  }
+  return (decay_over || v.env.idle()) && ringing(v) * gain < kInaudibleLevel;
 }
 
 void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at) {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
   const float level = peak * v.gain * t.loudest_level;
   bool inaudible = level * excess_gain_ < kInaudibleLevel;
-  if (excess_gain_ > 1) inaudible |= leftover(v, pc, peak, v.gain * t.loudest_level * post_gain_);
+  if (near_silent(v, peak)) inaudible |= leftover(v, pc, v.gain * t.loudest_level * post_gain_);
+  else v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
   v.settled = inaudible ? v.settled + 1 : 0;
+  const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
+  const bool faded = uses_adsr && envelope_over(v, v.gain * t.loudest_level * post_gain_);
   if (v.gate > 0) {
     v.gate -= n;
     if (v.gate <= 0) release(v, at);
-    else if (v.one_shot && v.env.idle()) v.track = -1;
+    else if (v.one_shot && faded) v.track = -1;
     else if (v.instrument == InstrumentType::Macro) v.asleep = v.settled > settle_blocks_ && decayed(v, pc, false, kDecayedCeiling);
     return;
   }
-  v.quiet = inaudible || (peak < kQuietLevel && level * post_gain_ < kFaintestCut) ? v.quiet + 1 : 0;
+  const bool faint = level * post_gain_ < kFaintestCut && (uses_adsr || peak < kQuietLevel);
+  v.quiet = inaudible || faint ? v.quiet + 1 : 0;
   bool finished = v.settled > settle_blocks_ && decayed(v, pc, true, kDecayedCeiling);
-  if (v.instrument == InstrumentType::Sampler) finished |= v.done || v.env.idle();
-  else if (pc.tone.amp_mode == 1) finished |= v.env.idle();
-  else finished |= v.quiet > quiet_blocks_;
-  if (finished || at - v.started > ring_samples_) v.track = -1;
+  if (uses_adsr) {
+    finished |= faded || (v.instrument == InstrumentType::Sampler && v.done);
+    finished |= v.quiet > settle_blocks_ && v.env.level() < Adsr::kSilence && !t.anything_moves;
+  } else {
+    finished |= v.quiet > quiet_blocks_;
+  }
+  if (finished || (!uses_adsr && at - v.released > ring_samples_)) v.track = -1;
 }
 
 void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start) {
@@ -1807,7 +1840,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       out.meter = std::max(std::fabs(peak * gl), std::fabs(peak * gr));
       v.last_peak = std::max(peak, v.block_peak);
       v.block_peak = 0;
-      if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, out, gl + gr, n, true);
+      if (near_silent(v, v.last_peak)) watch_residue(v, out, gl + gr, n, true);
       finish_grid(v, pc, v.last_peak, n, voice_clock);
       start = j + 1;
       return v.track >= 0 && !v.asleep;
@@ -1831,7 +1864,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       }
       if (grid_start) {
         v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
-        if (tone.amp_mode == 1) v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor_);
+        if (tone.amp_mode == 1) v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor(v));
       }
       if (v.gate > 0) {
         v.gate -= n;
@@ -1850,7 +1883,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     float env_from = 1, env_to = 1;
     const bool use_adsr = v.instrument == InstrumentType::Sampler || tone.amp_mode == 1;
     if (use_adsr && grid_start) {
-      env_from = v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor_);
+      env_from = v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor(v));
       env_to = v.env.level();
     } else if (use_adsr) {
       env_from = env_to = v.env.level();
@@ -1859,7 +1892,6 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       env_from *= v.fade;
       if (grid_start) v.fade *= v.fade_per_block;
       env_to *= v.fade;
-      if (v.fade < 0.001f) v.done = true;  // faded out: free it at the end of the grid block
     }
 
     if (v.instrument == InstrumentType::Macro) {
@@ -1944,7 +1976,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     }
 #endif
     out.meter = meter;
-    if (excess_gain_ > 1 && peak <= kLastBit) watch_residue(v, out, gl + gr, n, grid_start);
+    if (near_silent(v, peak)) watch_residue(v, out, gl + gr, n, grid_start);
 
     if (grid_end) {
       finish_grid(v, pc, peak, n, voice_clock);

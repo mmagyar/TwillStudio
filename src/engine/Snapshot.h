@@ -95,7 +95,7 @@ struct SnapTrack {
   std::vector<SnapZone> zones;    // multi mode: the preset's zones whose samples are loaded
   float level = 0.8f, pan = 0;
   float loudest_level = 1;
-  bool drive_moves = false, resonance_moves = false;
+  bool drive_moves = false, resonance_moves = false, anything_moves = false;
   float send_chorus = 0, send_delay = 0, send_reverb = 0;
   int timing_ms = 0;  // Track::timing_ms
   int swing = kSwingStraight;  // the track's own or the song's (Track::swing)

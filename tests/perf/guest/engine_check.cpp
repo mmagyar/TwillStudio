@@ -59,7 +59,7 @@ alignas(16) float g_ref_stereo[2 * 192];
 alignas(16) float g_span_main[12];
 
 struct RefState {
-  uint64_t started;
+  uint64_t released;
   int64_t gate;
   int quiet;
   bool retired;

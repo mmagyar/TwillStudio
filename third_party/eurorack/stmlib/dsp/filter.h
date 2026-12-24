@@ -496,10 +496,8 @@ class Svf {
     state_2_ = state_2;
   }
   
-#ifdef TWILL_VITA_NEON
   float& low_state() { return state_2_; }
   float& band_state() { return state_1_; }
-#endif
   inline float g() const { return g_; }
   inline float r() const { return r_; }
   inline float h() const { return h_; }

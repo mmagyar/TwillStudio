@@ -296,6 +296,7 @@ class Engine {
   void render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start = 0);
   void render_steady(int k, int n, bool grid_start, bool grid_end, float glide_step, int start, int limit, int origin);
   static constexpr int kMaxPlanLanes = 8;
+  static constexpr float kLastBit = 1.01f / 32768;
 #ifndef TWILL_VITA_NEON
   struct SubdivisionTask {
     int task = 0;
@@ -342,7 +343,15 @@ class Engine {
 #endif
   }
   void watch_residue(Voice& v, const VoiceOut& out, float gain, int n, bool grid_start);
-  bool leftover(Voice& v, const PreparedVoice& pc, float peak, float gain) const;
+  bool near_silent(const Voice& v, float peak) const {
+    return peak <= kLastBit * v.tone.quiet_gain() && (v.tone.driven() || excess_gain_ > 1);
+  }
+  bool leftover(Voice& v, const PreparedVoice& pc, float gain) const;
+  float drive_gain(const Voice& v) const;
+  float resonance_gain(const Voice& v) const;
+  float ringing(Voice& v) const;
+  bool envelope_over(Voice& v, float gain) const;
+  float envelope_floor(const Voice& v) const;
   void finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at);
   struct ControlCacheEntry {
     bool valid = false;

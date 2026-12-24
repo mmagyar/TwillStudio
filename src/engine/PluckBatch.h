@@ -24,7 +24,7 @@ class PluckGridBatch {
     int64_t gate;
     int quiet;
     uint64_t clock;
-    uint64_t started;
+    uint64_t released;
     bool gated = false;
     ToneStage* tone = nullptr;
   };
@@ -58,9 +58,9 @@ class PluckGridBatch {
             if (blocks <= 0) guard = 2;
           }
         }
-        if (guard == 0) {
+        if (guard == 0 && in.gate <= 0) {
           while (blocks > 0 &&
-                 in.clock + uint64_t(blocks) * uint64_t(in.grid_samples) - in.started >
+                 in.clock + uint64_t(blocks) * uint64_t(in.grid_samples) - in.released >
                      max_ring_samples(synth.sample_rate()))
             --blocks;
           if (blocks == 0) guard = 3;
@@ -165,7 +165,7 @@ class PluckSpanBatch {
                                           int repeat_origin = -1) {
     const int origin = repeat_origin < 0 ? start : repeat_origin;
     return PluckGridBatch::Input{pluck, j != origin, batch_size - j, grid_samples, voice.gate, voice.quiet,
-                                 grid_clock, voice.started};
+                                 grid_clock, voice.released};
   }
 
   template <typename VoiceState, typename GridFn>
