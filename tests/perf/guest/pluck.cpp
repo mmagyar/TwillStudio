@@ -47,6 +47,7 @@ struct State {
 };
 
 constexpr float kLargestDifference = 1e-4f;
+constexpr int kMostRetiredApart = 4;
 alignas(16) unsigned char g_voice_storage[2][8][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_resume_storage[2][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_account_storage[4][2][sizeof(PlaitsVoice)];
@@ -57,6 +58,7 @@ uint32_t g_span_count = 0;
 long long g_frames[2][3] = {};
 int g_grids[kPluckMaxSpans] = {};
 bool g_retired[kPluckMaxSpans] = {};
+int g_retired_apart = 0;
 alignas(16) float g_output[2][2 * kPluckMaxFrames];
 
 __attribute__((always_inline)) inline void pan_samples(const float* mono, float gl, float gr, float* left,
@@ -148,6 +150,7 @@ __attribute__((always_inline)) inline bool replay() {
       g_grids[s] = grids;
       g_retired[s] = st.retired;
     } else {
+      g_retired_apart += st.retired != g_retired[s];
       st.retired = g_retired[s];
     }
     if (overflow) break;
@@ -510,8 +513,20 @@ extern "C" int guest_main() {
   const long long frames = main_frames + cont_frames + edge_frames;
   const float* samples = g_output[1];
   float worst = 0;
-  for (long long i = 0; i < 2 * frames; ++i) worst = std::max(worst, std::fabs(samples[i] - g_output[0][i]));
-  if (!(worst <= kLargestDifference) || g_frames[0][0] != main_frames || g_frames[0][1] != cont_frames || g_frames[0][2] != edge_frames) {
+  bool close = true;
+  for (long long i = 0; i < 2 * frames; ++i) {
+    const float difference = std::fabs(samples[i] - g_output[0][i]);
+    if (!(difference <= kLargestDifference)) close = false;
+    worst = std::max(worst, difference);
+  }
+  if (g_retired_apart > kMostRetiredApart) {
+    append_kv(p, "pluck_error=retired_apart=", g_retired_apart);
+    append_str(p, "\n");
+    *p = 0;
+    semihost_write0(text);
+    return 0;
+  }
+  if (!close || g_frames[0][0] != main_frames || g_frames[0][1] != cont_frames || g_frames[0][2] != edge_frames) {
     append_kv(p, "pluck_error=difference_e-7=", static_cast<long long>(worst * 1e7f));
     append_str(p, "\n");
     *p = 0;

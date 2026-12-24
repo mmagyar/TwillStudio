@@ -221,7 +221,8 @@ The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation
 The host scalar path renders the tape directly and produces the main, continuation and edge sample digests.
 The ARM guest embeds the same tape and renders it twice. The first pass uses the original string code, which runs when Aux is also requested, and reports its digests, so they must equal the host's.
 The second pass uses the grouped path over the same grids. Every sample must stay within 0.0001 of the first pass, and only this pass is counted: `pluck_begins` starts the count and `pluck_measured` stops it.
-A voice that has faded out clears its strings and reseeds its noise from the note start before the next note, in the guest and on the host.
+The second pass also decides when each voice has faded out. That decision may differ from the first pass in at most 4 spans; it differs in 2.
+A voice that has faded out clears its strings before the next note, as `Engine` does. The replays also reseed its noise from the note start, which `Engine` does not do. Without that, the two passes would have used up different amounts of random numbers, and their noise bursts could not be compared.
 The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`PluckSpanBatch`) and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
 The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output equality against a scalar voice.
 It also checks unsupported modulated patches, a low-harmonics patch, a string-noise trigger rejection and `record_scalar_unsupported()` counter deltas.
@@ -495,11 +496,11 @@ The scalar build runs the portable code. The host requires the RMS error, relati
 | `shaped-pluck` | the same | 2.3e-3 / 8.9e-4 | 4.5e-3 | 2e-3 |
 | `shaped-analog` | the same | 1.1e-3 / 5.7e-3 | 2.5e-3 | 1.2e-2 |
 | `shaped-strings` | the same with String machine | 6.4e-4 / 4.8e-4 | 1.5e-3 | 1e-3 |
-| `moving-tone` | Wavetable, Pluck and mono sample chords with an LFO on the cutoff and a drive lane | 1.0e-4 / 3.1e-4 | 3e-4 | 5e-4 |
+| `moving-tone` | Wavetable, Pluck and mono sample chords with an LFO on the cutoff and a drive lane | 1.0e-4 / 3.1e-4 | 2e-4 | 5e-4 |
 | `mixed-tone` | clean Wavetable, filtered and driven Wavetable, and a driven stereo sample together at different pans | 3.5e-4 / 2.2e-4 | 8e-4 | 5e-4 |
 | `mixed-filters` | five Wavetable tracks with different filter types, drive and banks, two of them with a Timbre lane that steps and holds, in calls of 1,020 frames | 5.5e-4 / 3.6e-4 | 1.2e-3 | 8e-4 |
 | `metal-bach` | three seconds of the busiest part of `tests/MetalBachSong.h`, without its drums | 2.6e-3 / 4.7e-3 | 6e-3 | 1e-2 |
-| `swarm` | `additive`'s settings, where the NEON build skips Aux | 1.4e-5 / 3.1e-5 | 4e-5 | 1e-4 |
+| `swarm` | `additive`'s settings, where the NEON build skips Aux | 1.4e-5 / 3.1e-5 | 3e-5 | 6.5e-5 |
 | `virtual-analog` | the same | 1.2e-3 / 1.7e-2 | 2.5e-3 | 3.5e-2 |
 
 Steady voices render eight grids together. They skip the 16-bit rounding of the scalar code, and they replace the smoothed steps inside a wave with straight ramps where no edge falls. The largest differences are single samples next to the edges of `virtual-analog`.
@@ -746,7 +747,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":58555,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs 64 mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs 71 mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -805,6 +806,7 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Audio equivalence altered Pluck | 0.001 added to the first Pluck sample | Case fails naming `fixture=pluck frame=0 channel=0`, scalar bits `0x00000000`, vector bits `0x3a83126f` and `differences=1` |
 | Audio equivalence vector disabled | Rank 18 vector guest replaced by the scalar guest | Case fails with `missing coverage fixture=pluck path=pluck_grouped actual=0` |
 | Altered helper callback | One low bit flipped in the last callback digest with two helpers at 48 kHz | Case fails with `mismatch rate=48000 helpers=2 scene=rising-send callback=41` |
+| Altered helper value | 0.01 added to the last `rising-send` sample with two helpers at 48 kHz | Case fails with `difference 1.0e-02 rate=48000 helpers=2 scene=rising-send callback=41` |
 | Missing helper callback | The last callback with two helpers at 48 kHz is dropped | Case fails with `short run rate=48000 helpers=2 scene=rising-send callbacks=41 of 42` |
 | Empty helper run | The guest output with two helpers at 48 kHz is emptied | Case fails with `short run rate=48000 helpers=2 scene=steady callbacks=0 of 42` |
 | Helpers left out of rendering | Two helpers start but the callbacks render without them | Case fails with `wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0` |
@@ -834,7 +836,7 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck-master.json` | `33d2c2d54061235d72d371f307dab492cc3dfe0f8759c42d15492855c0ace903` |
 | `references/02/pluck-song.json` | `4bdbb31691389c4220312e9ee328c3f08d3e9a2610b0012c368a0da945852dc8` |
 | `references/03/pad.json` | `5ccf6fed8469305fb651972222c3f69c37009e0848d0907801c71a148d6c5893` |
-| `references/04/chords.json` | `959db656cfa002176e928bbaf999a2e887787eaeff1e01738381d479774242aa` |
+| `references/04/chords.json` | `92bdd46fc79d36687dd24c18e9f0c36ec9b8a4807bce56143f0ecb922caf5809` |
 | `references/04/chords-demo.json` | `179b76f0f24d81b6ed908d77f8f5b1e0a0195000d4a585650de6ec8b5b964fd3` |
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |

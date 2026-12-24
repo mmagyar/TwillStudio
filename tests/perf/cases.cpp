@@ -3938,8 +3938,8 @@ double helper_lane_difference(const std::vector<float>& a, const std::vector<flo
 
 void run_helper_lanes(const std::string& output_path, const std::string& guest_path, const std::string& inject) {
   using namespace twill::perf_case;
-  if (!inject.empty() && inject != "altered-callback" && inject != "missing-callback" && inject != "empty-run" &&
-      inject != "serial-render")
+  if (!inject.empty() && inject != "altered-callback" && inject != "altered-value" && inject != "missing-callback" &&
+      inject != "empty-run" && inject != "serial-render")
     fail("helper-lanes: unknown injection %s", inject.c_str());
   if (guest_path.empty()) infra("helper-lanes: no guest directory was given");
   const std::string elf = guest_path + "/helper_lanes";
@@ -3957,6 +3957,7 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
       HelperLaneRun run = parse_helper_lanes(guest_text);
       if (planted && inject == "missing-callback") run.scenes[kHelperLaneSceneCount - 1].callbacks.pop_back();
       if (planted && inject == "altered-callback") run.scenes[kHelperLaneSceneCount - 1].callbacks.back() ^= 1u;
+      if (planted && inject == "altered-value") run.values.back().back() += 0.01f;
       check_helper_lane_run(run, rate, helpers);
       for (int i = 0; i < kHelperLaneSceneCount; ++i) {
         const HelperLaneScene& scene = run.scenes[i];
@@ -4056,18 +4057,17 @@ void run_chord_wake(const std::string& output_path, const std::string& guest_pat
 struct KernelBound {
   const char* scene;
   double rms, peak;
-  bool same_kernel;
 };
 
 constexpr KernelBound kKernelBounds[] = {
-    {"reverb-clean", 6e-7, 6e-7, false},         {"reverb-lofi", 8e-3, 8e-3, false},
-    {"compressor-audio", 2e-7, 8e-7, false},     {"compressor-reduction", 1e-7, 3e-7, false},
-    {"additive", 1.2e-3, 3.5e-3, false},         {"modal", 1e-4, 1.5e-4, false},
-    {"shaped-wavetable", 1e-3, 1e-3, false},     {"shaped-pluck", 4.5e-3, 2e-3, false},
-    {"shaped-analog", 2.5e-3, 1.2e-2, false},    {"shaped-strings", 1.5e-3, 1e-3, false},
-    {"moving-tone", 3e-4, 5e-4, false},          {"mixed-tone", 8e-4, 5e-4, false},
-    {"mixed-filters", 1.2e-3, 8e-4, false},      {"metal-bach", 6e-3, 1e-2, false},
-    {"swarm", 4e-5, 1e-4, false},                {"virtual-analog", 2.5e-3, 3.5e-2, false},
+    {"reverb-clean", 6e-7, 6e-7},         {"reverb-lofi", 8e-3, 8e-3},
+    {"compressor-audio", 2e-7, 8e-7},     {"compressor-reduction", 1e-7, 3e-7},
+    {"additive", 1.2e-3, 3.5e-3},         {"modal", 1e-4, 1.5e-4},
+    {"shaped-wavetable", 1e-3, 1e-3},     {"shaped-pluck", 4.5e-3, 2e-3},
+    {"shaped-analog", 2.5e-3, 1.2e-2},    {"shaped-strings", 1.5e-3, 1e-3},
+    {"moving-tone", 2e-4, 5e-4},          {"mixed-tone", 8e-4, 5e-4},
+    {"mixed-filters", 1.2e-3, 8e-4},      {"metal-bach", 6e-3, 1e-2},
+    {"swarm", 3e-5, 6.5e-5},                {"virtual-analog", 2.5e-3, 3.5e-2},
 };
 constexpr size_t kKernelSceneCount = std::size(kKernelBounds);
 
@@ -4125,7 +4125,7 @@ void run_kernel_bounds(const std::string& output_path, const std::string& guest_
         error_power += error * error;
       }
       if (!(peak > kQuietestPeak)) fail("kernel-bounds: silent run rate=%d scene=%s", rate, bound.scene);
-      if (!bound.same_kernel && worst == 0)
+      if (worst == 0)
         fail("kernel-bounds: no difference between the builds rate=%d scene=%s", rate, bound.scene);
       if (!(worst <= bound.peak * peak))
         fail("kernel-bounds: peak error above the bound rate=%d scene=%s", rate, bound.scene);

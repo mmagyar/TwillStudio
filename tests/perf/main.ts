@@ -1569,6 +1569,7 @@ async function commandSelfcheck(cpus: string | null) {
     },
     ...[
       ["altered-callback", "mismatch rate=48000 helpers=2 scene=rising-send callback=41"],
+      ["altered-value", "difference 1.0e-02 rate=48000 helpers=2 scene=rising-send callback=41"],
       ["missing-callback", "short run rate=48000 helpers=2 scene=rising-send callbacks=41 of 42"],
       ["empty-run", "short run rate=48000 helpers=2 scene=steady callbacks=0 of 42"],
       ["serial-render", "wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0"],

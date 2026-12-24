@@ -11,7 +11,7 @@
     "total": "guest_arm_instruction"
   },
   "inputs": {
-    "chords_adapter": "sha256:5e9b0a7d8c271ca92424587ee8ec8aed56a100fb2e82093443d05cbf467fda0e",
+    "chords_adapter": "sha256:c8322695d3c9f6044bb58fe619e17ba5fbcb4452ef9b5adffc5ca210745ea3ff",
     "chords_expected": "sha256:2a56a0560ef737955b0064548cf661b95287c7b6c21ffb05e691e65b29f5b568",
     "chords_tape": "sha256:525623486fd0b6fb350a945242d328b53f6730b3736b572b3ad49a3cb3f1ff02",
     "chords_tape_header": "sha256:383c1431a7c7b7df382c56727befca7262152c4798da4291d7b86429e8045c85"
