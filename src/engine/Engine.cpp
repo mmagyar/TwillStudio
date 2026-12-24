@@ -1693,11 +1693,15 @@ float Engine::ringing(Voice& v) const {
   return v.tone.ringing(v.instrument == InstrumentType::Sampler ? v.sample->channels : 1) * drive_gain(v);
 }
 
+float Engine::resonance_gain(const Voice& v) const {
+  const bool sweeps = snap_->tracks[size_t(v.track)].resonance_moves && v.tone.resonates();
+  return sweeps ? kHighestResonanceGain : v.tone.resonance_gain();
+}
+
 float Engine::envelope_floor(const Voice& v) const {
   if (!v.env.releasing()) return envelope_floor_;
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
-  const float resonance = t.resonance_moves && v.tone.resonates() ? kHighestResonanceGain : v.tone.resonance_gain();
-  const float boost = drive_gain(v) * resonance;
+  const float boost = drive_gain(v) * resonance_gain(v);
   if (boost <= 1) return envelope_floor_;
   return std::min(envelope_floor_, Adsr::kSilence / (v.gain * t.loudest_level * post_gain_ * boost));
 }
@@ -1705,8 +1709,8 @@ float Engine::envelope_floor(const Voice& v) const {
 bool Engine::envelope_over(Voice& v, float gain) const {
   bool decay_over = false;
   if (v.fade_per_block < 1) {
-    const bool sweeps = snap_->tracks[size_t(v.track)].resonance_moves && v.tone.resonates();
-    decay_over = v.fade * drive_gain(v) * (sweeps ? kHighestResonanceGain : 1) * gain < Adsr::kSilence;
+    const float resonance = snap_->tracks[size_t(v.track)].anything_moves ? resonance_gain(v) : 1;
+    decay_over = v.fade * drive_gain(v) * resonance * gain < Adsr::kSilence;
   }
   return (decay_over || v.env.idle()) && ringing(v) * gain < kInaudibleLevel;
 }

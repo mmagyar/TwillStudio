@@ -348,6 +348,7 @@ class Engine {
   }
   bool leftover(Voice& v, const PreparedVoice& pc, float gain) const;
   float drive_gain(const Voice& v) const;
+  float resonance_gain(const Voice& v) const;
   float ringing(Voice& v) const;
   bool envelope_over(Voice& v, float gain) const;
   float envelope_floor(const Voice& v) const;

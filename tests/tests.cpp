@@ -7438,11 +7438,11 @@ void test_resonant_releases_fade_out() {
       }
 }
 
-void test_moving_drive_and_resonance_fade_out() {
+void test_moving_tones_fade_out() {
   const twill::SampleData tone = sine_sample(4 * kRate, 0.1308997);
   enum Source { Envelope, Sample, Drum };
   for (int source : {Envelope, Sample, Drum})
-    for (auto moving : {twill::kParamDrive, twill::kParamResonance}) {
+    for (auto moving : {twill::kParamDrive, twill::kParamResonance, twill::kParamCutoff}) {
       twill::Project p = make_project();
       twill::Track& t = p.tracks[0];
       t.macro.engine = 8;
@@ -7461,6 +7461,11 @@ void test_moving_drive_and_resonance_fade_out() {
         t.tone.filter = twill::FilterType::LowPass;
         t.tone.cutoff = source == Envelope ? 0.5646f : 0.5663f;
         t.tone.resonance = 0.5f;
+      }
+      if (moving == twill::kParamCutoff) {
+        t.tone.resonance = 1;
+        t.mods[0].depth = 0.05f;
+        t.tone.cutoff -= t.mods[0].depth;
       }
       p.clips[0].notes = {note_at(0, source == Envelope ? 83 : 60, Q)};
       if (source != Envelope) {
@@ -9655,7 +9660,7 @@ int main(int argc, char** argv) {
       {"loud_tones_fade_out", test_loud_tones_fade_out},
       {"slow_releases_fade_out", test_slow_releases_fade_out},
       {"resonant_releases_fade_out", test_resonant_releases_fade_out},
-      {"moving_drive_and_resonance_fade_out", test_moving_drive_and_resonance_fade_out},
+      {"moving_tones_fade_out", test_moving_tones_fade_out},
       {"boosted_ringing_fades_out", test_boosted_ringing_fades_out},
       {"synth_after_a_drum_keeps_its_level", test_synth_after_a_drum_keeps_its_level},
       {"drum_decay_keeps_its_slope", test_drum_decay_keeps_its_slope},
