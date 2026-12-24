@@ -196,6 +196,14 @@ std::vector<uint8_t> save_project(const Project& p) {
     w.u8(t.swing == kSwingSong ? 255 : uint8_t(t.swing));  // version 14: 255 the song's
     w.end_chunk(c);
   }
+  for (size_t i = 0; i < p.tracks.size(); ++i) {
+    if (p.tracks[i].instrument != InstrumentType::Wave && p.tracks[i].wave == WaveShape::Saw) continue;
+    c = w.begin_chunk("WAVE");
+    w.u16(1);
+    w.u8(uint8_t(i));
+    w.u8(uint8_t(p.tracks[i].wave));
+    w.end_chunk(c);
+  }
 #if TWILL_PLUGINS
   // Plugin tracks: a chunk of their own (PLUG), which a build without plugins skips as it skips
   // any chunk it doesn't know, playing the track as MIDI out. Version 1.
@@ -350,11 +358,13 @@ bool load_project(const uint8_t* data, size_t size, Project& out, std::string& e
       t.name = r.str();
       t.colour = r.u32();
       if (t.colour > 7) t.colour = uint32_t(p.tracks.size() % 8);  // older files: an unused RGB value
+      const uint8_t instrument = r.u8();
 #if TWILL_PLUGINS
-      t.instrument = InstrumentType(std::min<uint8_t>(r.u8(), 3));
+      t.instrument = InstrumentType(std::min<uint8_t>(instrument, 3));
 #else
-      t.instrument = InstrumentType(std::min<uint8_t>(r.u8(), 2));
+      t.instrument = InstrumentType(std::min<uint8_t>(instrument, 2));
 #endif
+      if (instrument == uint8_t(InstrumentType::Wave)) t.instrument = InstrumentType::Wave;
       t.voices = r.u8();
       t.level = r.f32();
       t.pan = r.f32();
@@ -431,6 +441,11 @@ bool load_project(const uint8_t* data, size_t size, Project& out, std::string& e
         t.swing = s == 255 ? kSwingSong : std::max(kSwingStraight, std::min(kSwingMax, s));
       }
       if (r.ok() && p.tracks.size() < size_t(kMaxTracks)) p.tracks.push_back(std::move(t));
+    } else if (std::memcmp(tag, "WAVE", 4) == 0) {
+      r.u16();
+      const size_t track = r.u8();
+      const uint8_t shape = r.u8();
+      if (r.ok() && track < p.tracks.size()) p.tracks[track].wave = WaveShape(std::min<uint8_t>(shape, kNumWaveShapes - 1));
     } else if (std::memcmp(tag, "CLIP", 4) == 0) {
       Clip cl;
       const uint16_t version = r.u16();

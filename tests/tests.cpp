@@ -521,6 +521,89 @@ void test_sound_is_produced() {
   CHECK(peak <= 1.0f);
 }
 
+double tone_level(const std::vector<float>& out, double hz, int from, int frames) {
+  double re = 0, im = 0;
+  for (int i = 0; i < frames; ++i) {
+    const double angle = 2 * M_PI * hz * i / kRate;
+    re += out[size_t(2 * (from + i))] * std::cos(angle);
+    im += out[size_t(2 * (from + i))] * std::sin(angle);
+  }
+  return 2 * std::sqrt(re * re + im * im) / frames;
+}
+
+twill::Project wave_project(twill::WaveShape shape) {
+  twill::Project p = make_project();
+  p.tracks[0].instrument = twill::InstrumentType::Wave;
+  p.tracks[0].wave = shape;
+  p.tracks[0].tone.release = 0;
+  return p;
+}
+
+void test_wave_harmonics() {
+  struct Case {
+    twill::WaveShape shape;
+    double second, third;
+  };
+  for (const Case& k : {Case{twill::WaveShape::Sine, 0, 0}, Case{twill::WaveShape::Triangle, 0, 1.0 / 9},
+                        Case{twill::WaveShape::Saw, 1.0 / 2, 1.0 / 3}, Case{twill::WaveShape::Square, 0, 1.0 / 3}}) {
+    twill::Project p = wave_project(k.shape);
+    p.clips[0].notes = {note_at(0, 57, 2 * Q)};
+    const std::vector<float> out = render(p, 1.5f);
+    const double first = tone_level(out, 220, 12000, 24000);
+    const double second = tone_level(out, 440, 12000, 24000) / first;
+    const double third = tone_level(out, 660, 12000, 24000) / first;
+    CHECK_MSG(first > 0.05, "shape %d: fundamental %.4f", int(k.shape), first);
+    CHECK_MSG(std::fabs(second - k.second) < 0.02 && std::fabs(third - k.third) < 0.02,
+              "shape %d: harmonics %.3f, %.3f", int(k.shape), second, third);
+    CHECK(std::all_of(out.end() - 9600, out.end(), [](float s) { return std::fabs(s) < 1e-4f; }));
+  }
+}
+
+void test_wave_aliasing() {
+  for (twill::WaveShape shape : {twill::WaveShape::Saw, twill::WaveShape::Square}) {
+    twill::Project p = wave_project(shape);
+    p.clips[0].notes = {note_at(0, 93, 2 * Q)};
+    const std::vector<float> out = render(p, 1.0f);
+    const double folded = tone_level(out, 48000 - 15 * 1760.0, 12000, 24000);
+    const double unfiltered = tone_level(out, 1760, 12000, 24000) / 15;
+    CHECK_MSG(folded < 0.5 * unfiltered, "shape %d: folded %.5f of %.5f", int(shape), folded, unfiltered);
+  }
+}
+
+void test_wave_legato() {
+  twill::Project p = wave_project(twill::WaveShape::Sine);
+  p.tracks[0].tone.attack = 0.45f;
+  p.clips[0].notes = {note_at(0, 57, Q), note_at(Q, 69, 2 * Q)};
+  auto dip = [&](int voices) {
+    p.tracks[0].voices = voices;
+    const std::vector<float> out = render(p, 1.5f);
+    CHECK(tone_level(out, 440, 36000, 24000) > 10 * tone_level(out, 220, 36000, 24000));
+    auto peak = [&](int from) {
+      float loudest = 0;
+      for (int i = from; i < from + 480; ++i) loudest = std::max(loudest, std::fabs(out[size_t(2 * i)]));
+      return loudest;
+    };
+    return peak(24240) / peak(23000);
+  };
+  CHECK_MSG(dip(1) < 0.8, "retriggered %.3f", dip(1));
+  CHECK_MSG(dip(0) > 0.95, "legato %.3f", dip(0));
+}
+
+void test_wave_is_saved() {
+  for (twill::WaveShape shape : {twill::WaveShape::Sine, twill::WaveShape::Square}) {
+    twill::Project p = make_project(2);
+    p.tracks[1].instrument = twill::InstrumentType::Wave;
+    p.tracks[1].wave = shape;
+    twill::Project loaded;
+    twill::Track sound;
+    std::string err;
+    const std::vector<uint8_t> song = twill::save_project(p), preset = twill::save_sound(p.tracks[1], "Lead");
+    CHECK(twill::load_project(song.data(), song.size(), loaded, err) && loaded == p);
+    CHECK(twill::load_sound(preset.data(), preset.size(), sound, err));
+    CHECK(sound.instrument == twill::InstrumentType::Wave && sound.wave == shape);
+  }
+}
+
 twill::Project rich_project() {
   twill::Project p = make_project(2, 8 * Q, 16 * Q);
   p.name = "Round trip";
@@ -2258,6 +2341,40 @@ void test_kit_slot_sends() {
   CHECK(twill::load_project(bytes.data(), bytes.size(), q, err));
   CHECK(q.tracks[0].sampler.kit[0].send_delay == 1 && q.tracks[0].sampler.kit[3].send_reverb == 0.25f);
   CHECK(q.tracks[0].sampler.kit[1].send_delay == 0 && q.tracks[0].sampler.kit[1].send_chorus == 0);
+}
+
+void test_drum_sends_stay_with_the_drum() {
+  auto click = std::make_shared<twill::SampleData>();
+  click->set_from_float(std::vector<float>(960, 0.5f), 2);
+  for (twill::InstrumentType next : {twill::InstrumentType::Macro, twill::InstrumentType::Wave}) {
+    twill::Project p = make_project(2);
+    p.mix.delay_time = 5 / 8.0f;
+    p.mix.delay_feedback = 0;
+    twill::Track& drums = p.tracks[0];
+    drums.instrument = twill::InstrumentType::Sampler;
+    drums.sampler.mode = twill::SamplerMode::Kit;
+    drums.sampler.kit[0].sample = "test.wav";
+    drums.sampler.kit[0].send_delay = 1;
+    p.tracks[1].instrument = next;
+    p.tracks[1].tone.amp_mode = 1;
+    p.tracks[1].tone.release = 0;
+    p.clips[0].notes = {note_at(0, twill::kKitFirstNote, Q / 8)};
+    p.clips[1].notes = {note_at(3 * Q, 60, Q / 8)};
+    twill::Engine e(1);
+    e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return click.get(); }));
+    e.play();
+    std::vector<float> out(size_t(2.4 * kRate) * 2);
+    for (size_t pos = 0; pos < out.size() / 2; pos += 256)
+      e.render(&out[pos * 2], int(std::min<size_t>(256, out.size() / 2 - pos)));
+    auto peak = [&](int from, int to) {
+      float loudest = 0;
+      for (int i = 2 * from; i < 2 * to; ++i) loudest = std::max(loudest, std::fabs(out[size_t(i)]));
+      return loudest;
+    };
+    CHECK(peak(24000, 25000) > 0.05f);
+    CHECK(peak(72000, 75000) > 0.05f);
+    CHECK_MSG(peak(96000, 99000) < 1e-3f, "instrument %d: echo %.4f", int(next), peak(96000, 99000));
+  }
 }
 
 // Lanes for the effects and the master, on any track: here a second track's clip (with no notes)
@@ -5215,6 +5332,29 @@ void test_ui_move_and_clear_track() {
   CHECK(ui.app.history().undo());
   CHECK(ui.app.project().tracks[1].name == "Snare");
   CHECK(ui.app.project().tracks[2].name == "Hats");
+}
+
+void test_ui_simple_wave() {
+  UiDriver ui;
+  auto track = [&]() -> const twill::Track& { return ui.app.project().tracks[0]; };
+  for (int i = 0; i < 40 && track().instrument != twill::InstrumentType::Wave; ++i) ui.app.step_sound(0, 1);
+  CHECK(track().instrument == twill::InstrumentType::Wave);
+  ui.app.show(twill::App::View::Instrument);
+  ui.step(0);
+  twill::InstrumentView& iv = ui.app.instrument();
+  const int row = iv.find_row("Shape");
+  CHECK(row > 0);
+  for (int i = 0; i < 40 && iv.selection() != row; ++i) ui.tap(twill::kDown);
+  std::set<twill::WaveShape> seen;
+  for (int i = 0; i < 4; ++i) {
+    seen.insert(track().wave);
+    ui.tap(twill::kRight);
+  }
+  CHECK(seen.size() == 4);
+  ui.app.step_sound(0, 1);
+  CHECK(track().instrument == twill::InstrumentType::MidiOut);
+  ui.app.step_sound(0, -1);
+  CHECK(track().instrument == twill::InstrumentType::Wave);
 }
 
 void test_ui_add_note_on_midi_out_track() {
@@ -9999,6 +10139,12 @@ int main(int argc, char** argv) {
       {"mute_and_solo", test_mute_and_solo},
       {"track_limit", test_track_limit},
       {"sound_is_produced", test_sound_is_produced},
+      {"wave_harmonics", test_wave_harmonics},
+      {"wave_aliasing", test_wave_aliasing},
+      {"wave_legato", test_wave_legato},
+      {"wave_is_saved", test_wave_is_saved},
+      {"ui_simple_wave", test_ui_simple_wave},
+      {"drum_sends_stay_with_the_drum", test_drum_sends_stay_with_the_drum},
       {"file_round_trip", test_file_round_trip},
       {"low_high_pass_filter", test_low_high_pass_filter},
       {"filter_coefficients_apply", test_filter_coefficients_apply},

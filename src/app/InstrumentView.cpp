@@ -13,6 +13,7 @@
 #include "app/FactorySounds.h"
 #include "engine/PlaitsVoice.h"
 #include "engine/Sample.h"
+#include "engine/WaveOsc.h"
 
 namespace twill {
 
@@ -158,7 +159,7 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
   }
   // Polyphony (the track's voices) at the top of the sound's own settings, where it's found: a track
   // keeps it when its engine changes, so a one-voice track stays one note at a time.
-  if (t.instrument == InstrumentType::Macro || t.instrument == InstrumentType::Sampler) {
+  if (has_sound_preset(t)) {
     Row voices;
     voices.label = t.instrument == InstrumentType::Sampler && t.sampler.mode == SamplerMode::Kit ? "Polyphony per drum"
                                                                                                  : "Polyphony";
@@ -300,6 +301,15 @@ std::vector<InstrumentView::Row> InstrumentView::rows() {
       for (ParamId id : {kParamAttack, kParamDecayTime, kParamSustain, kParamRelease}) out.push_back(param_row(id));
     else
       for (ParamId id : {kParamDecay, kParamLpgColour}) out.push_back(param_row(id));
+  } else if (t.instrument == InstrumentType::Wave) {
+    Row shape;
+    shape.label = "Shape";
+    shape.value = [&app, track] { return std::string(wave_shape_name(app.project().tracks[size_t(track)].wave)); };
+    shape.adjust = [change](int step, bool) {
+      change([step](Track& tr) { tr.wave = WaveShape((int(tr.wave) + step + kNumWaveShapes) % kNumWaveShapes); });
+    };
+    out.push_back(shape);
+    for (ParamId id : {kParamAttack, kParamDecayTime, kParamSustain, kParamRelease}) out.push_back(param_row(id));
   } else {
     // The mode is the Engine row's choice (Sampler, Slicer, Drum kit, Multisampler): no row of its own.
     if (t.sampler.mode == SamplerMode::Multi) {
@@ -935,9 +945,11 @@ void InstrumentView::draw(Canvas& c) {
     draw_lpg(c, pic, t, selected);
   } else if (t.instrument == InstrumentType::Macro) {
     draw_macro(c, pic, t);
+  } else if (t.instrument == InstrumentType::Wave) {
+    draw_wave(c, pic, t);
   } else if (t.sampler.mode == SamplerMode::Kit || t.sampler.mode == SamplerMode::Multi) {
     // Its heading, as every engine has, and the pads or the zones below it.
-    const int top = draw_sampler_heading(c, pic, t);
+    const int top = draw_engine_heading(c, pic, t);
     const Rect below{pic.x, top, pic.w, pic.bottom() - top};
     if (t.sampler.mode == SamplerMode::Kit) draw_kit(c, below, t);
     else draw_zones(c, below, t);
@@ -948,7 +960,7 @@ void InstrumentView::draw(Canvas& c) {
       draw_waveform(c, pic, *s, t);
     } else {
       const Font& sm = Font::get(FontFace::Regular, app_.u(kSmall + 1));
-      draw_sampler_heading(c, pic, t);
+      draw_engine_heading(c, pic, t);
       const char* msg = t.sampler.sample.empty() ? "No sample yet" : "Sample not found";
       c.text(sm, pic.x + (pic.w - sm.measure(msg)) / 2, pic.y + pic.h / 2, msg, th.text_secondary);
     }
@@ -1400,7 +1412,7 @@ void InstrumentView::draw_lpg(Canvas& c, const Rect& r, const Track& t, ParamId 
     c.text(f, x, ly + int(app_.u(18)), "Chiptune Arp doesn't use the colour.", th.text_secondary);
 }
 
-int InstrumentView::draw_sampler_heading(Canvas& c, const Rect& r, const Track& t) {
+int InstrumentView::draw_engine_heading(Canvas& c, const Rect& r, const Track& t) {
   // Placed as draw_macro() places the engine's number and name.
   const Theme& th = app_.theme();
   const Font& big = Font::get(FontFace::CondensedBold, app_.u(26));
@@ -1416,12 +1428,29 @@ int InstrumentView::draw_sampler_heading(Canvas& c, const Rect& r, const Track& 
   return y + int(app_.u(10));
 }
 
+void InstrumentView::draw_wave(Canvas& c, const Rect& r, const Track& t) {
+  const int top = draw_engine_heading(c, r, t) + int(app_.u(20));
+  const int x = r.x + int(app_.u(16)), w = r.w - int(app_.u(32));
+  const int h = std::min(w / 2, r.bottom() - top - int(app_.u(20)));
+  if (w < 2 || h < 2) return;
+  std::vector<float> wave(size_t(w) + 1);
+  float phase = 0;
+  render_wave(t.wave, phase, 2.0f / float(w), wave.data(), w + 1);
+  const int thick = std::max(2, int(app_.u(3)));
+  auto y_of = [&](int i) { return top + int((0.5f - wave[size_t(i)]) * float(h - thick)); };
+  c.fill(Rect{x, top + h / 2, w, std::max(1, int(app_.u(1)))}, app_.theme().grid_step);
+  for (int i = 0; i < w; ++i) {
+    const int a = y_of(i), b = y_of(i + 1);
+    c.fill(Rect{x + i, std::min(a, b), 1, std::abs(a - b) + thick}, app_.track_colour(app_.track()));
+  }
+}
+
 void InstrumentView::draw_waveform(Canvas& c, const Rect& r, const SampleData& s, const Track& t) {
   const Theme& th = app_.theme();
   const Font& f = Font::get(FontFace::Regular, app_.u(kSmall + 1));
   const Font& fb = Font::get(FontFace::SemiBold, app_.u(kText));
   const Color col = app_.track_colour(app_.track());
-  const int top = draw_sampler_heading(c, r, t) - r.y;
+  const int top = draw_engine_heading(c, r, t) - r.y;
   Rect wave{r.x + int(app_.u(12)), r.y + top + int(app_.u(54)), r.w - int(app_.u(24)), r.h - top - int(app_.u(84))};
   c.text(fb, wave.x, r.y + top + int(app_.u(22)), s.name.c_str(), th.text);
   char info[64];

@@ -103,9 +103,8 @@ class InstrumentView {
   void set_from_bar(const Row& row, const Rect& bar, int x);
   void draw_browser(Canvas& c, const Rect& r);
   void draw_waveform(Canvas& c, const Rect& r, const SampleData& s, const Track& t);
-  // The sampler's heading, as the synth's engines have theirs: the mode small, SAMPLER large. Returns
-  // the y below it.
-  int draw_sampler_heading(Canvas& c, const Rect& r, const Track& t);
+  int draw_engine_heading(Canvas& c, const Rect& r, const Track& t);
+  void draw_wave(Canvas& c, const Rect& r, const Track& t);
   void draw_kit(Canvas& c, const Rect& r, const Track& t);
   void draw_macro(Canvas& c, const Rect& r, const Track& t);
   void draw_zones(Canvas& c, const Rect& r, const Track& t);

@@ -1,6 +1,7 @@
 #include "engine/Engine.h"
 #include "engine/PluckBatch.h"
 #include "engine/SamplerRun.h"
+#include "engine/WaveOsc.h"
 #include "perf/Counters.h"
 #include "perf/RealtimeAudit.h"
 #ifdef TWILL_VITA_NEON
@@ -553,7 +554,7 @@ Engine::Voice* Engine::allocate(int track, const SnapTrack& t, uint8_t pitch) {
   if (t.voices == 1)
     for (auto& v : voices_)
       if (same(*v)) {
-        if (synth) return v.get();
+        if (synth || t.instrument == InstrumentType::Wave) return v.get();
         cut(*v);
       }
   // At the track's polyphony: take its oldest held note.
@@ -720,7 +721,9 @@ bool Engine::start_sampler(Voice& v, const SnapTrack& t, const Note& n, int zone
 
 void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool legato, int zone) {
   const SnapTrack& t = snap_->tracks[size_t(track)];
-  const bool sounding = v.track >= 0 && !v.asleep && v.instrument == InstrumentType::Macro;
+  const bool waving =
+      v.track >= 0 && v.instrument == InstrumentType::Wave && t.instrument == InstrumentType::Wave;
+  const bool sounding = waving || (v.track >= 0 && !v.asleep && v.instrument == InstrumentType::Macro);
   v.track = track;
   v.cut_left = 0;
   v.instrument = t.instrument;
@@ -773,8 +776,21 @@ void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool 
     v.env.gate_on();
     return;
   }
-  // Macro oscillator.
+  std::fill(std::begin(v.send_add), std::end(v.send_add), 0.0f);
   const float note = float(n.pitch);
+  if (t.instrument == InstrumentType::Wave) {
+    v.pitch_target = note;
+    if (!legato || !n.glide) v.glide_note = note;
+    if (!waving) {
+      v.wave_phase = 0;
+      v.tone.reset();
+      v.env.reset();
+    }
+    if (legato) v.env.resume();
+    else v.env.retrigger();
+    return;
+  }
+  // Macro oscillator.
   if (legato) {
     v.pitch_target = note;  // a gliding note slews from the current pitch; others go straight there
     if (!n.glide) v.glide_note = note;
@@ -922,7 +938,7 @@ void Engine::start_note(int track, const Note& n, double tps) {
   const bool touching =
       v->track == track && !v->live && (v->gate > 0 || clock_ - v->released <= uint64_t(2 * kSubBlock));
   const bool legato =
-      t.instrument == InstrumentType::Macro && t.voices == 1 && touching && (n.glide || t.legato);
+      t.instrument != InstrumentType::Sampler && t.voices == 1 && touching && (n.glide || t.legato);
   start_voice(*v, track, n, std::max<int64_t>(kSubBlock, int64_t(n.length / tps)), legato);
   if (observer_ && v->track == track) observer_->note_on(track, n.pitch, clock_, v->params);
 }
@@ -1652,7 +1668,7 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
 
 bool Engine::decayed(const Voice& v, const PreparedVoice& pc, bool ending, float limit) const {
   const SnapTrack& t = snap_->tracks[size_t(v.track)];
-  const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
+  const bool uses_adsr = v.instrument != InstrumentType::Macro || pc.tone.amp_mode == 1;
   float ceiling = (uses_adsr ? v.env.loudest_level() : v.synth.loudest_gate_gain()) * v.gain * t.loudest_level * post_gain_;
   const float drive = ending && t.drive_moves ? 1 : pc.tone.drive;
   if (drive > 0.001f) ceiling *= 1 + 9 * drive;
@@ -1722,7 +1738,7 @@ void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, u
   if (near_silent(v, peak)) inaudible |= leftover(v, pc, v.gain * t.loudest_level * post_gain_);
   else v.residue_low = FLT_MAX, v.residue_high = -FLT_MAX;
   v.settled = inaudible ? v.settled + 1 : 0;
-  const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
+  const bool uses_adsr = v.instrument != InstrumentType::Macro || pc.tone.amp_mode == 1;
   const bool faded = uses_adsr && envelope_over(v, v.gain * t.loudest_level * post_gain_);
   if (v.gate > 0) {
     v.gate -= n;
@@ -1779,7 +1795,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
     send_r = std::min(1.0f, mix.send_r + v.send_add[2]);
     // Mix. The macro oscillator is mono: equal-power pan. Samples are stereo: balance, plus
     // the kit slot's own pan.
-    if (v.instrument == InstrumentType::Macro) {
+    if (v.instrument != InstrumentType::Sampler) {
       const float pan_arg = (mix.pan + 1) * 0.785398f;
       if (!v.pan_cache_valid || pan_arg != v.pan_cache_arg) {
         v.pan_cache_arg = pan_arg;
@@ -1881,7 +1897,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
       else v.tone.set(tone, float(sample_rate_));
     }
     float env_from = 1, env_to = 1;
-    const bool use_adsr = v.instrument == InstrumentType::Sampler || tone.amp_mode == 1;
+    const bool use_adsr = v.instrument != InstrumentType::Macro || tone.amp_mode == 1;
     if (use_adsr && grid_start) {
       env_from = v.env.advance(tone, kSubBlock, float(sample_rate_), envelope_floor(v));
       env_to = v.env.level();
@@ -1922,6 +1938,16 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
         const float e = use_adsr ? env_from + (env_to - env_from) * float(i + 1) / float(n) : 1.0f;
         vl[i] = vr[i] = x * e;
       }
+    } else if (v.instrument == InstrumentType::Wave) {
+      if (grid_start) v.glide_note += (v.pitch_target - v.glide_note) * glide_step;
+      const float note = v.glide_note + pitch_offset;
+      if (note != v.wave_note) {
+        v.wave_note = note;
+        v.wave_step = wave_step(note, float(sample_rate_));
+      }
+      render_wave(snap_->tracks[size_t(v.track)].wave, v.wave_phase, v.wave_step, main, n);
+      const float step = (env_to - env_from) / float(n);
+      for (int i = 0; i < n; ++i) vl[i] = vr[i] = main[i] * (env_from + step * float(i + 1));
     } else {
       v.inc = v.base_inc * (pitch_offset != 0 ? std::exp2(pitch_offset / 12.0) : 1.0);
       render_sampler(v, vl, vr, n);
@@ -1942,7 +1968,7 @@ void Engine::render_steady(int k, int n, bool grid_start, bool grid_end, float g
 #endif
     }
 #ifdef TWILL_VITA_NEON
-    if (v.tone.active() && (v.instrument == InstrumentType::Macro || v.sample->channels == 1)) {
+    if (v.tone.active() && (v.instrument != InstrumentType::Sampler || v.sample->channels == 1)) {
       v.tone.process_mono(vl, n);
       std::copy(vl, vl + n, vr);
     } else
@@ -2645,6 +2671,7 @@ void Engine::prepare_controls(int vi, const Voice& v, const SnapTrack& t, bool g
     p.filter = filter.coeff;
     p.filter_valid = true;
   }
+  if (t.instrument == InstrumentType::Wave) return;
   float note = v.glide_note;
   if (grid_start) note += (v.pitch_target - note) * glide_step;
   note += p.pitch_offset;
@@ -2692,7 +2719,7 @@ int Engine::voice_cost(int job) const {
   const Voice& v = *voices_[size_t(jobs_[job])];
   if (v.asleep) return 1;
   const SnapTrack* track = v.track >= 0 && v.track < int(snap_->tracks.size()) ? &snap_->tracks[size_t(v.track)] : nullptr;
-  return dispatch::estimated_voice_cost(v.instrument == InstrumentType::Sampler,
+  return dispatch::estimated_voice_cost(v.instrument != InstrumentType::Macro,
                                        track ? track->macro.engine : 8, batch_size_);
 }
 

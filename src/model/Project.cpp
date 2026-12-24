@@ -101,6 +101,16 @@ const char* lfo_shape_name(LfoShape s) {
   return "?";
 }
 
+const char* wave_shape_name(WaveShape s) {
+  switch (s) {
+    case WaveShape::Sine: return "Sine";
+    case WaveShape::Triangle: return "Triangle";
+    case WaveShape::Saw: return "Saw";
+    case WaveShape::Square: return "Square";
+  }
+  return "?";
+}
+
 float lfo_hz(float rate) { return 0.05f * std::pow(400.0f, std::min(1.0f, std::max(0.0f, rate))); }
 
 namespace {
@@ -129,7 +139,7 @@ std::vector<ParamId> mod_destinations(InstrumentType t) {
   std::vector<ParamId> d = {kParamPitch};
   if (t == InstrumentType::Macro)
     for (ParamId id : {kParamHarmonics, kParamTimbre, kParamMorph, kParamDecay, kParamLpgColour}) d.push_back(id);
-  else
+  else if (t == InstrumentType::Sampler)
     for (ParamId id : {kParamSampleStart, kParamFineTune}) d.push_back(id);
   for (ParamId id : {kParamCutoff, kParamResonance, kParamHpCutoff, kParamDrive}) d.push_back(id);
   return d;
@@ -541,7 +551,7 @@ std::vector<ParamId> automatable_params(InstrumentType t) {
   }
   if (t == InstrumentType::Macro)
     for (ParamId id : {kParamHarmonics, kParamTimbre, kParamMorph, kParamDecay, kParamLpgColour}) v.push_back(id);
-  else
+  else if (t == InstrumentType::Sampler)
     for (ParamId id : {kParamFineTune, kParamSampleStart}) v.push_back(id);
   for (ParamId id : {kParamCutoff, kParamResonance, kParamHpCutoff, kParamDrive, kParamLevel, kParamPan,
                      kParamSendChorus, kParamSendDelay, kParamSendReverb})
@@ -606,6 +616,7 @@ void copy_sound(const Track& from, Track& to) {
   to.instrument = from.instrument;
   to.voices = from.voices;
   to.macro = from.macro;
+  to.wave = from.wave;
   to.sampler = from.sampler;
   to.tone = from.tone;
   to.timing_ms = from.timing_ms;
@@ -666,14 +677,15 @@ std::string track_swing_label(int swing) { return swing == kSwingSong ? "Song's"
 const char* swing_grid_name(SwingGrid g) { return g == SwingGrid::Eighths ? "1/8" : "1/16"; }
 
 bool has_sound_preset(const Track& t) {
-  return t.instrument == InstrumentType::Macro || t.instrument == InstrumentType::Sampler;
+  return t.instrument == InstrumentType::Macro || t.instrument == InstrumentType::Sampler ||
+         t.instrument == InstrumentType::Wave;
 }
 
 bool is_kit(const Track& t) { return t.instrument == InstrumentType::Sampler && t.sampler.mode == SamplerMode::Kit; }
 
 bool Track::operator==(const Track& o) const {
   return name == o.name && colour == o.colour && instrument == o.instrument && voices == o.voices &&
-         macro == o.macro && sampler == o.sampler && tone == o.tone && level == o.level && pan == o.pan &&
+         macro == o.macro && wave == o.wave && sampler == o.sampler && tone == o.tone && level == o.level && pan == o.pan &&
          send_chorus == o.send_chorus && send_delay == o.send_delay && send_reverb == o.send_reverb &&
          timing_ms == o.timing_ms && swing == o.swing &&
          std::equal(std::begin(mods), std::end(mods), std::begin(o.mods)) && midi_channel == o.midi_channel &&
