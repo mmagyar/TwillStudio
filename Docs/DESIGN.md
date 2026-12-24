@@ -1144,16 +1144,16 @@ the wash hardly shows over clips, so the clips turning dark is what shows the se
 
 ### The pointer (2026-11-26)
 
-Where there is a mouse or a touch screen (the desktop, the browser and the Vita), it works too, where that
-makes sense; the buttons stay the way to work, and nothing on screen or in the help mentions it. The
-platform passes on what the mouse and fingers did, in display pixels (`PointerEvent` in
-`InputState`; other handheld builds pass nothing, and don't build the code that reads them, since a
-handheld's own SDL can be older). The Vita build links its own SDL and passes on the fingers of the
-front screen (SDL touch device 1); its SDL reports the rear touchpad (device 2) as a screen too, so
-the device number tells them apart. Fingers down when the Vita suspends or leaves the app are
-cancelled when it comes back, which ends the drag and lets go of a held key. `app/Pointer` turns those into gestures: tap and double tap, drag,
-long press, wheel, and two fingers' pan and pinch. A mouse and a finger make the same gestures where
-they can, and a finger gets three times the slop. Whatever the mouse does has a touch way too, so a
+Where there is a mouse or a touch screen (the desktop, the browser and the Vita), it works too,
+where that makes sense; the buttons stay the way to work, and nothing on screen or in the help
+mentions it. The platform passes on what the mouse and fingers did, in display pixels
+(`PointerEvent` in `InputState`; other handheld builds pass nothing, and don't build the code that
+reads them, since a handheld's own SDL can be older). The Vita build links its own SDL and passes on
+the fingers of the front screen (SDL touch device 1), never the rear touchpad's (device 2). Fingers
+down when the Vita suspends or leaves the app are cancelled when it comes back, which ends the drag
+and lets go of a held key. `app/Pointer` turns those into gestures: tap and double tap, drag, long
+press, wheel, and two fingers' pan and pinch. A mouse and a finger make the same gestures where they
+can, and a finger gets three times the slop. Whatever the mouse does has a touch way too, so a
 tablet or phone build could come later on the same code: a right-click or Shift-click is a shortcut,
 never the only way.
 
