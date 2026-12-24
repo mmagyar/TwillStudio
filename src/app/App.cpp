@@ -2081,8 +2081,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
   if (benchmarking()) {
-    pointer_.update(state.pointer, now, u(4));
-    for (const Gesture& g : pointer_.gestures()) let_go_view(g);
+    withhold_pointer(state, now);
     if (p_.select_start_quits() && input_.held(kSelect) && input_.held(kStart) && input_.pressed(kSelect | kStart))
       quit_ = true;
     benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
@@ -2141,7 +2140,10 @@ bool App::frame(const InputState& state, Canvas& canvas) {
       if (name_edit_) handle_name_edit();
       else if (inspector_open()) {
         handle_inspector();
-        if (benchmarking()) return !quit_;
+        if (benchmarking()) {
+          withhold_pointer(state, now);
+          return !quit_;
+        }
       }
       else if (view_ == View::Arrangement) arrangement_->handle_input();
       else if (view_ == View::PianoRoll) roll_->handle_input();

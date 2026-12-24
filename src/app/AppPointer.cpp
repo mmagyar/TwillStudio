@@ -57,6 +57,11 @@ void App::let_go_view(const Gesture& withheld) {
   else if (withheld.kind == Gesture::DragEnd || withheld.kind == Gesture::Cancel) pointer_view(withheld);
 }
 
+void App::withhold_pointer(const InputState& state, uint64_t now) {
+  pointer_.update(state.pointer, now, u(4));
+  for (const Gesture& g : pointer_.gestures()) let_go_view(g);
+}
+
 void App::pointer_view(const Gesture& g) {
   switch (g.kind) {
     case Gesture::Press:

@@ -4373,6 +4373,51 @@ void test_benchmark_forgets_a_finger_lifted_meanwhile() {
   ui.pointer(PointerEvent::Down, 500, 400, 1, true, 2);
   ui.step(0);
   CHECK(!ui.app.notice_open());
+  ui.pointer(PointerEvent::Up, 500, 400, 1, true, 2);
+  ui.pause();
+  ui.tap(twill::kB);
+  ui.pointer(PointerEvent::Down, 5, ui.canvas.height() - 1, 1, true, 3);
+  ui.step(0);
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.pointer(PointerEvent::Up, 5, ui.canvas.height() - 1, 1, true, 3);
+  ui.step(twill::kA);
+  CHECK(ui.app.benchmarking());
+  ui.app.stop_benchmark();
+  ui.step(0);
+  CHECK(ui.app.notice_open());
+  ui.pause();
+  ui.pointer(PointerEvent::Down, 500, 400, 1, true, 4);
+  ui.step(0);
+  CHECK(!ui.app.notice_open());
+}
+
+void test_ui_touch_bar_ends_its_undo_step_behind_the_browser() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  twill::Track sampler = ui.app.project().tracks[0];
+  sampler.instrument = twill::InstrumentType::Sampler;
+  ui.app.history().change_track(0, sampler);
+  ui.app.show(twill::App::View::Instrument);
+  ui.step(0);
+  twill::InstrumentView& iv = ui.app.instrument();
+  const int sample = iv.find_row("Sample"), start = iv.find_row("Start");
+  CHECK(sample >= 0 && start >= 0);
+  const twill::Rect bar = iv.value_bar_rect(start);
+  const int x = bar.x + bar.w / 2, y = bar.y + bar.h / 2;
+  ui.pointer(PointerEvent::Down, x, y, 1, true);
+  ui.step(0);
+  for (int i = 0; i < 64 && iv.selection() != sample; ++i) ui.tap(iv.selection() < sample ? twill::kDown : twill::kUp);
+  ui.tap(twill::kA);
+  CHECK(iv.browsing());
+  ui.pointer(PointerEvent::Up, x, y, 1, true);
+  ui.step(0);
+  const float before = ui.app.project().tracks[2].macro.timbre;
+  ui.app.history().set_track_param(1, twill::kParamTimbre, 0.125f);
+  ui.app.history().set_track_param(2, twill::kParamTimbre, 0.875f);
+  ui.app.history().undo();
+  CHECK(ui.app.project().tracks[2].macro.timbre == before);
+  CHECK(ui.app.project().tracks[1].macro.timbre == 0.125f);
 }
 
 void test_benchmark_remote_stop() {
@@ -6230,8 +6275,8 @@ void test_pointer_gestures() {
   g = run({ev(PointerEvent::Move, 100, 120, true, 1), ev(PointerEvent::Move, 200, 120, true, 2)});
   int dy = 0;
   for (const Gesture& x : g) {
-    CHECK(x.kind == Gesture::Pan || x.kind == Gesture::Pinch);  // their spread changed a little too
-    if (x.kind == Gesture::Pan) dy += x.dy;
+    CHECK(x.kind == Gesture::Pan);
+    dy += x.dy;
   }
   CHECK(dy == 20);
   g = run({ev(PointerEvent::Up, 100, 120, true, 1), ev(PointerEvent::Up, 200, 120, true, 2)});
@@ -6602,16 +6647,20 @@ void test_ui_touch_held_press_is_let_go() {
   ui.step(0);
   CHECK(ui.app.roll().key_held() == -1);
 
-  ui.pause();
-  ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
-  ui.step(0);
-  CHECK(ui.app.roll().key_held() == first.pitch);
-  ui.pointer(PointerEvent::Down, x + 300, y, 1, true, 2);
-  ui.step(0);
-  CHECK(ui.app.roll().key_held() == -1);
-  ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
-  ui.pointer(PointerEvent::Up, x + 300, y, 1, true, 2);
-  ui.step(0);
+  for (const int held_ms : {0, 600}) {
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.step(0);
+    ui.platform.advance_ms(held_ms);
+    ui.step(0);
+    CHECK(ui.app.roll().key_held() == first.pitch);
+    ui.pointer(PointerEvent::Down, x + 300, y, 1, true, 2);
+    ui.step(0);
+    CHECK_MSG(ui.app.roll().key_held() == -1, "still held by a second finger after %d ms", held_ms);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x + 300, y, 1, true, 2);
+    ui.step(0);
+  }
 
   ui.pause();
   ui.pointer(PointerEvent::Down, x, y, 1, true);
@@ -6650,6 +6699,17 @@ void test_ui_touch_key_is_let_go_behind_whatever_opened() {
       [](UiDriver& ui) { ui.app.show_notice("Loaded", "A preset"); },
       [](UiDriver& ui) { ui.app.save_sound_preset(0); },
       [](UiDriver& ui) { ui.app.ask_render(false); },
+      [](UiDriver& ui) {
+        ui.platform.menu_is_for_quitting = true;
+        ui.tap(twill::kMenu);
+        CHECK(ui.app.quit_menu_open());
+      },
+      [](UiDriver& ui) {
+        ui.app.open_benchmark();
+        CHECK(ui.go_to_row("Live playback stress"));
+        ui.tap(twill::kA);
+        CHECK(ui.app.benchmarking());
+      },
   };
   for (const bool slide : {false, true}) {
     for (const auto& open : openers) {
@@ -9570,6 +9630,7 @@ int main(int argc, char** argv) {
       {"benchmark_stall", test_benchmark_stall},
       {"benchmark_controls", test_benchmark_controls},
       {"benchmark_forgets_a_finger_lifted_meanwhile", test_benchmark_forgets_a_finger_lifted_meanwhile},
+      {"ui_touch_bar_ends_its_undo_step_behind_the_browser", test_ui_touch_bar_ends_its_undo_step_behind_the_browser},
       {"benchmark_remote_stop", test_benchmark_remote_stop},
       {"benchmark_start_stop", test_benchmark_start_stop},
 #ifndef __EMSCRIPTEN__
