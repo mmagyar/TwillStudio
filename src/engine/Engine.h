@@ -200,6 +200,7 @@ class Engine {
     MacroParams params;
     float glide_note = 60;     // the pitch, sliding towards pitch_target when gliding
     float pitch_target = 60;
+    float wave_phase = 0, wave_step = 0, wave_note = -1000;
     int quiet = 0;             // consecutive quiet grid blocks after release
     int settled = 0;
     bool asleep = false;

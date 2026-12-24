@@ -1814,16 +1814,18 @@ void App::set_dark_mode(bool on) {
 
 // The Engine row's list: the synth engines, then the sampler's four modes as engines of their own
 // (one set of sampler settings underneath, so stepping between them keeps the sample and the pads),
-// then MIDI out and, where the platform hosts any, Plugin.
+// then the simple wave, MIDI out and, where the platform hosts any, Plugin.
 namespace {
 constexpr int kFirstSampler = PlaitsVoice::kNumEngines;
-constexpr int kMidiOutSound = kFirstSampler + 4;
+constexpr int kWaveSound = kFirstSampler + 4;
+constexpr int kMidiOutSound = kWaveSound + 1;
 }  // namespace
 
 int App::sound_index(const Track& t) {
   switch (t.instrument) {
     case InstrumentType::Macro: return t.macro.engine;
     case InstrumentType::Sampler: return kFirstSampler + std::min(3, int(t.sampler.mode));
+    case InstrumentType::Wave: return kWaveSound;
     case InstrumentType::MidiOut: return kMidiOutSound;
 #if TWILL_PLUGINS
     case InstrumentType::Plugin: return kMidiOutSound + 1;
@@ -1843,6 +1845,7 @@ const char* App::sound_name(const Track& t) {
         case SamplerMode::Multi: return "Multisampler";
       }
       return "Sampler";
+    case InstrumentType::Wave: return "Simple wave";
     case InstrumentType::MidiOut: return "MIDI out";
 #if TWILL_PLUGINS
     case InstrumentType::Plugin: return "Plugin";
@@ -1862,7 +1865,9 @@ void App::step_sound(int track, int step, bool preview) {
   if (i < kFirstSampler) {
     t.instrument = InstrumentType::Macro;
     t.macro.engine = i;
-  } else if (i < kMidiOutSound) {
+  } else if (i == kWaveSound) {
+    t.instrument = InstrumentType::Wave;
+  } else if (i < kWaveSound) {
     t.instrument = InstrumentType::Sampler;
     t.sampler.mode = SamplerMode(i - kFirstSampler);
     // A drum kit with no drums yet starts as the factory kit: sixteen silent pads say nothing.

@@ -87,6 +87,7 @@ struct SnapTrack {
   int voices = 1;
   bool legato = false;  // one voice; touching or overlapping notes slur instead of retriggering
   MacroSettings macro;
+  WaveShape wave = WaveShape::Saw;
   SnapSampler sampler;
   ToneSettings tone;
   const SampleData* sample = nullptr;              // the sampler's sample (single and slice modes)

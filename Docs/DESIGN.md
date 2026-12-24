@@ -1107,7 +1107,7 @@ the wash hardly shows over clips, so the clips turning dark is what shows the se
 
 - **Views:** Arrange, Roll, Sound, Mix, in that order for Select + left/right.
 - **Engine** is one list everywhere (Sound view, track settings, A + left/right on a header): the
-  macro oscillator's 24 engines, then **Sampler**, then **MIDI out**. A sampler track's settings in
+  macro oscillator's 24 engines, then **Sampler**, **Simple wave** and **MIDI out**. A sampler track's settings in
   Arrange have a "Sound settings" row that opens the Sound view, where its sample is chosen.
 - **Sound:** a list of the current track's settings (engine, sample, filter,
   drive, envelope, voices, then the four modulators) beside a picture: the engine, the sample's
@@ -1333,9 +1333,11 @@ Decided (2026-11-11):
 - **Polyphony:** chords per track (1–8 voices per track, §6).
 - **Resolution:** always the highest the device offers (§7).
 - **Parameter locks:** yes, from the start.
-- **Instruments:** Plaits, Sampler and MIDI Out. No further instrument types planned for now.
+- **Instruments:** Plaits, Sampler, Simple wave and MIDI Out. No further instrument types planned for now.
+- **Simple wave (2026-12-24):** one sine, triangle, saw or square oscillator per voice, always on the ADSR, for tracks that need to cost little.
+  It skips Plaits and doesn't count towards `max_synth_voices()`.
 - **No name for the synth family (2026-11-12):** Engine is one list (the 24 synth engines by
-  descriptive names, then Sampler, then MIDI out), so the app never needs one. "Plaits" and
+  descriptive names, then Sampler, Simple wave and MIDI out), so the app never needs one. "Plaits" and
   "Mutable Instruments" stay out of everything user-facing; credit goes in the README.
 - **Live/clip-launching mode:** after version 1. The engine should still be able to switch a track's
   clip on a bar boundary, so it can be added without restructuring.

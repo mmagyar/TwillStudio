@@ -201,10 +201,13 @@ struct Placement {
 };
 
 #if TWILL_PLUGINS
-enum class InstrumentType : uint8_t { Macro = 0, Sampler = 1, MidiOut = 2, Plugin = 3 };
+enum class InstrumentType : uint8_t { Macro = 0, Sampler = 1, MidiOut = 2, Plugin = 3, Wave = 4 };
 #else
-enum class InstrumentType : uint8_t { Macro = 0, Sampler = 1, MidiOut = 2 };
+enum class InstrumentType : uint8_t { Macro = 0, Sampler = 1, MidiOut = 2, Wave = 4 };
 #endif
+enum class WaveShape : uint8_t { Sine = 0, Triangle = 1, Saw = 2, Square = 3 };
+constexpr int kNumWaveShapes = 4;
+const char* wave_shape_name(WaveShape s);
 enum class MacroOutput : uint8_t { Main = 0, Aux = 1, Mix = 2 };
 // How fast the chiptune engine's arpeggio steps while a note is held: eighth, sixteenth,
 // thirty-second or sixty-fourth notes at the song's tempo.
@@ -335,6 +338,7 @@ struct Track {
   InstrumentType instrument = InstrumentType::Macro;
   int voices = 1;  // 0: legato (one voice; touching or overlapping notes slur, see voices_label())
   MacroSettings macro;
+  WaveShape wave = WaveShape::Saw;
   SamplerSettings sampler;
   ToneSettings tone;
   float level = 0.8f;  // 0-1
