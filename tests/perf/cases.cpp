@@ -1675,6 +1675,7 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
   }
   struct State {
     unsigned long long started = ~0ull;
+    unsigned long long released = 0;
     long long gate = 0;
     int quiet = 0;
     bool retired = false;
@@ -1722,6 +1723,7 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
       }
       v.note_on();
       st.started = e.started;
+      st.released = e.started;
       st.retired = false;
     }
     if (e.section == 1) st.retired = false;
@@ -1748,11 +1750,12 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
         st.gate -= e.n;
         if (st.gate <= 0) {
           seen_release = true;
+          st.released = grid_clock;
           v.note_off();
         }
       } else {
         st.quiet = peak < twill::kQuietLevel ? st.quiet + 1 : 0;
-        if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.started > twill::kMaxRingSamples)
+        if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.released > twill::kMaxRingSamples)
           st.retired = true;
       }
       return !st.retired;

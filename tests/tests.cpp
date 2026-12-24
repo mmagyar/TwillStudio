@@ -7191,14 +7191,51 @@ void test_batches_wake_sleeping_voices() {
   CHECK_MSG(peak_between(b, kRate, 4.5, 5) > 0.05f, "sustain raised: %g", peak_between(b, kRate, 4.5, 5));
 }
 
+struct TailEnd {
+  bool ends = false;
+  double seconds = 0;
+  float peak = 0;
+};
+
+TailEnd tail_end(const std::vector<float>& out, int cut_ms) {
+  constexpr size_t kSilence = 4800;
+  const size_t before = size_t(cut_ms * kRate / 1000) * 2;
+  size_t last = kSilence, zeros = 0;
+  for (size_t i = kSilence; i < out.size() && zeros < kSilence; i += 2) {
+    const bool silent = out[i] == 0 && out[i + 1] == 0;
+    zeros = silent ? zeros + 2 : 0;
+    if (!silent) last = i + 2;
+  }
+  float low = 1, high = -1;
+  for (size_t i = last - before; i < last; i += 2) {
+    low = std::min(low, out[i]);
+    high = std::max(high, out[i]);
+  }
+  return {zeros >= kSilence, double(last) / 2 / kRate, (high - low) / 2};
+}
+
+twill::SampleData sine_sample(int frames, double step) {
+  twill::SampleData tone;
+  tone.channels = 1;
+  tone.frames = frames;
+  for (int i = 0; i < frames; ++i) tone.pcm.push_back(int16_t(std::lround(32000 * std::sin(i * step))));
+  return tone;
+}
+
+std::vector<float> render_seconds(const twill::Project& p, const twill::SampleData& sample, int seconds) {
+  twill::Engine e(16);
+  e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return &sample; }));
+  e.play();
+  std::vector<float> out(size_t(seconds * kRate) * 2);
+  for (size_t at = 0; at < out.size(); at += 480) e.render(&out[at], 240);
+  return out;
+}
+
 void test_boosted_tails_fade_out() {
   constexpr float kFaint = 1.78e-4f;
   enum Source { Pluck, HeldPluck, Delay, Reverb, SlowTail, PannedTail, Sample, Envelope, OwnTail };
   enum Gain { Mix, Lanes, Boost };
-  twill::SampleData tone;
-  tone.channels = 1;
-  tone.frames = 4800;
-  for (int i = 0; i < tone.frames; ++i) tone.pcm.push_back(int16_t(std::lround(32000 * std::sin(i * 0.05235988))));
+  const twill::SampleData tone = sine_sample(4800, 0.05235988);
   auto resolve = [&](const std::string&) { return &tone; };
   for (int gain : {Mix, Lanes, Boost})
     for (int source : {Pluck, HeldPluck, Delay, Reverb, SlowTail, PannedTail, Sample, Envelope, OwnTail}) {
@@ -7245,24 +7282,131 @@ void test_boosted_tails_fade_out() {
       e.play();
       std::vector<float> out(size_t(30 * kRate) / 240 * 480);
       for (size_t at = 0; at < out.size(); at += 480) e.render(&out[at], 240);
-      constexpr size_t kSilence = 4800, kBefore = 1920;
-      size_t last = kSilence, zeros = 0;
-      for (size_t i = kSilence; i < out.size() && zeros < kSilence; i += 2) {
-        const bool silent = out[i] == 0 && out[i + 1] == 0;
-        zeros = silent ? zeros + 2 : 0;
-        if (!silent) last = i + 2;
-      }
-      CHECK_MSG(zeros >= kSilence, "source %d gain %d never ends", source, gain);
-      CHECK_MSG(last > size_t(kRate) / 2, "source %d gain %d has no tail", source, gain);
-      float low = 1, high = -1;
-      for (size_t i = last - kBefore; i < last; i += 2) {
-        low = std::min(low, out[i]);
-        high = std::max(high, out[i]);
-      }
-      const float peak = (high - low) / 2;
-      CHECK_MSG(peak < kFaint, "source %d gain %d: cut at %.1f dBFS after %.2f s", source, gain, 20 * std::log10(peak),
-                double(last) / 2 / kRate);
+      const TailEnd end = tail_end(out, 20);
+      CHECK_MSG(end.ends, "source %d gain %d never ends", source, gain);
+      CHECK_MSG(end.seconds > 0.25, "source %d gain %d has no tail", source, gain);
+      CHECK_MSG(end.peak < kFaint, "source %d gain %d: cut at %.1f dBFS after %.2f s", source, gain,
+                20 * std::log10(end.peak), end.seconds);
     }
+}
+
+void test_long_notes_keep_their_tails() {
+  const twill::SampleData tone = sine_sample(4800, 0.05235988);
+  enum Source { Gate, Envelope, Sample };
+  for (int source : {Gate, Envelope, Sample}) {
+    auto play = [&](int beats) {
+      twill::Project p = make_project(1, 64 * Q, 64 * Q);
+      twill::Track& t = p.tracks[0];
+      t.macro.engine = source == Gate ? 2 : 8;
+      t.macro.decay = 0.8f;
+      if (source != Gate) {
+        t.tone.amp_mode = 1;
+        t.tone.sustain = 1;
+        t.tone.release = 0.75f;
+      }
+      if (source == Sample) {
+        t.instrument = twill::InstrumentType::Sampler;
+        t.sampler.sample = "tone";
+        t.sampler.loop = twill::LoopMode::Forward;
+      }
+      p.clips[0].notes = {note_at(0, 60, beats * Q)};
+      return render_seconds(p, tone, beats / 2 + 2);
+    };
+    const std::vector<float> brief = play(8), lengthy = play(24);
+    const float held = peak_between(lengthy, kRate, 11.8, 12), tail = peak_between(lengthy, kRate, 12.1, 12.3);
+    const float expected = peak_between(brief, kRate, 4.1, 4.3);
+    CHECK_MSG(expected > 0.003f, "source %d: no tail after 4 s: %g", source, expected);
+    CHECK_MSG(tail > expected * 0.5f && tail < expected * 2,
+              "source %d: held at %g, tail %g after 12 s and %g after 4 s", source, held, tail, expected);
+  }
+}
+
+void test_loud_tones_fade_out() {
+  constexpr float kFaint = 1.78e-4f;
+  const twill::SampleData tone = sine_sample(4800, 0.05235988);
+  enum Source { Gate, Envelope, Sample, Drum };
+  enum Shape { Plain, Drive, Resonance, SlowResonance, Both };
+  for (int source : {Gate, Envelope, Sample, Drum})
+    for (int shape : {Plain, Drive, Resonance, SlowResonance, Both}) {
+      twill::Project p = make_project();
+      twill::Track& t = p.tracks[0];
+      t.macro.engine = 8;
+      t.macro.decay = 0.3f;
+      t.level = 1;
+      if (source != Gate) {
+        t.tone.amp_mode = 1;
+        t.tone.sustain = 1;
+        t.tone.release = shape == SlowResonance ? 0.1f : 0.6f;
+      }
+      if (source == Sample || source == Drum) {
+        t.instrument = twill::InstrumentType::Sampler;
+        t.sampler.sample = "tone";
+        t.sampler.loop = twill::LoopMode::Forward;
+      }
+      if (shape == Drive || shape == Both) t.tone.drive = 1;
+      if (shape >= Resonance) {
+        t.tone.filter = twill::FilterType::LowPass;
+        t.tone.resonance = 1;
+        t.tone.cutoff = shape == SlowResonance ? 0.2f : 0.45f;
+      }
+      twill::SampleData drum = sine_sample(4 * kRate, 0.05235988);
+      p.clips[0].notes = {note_at(0, 60, Q)};
+      if (source == Drum) {
+        t.sampler.mode = twill::SamplerMode::Kit;
+        t.sampler.kit[0].sample = "drum";
+        t.sampler.kit[0].decay = 0.6f;
+        p.clips[0].notes[0].pitch = twill::kKitFirstNote;
+      }
+      p.clips[0].notes[0].velocity = 127;
+      const std::vector<float> out = render_seconds(p, source == Drum ? drum : tone, 10);
+      const TailEnd end = tail_end(out, 10);
+      CHECK_MSG(end.ends, "source %d shape %d never ends", source, shape);
+      CHECK_MSG(end.peak < kFaint, "source %d shape %d: cut at %.1f dBFS after %.2f s", source, shape,
+                20 * std::log10(end.peak), end.seconds);
+    }
+}
+
+void test_synth_after_a_drum_keeps_its_level() {
+  const twill::SampleData drum = sine_sample(4 * kRate, 0.05235988);
+  auto play = [&](bool hit) {
+    twill::Project p = make_project(2);
+    p.tracks[0].macro.engine = 8;
+    p.tracks[0].tone.amp_mode = 1;
+    p.tracks[0].tone.sustain = 1;
+    p.clips[0].notes = {note_at(4 * Q, 60, 4 * Q)};
+    twill::Track& t = p.tracks[1];
+    t.instrument = twill::InstrumentType::Sampler;
+    t.sampler.mode = twill::SamplerMode::Kit;
+    t.sampler.kit[0].sample = "drum";
+    t.sampler.kit[0].decay = 0.5f;
+    if (hit) p.clips[1].notes = {note_at(0, twill::kKitFirstNote)};
+    return peak_between(render_seconds(p, drum, 4), kRate, 3, 3.5);
+  };
+  const float alone = play(false), after = play(true);
+  CHECK_MSG(alone > 0.05f && std::fabs(after - alone) < 0.1f * alone, "alone %g, after a drum %g", alone, after);
+}
+
+void test_drum_decay_keeps_its_slope() {
+  const twill::SampleData drum = sine_sample(4 * kRate, 0.05235988);
+  twill::Project p = make_project();
+  twill::Track& t = p.tracks[0];
+  t.level = 1;
+  t.instrument = twill::InstrumentType::Sampler;
+  t.sampler.mode = twill::SamplerMode::Kit;
+  t.sampler.kit[0].sample = "drum";
+  t.sampler.kit[0].decay = 0.8f;
+  t.tone.attack = 0;
+  t.tone.sustain = 1;
+  p.clips[0].notes = {note_at(0, twill::kKitFirstNote)};
+  p.clips[0].notes[0].velocity = 127;
+  const std::vector<float> out = render_seconds(p, drum, 4);
+  const double seconds = twill::kit_decay_seconds(0.8f);
+  auto level = [&](double at) { return 20 * std::log10(peak_between(out, kRate, at, at + 0.02)); };
+  const double start = level(0.1);
+  for (double share : {0.5, 0.9, 1.1}) {
+    const double fell = start - level(0.1 + share * seconds);
+    CHECK_MSG(std::fabs(fell - 60 * share) < 2, "%.1f dB down after %.1f of the decay", fell, share);
+  }
 }
 
 void test_sleeping_voice_wakes_on_the_grid() {
@@ -9094,6 +9238,10 @@ int main(int argc, char** argv) {
       {"quiet_voices_come_back", test_quiet_voices_come_back},
       {"batches_wake_sleeping_voices", test_batches_wake_sleeping_voices},
       {"boosted_tails_fade_out", test_boosted_tails_fade_out},
+      {"long_notes_keep_their_tails", test_long_notes_keep_their_tails},
+      {"loud_tones_fade_out", test_loud_tones_fade_out},
+      {"synth_after_a_drum_keeps_its_level", test_synth_after_a_drum_keeps_its_level},
+      {"drum_decay_keeps_its_slope", test_drum_decay_keeps_its_slope},
       {"sleeping_voice_wakes_on_the_grid", test_sleeping_voice_wakes_on_the_grid},
       {"live_notes_start_on_the_grid", test_live_notes_start_on_the_grid},
       {"boosted_leftovers_free_their_voices", test_boosted_leftovers_free_their_voices},

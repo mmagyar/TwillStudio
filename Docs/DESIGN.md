@@ -315,6 +315,9 @@ fixed-size arrays with the UI. Instead:
   they add and the -90 dB limits by what they add beyond 12 dB; a released note's envelope or tail runs on until it is
   below -76 dBFS after them, and a leftover that holds one value counts as silence)
   ends if released and stops rendering if held;
+  with the ADSR or a kit slot's decay, a voice ends once the envelope is below -80 dB after the drive's gain and the filter's ringing is below -90 dBFS,
+  the kit decay running on at its slope,
+  and a tail still sounding 10 s after release is cut;
   a sample voice reads a run of frames with no edge, loop point or crossfade in reach without the
   per-frame checks; the envelope ramp has no divide; a track with no sends skips the send mixing.
   Results: nothing playing 5.4% to 2.2%; Misty Kite (20 multisample voices) 14% to 7.4%; 16 choir

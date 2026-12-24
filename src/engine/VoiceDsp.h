@@ -221,7 +221,19 @@ class ToneStage {
   void set(const ToneSettings& t, float sample_rate) {
     apply(compute_tone_filter(t, sample_rate), t);
   }
-  bool active() const { return type_ != FilterType::Off || drive_ > 0.001f; }
+  bool active() const { return type_ != FilterType::Off || driven(); }
+  bool driven() const { return drive_ > 0.001f; }
+  float quiet_gain() const { return driven() ? drive_g_ * drive_makeup_ : 1.0f; }
+  float ringing(int channels) {
+    if (type_ == FilterType::Off) return 0;
+    float loudest = 0;
+    for (int i = 0; i < channels; ++i) {
+      loudest = std::max({loudest, std::fabs(svf_[i].band_state()), std::fabs(svf_[i].low_state())});
+      if (type_ == FilterType::LowHighPass)
+        loudest = std::max({loudest, std::fabs(hp_[i].band_state()), std::fabs(hp_[i].low_state())});
+    }
+    return loudest * quiet_gain();
+  }
 #ifdef TWILL_VITA_NEON
   void process_mono(float* x, int n) {
     if (type_ == FilterType::BandPass)

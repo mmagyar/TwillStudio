@@ -41,6 +41,7 @@ using twill::perf_case::read_pluck_span;
 
 struct State {
   uint64_t started;
+  uint64_t released;
   int64_t gate;
   int quiet;
   bool retired;
@@ -72,6 +73,7 @@ __attribute__((always_inline)) inline bool replay() {
   State states[8];
   for (int i = 0; i < 8; ++i) {
     states[i].started = ~0ull;
+    states[i].released = 0;
     states[i].gate = 0;
     states[i].quiet = 0;
     states[i].retired = false;
@@ -104,6 +106,7 @@ __attribute__((always_inline)) inline bool replay() {
       }
       v.note_on();
       st.started = e.started;
+      st.released = e.started;
       st.retired = false;
     }
     if (e.section == 1) st.retired = false;
@@ -130,10 +133,13 @@ __attribute__((always_inline)) inline bool replay() {
       out_pos += 12;
       if (st.gate > 0) {
         st.gate -= e.n;
-        if (st.gate <= 0) v.note_off();
+        if (st.gate <= 0) {
+          st.released = grid_clock;
+          v.note_off();
+        }
       } else {
         st.quiet = peak < twill::kQuietLevel ? st.quiet + 1 : 0;
-        if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.started > twill::kMaxRingSamples)
+        if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.released > twill::kMaxRingSamples)
           st.retired = true;
       }
       return Scalar ? !st.retired : grids < g_grids[s];
@@ -257,6 +263,7 @@ MacroParams check_params() {
 State held_state(uint64_t started) {
   State state = {};
   state.started = started;
+  state.released = started;
   state.gate = 100000;
   state.quiet = 0;
   state.retired = false;
@@ -280,10 +287,10 @@ __attribute__((noinline)) int resume_check() {
   const auto first = PluckSpanBatch::make_input(true, grouped_state, 3, 3, 15, 12, first_clock);
   const auto later = PluckSpanBatch::make_input(true, grouped_state, 3, 4, 15, 12, later_clock);
   if (!first.pluck || first.repeat || first.remaining_grids != 12 || first.grid_samples != 12 || first.gate != 100000 ||
-      first.quiet != 0 || first.clock != 1036 || first.started != 1000)
+      first.quiet != 0 || first.clock != 1036 || first.released != 1000)
     return 2;
   if (!later.pluck || !later.repeat || later.remaining_grids != 11 || later.grid_samples != 12 || later.gate != 100000 ||
-      later.quiet != 0 || later.clock != 1048 || later.started != 1000)
+      later.quiet != 0 || later.clock != 1048 || later.released != 1000)
     return 3;
   bool inputs_ok = true;
   int resumed_callbacks = 0;
@@ -301,7 +308,7 @@ __attribute__((noinline)) int resume_check() {
       if (input.repeat != (j != start)) inputs_ok = false;
       if (input.remaining_grids != size - j) inputs_ok = false;
       if (input.grid_samples != 12) inputs_ok = false;
-      if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
+      if (input.gate != state.gate || input.quiet != state.quiet || input.released != state.released)
         inputs_ok = false;
       if (input.clock != grid_clock) inputs_ok = false;
       if (resumed && j == start && grid_clock != 1132) inputs_ok = false;
@@ -384,7 +391,7 @@ __attribute__((noinline)) int accounting_check() {
         if (input.repeat != (j != start)) inputs_ok = false;
         if (input.remaining_grids != size - j) inputs_ok = false;
         if (input.grid_samples != 12) inputs_ok = false;
-        if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
+        if (input.gate != state.gate || input.quiet != state.quiet || input.released != state.released)
           inputs_ok = false;
         if (input.clock != grid_clock) inputs_ok = false;
         hash = hash_samples(hash, mono, 12);
@@ -445,7 +452,7 @@ __attribute__((noinline)) int accounting_check() {
         if (input.pluck != (model == 19)) inputs_ok = false;
         if (input.repeat != (j != 0)) inputs_ok = false;
         if (input.remaining_grids != 8 - j) inputs_ok = false;
-        if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
+        if (input.gate != state.gate || input.quiet != state.quiet || input.released != state.released)
           inputs_ok = false;
         hash = hash_samples(hash, mono, 12);
         return true;
