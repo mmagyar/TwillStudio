@@ -345,6 +345,10 @@ class App {
   void pointer_quit_menu(const Gesture& g);
   bool pointer_top_bar(const Gesture& g);  // true if it was on the top bar
   void pointer_view(const Gesture& g);     // the view showing
+  void let_go_view();
+  void let_go_view(const Gesture& withheld);
+  void withhold_pointer(const InputState& state, uint64_t now);
+  bool view_pressed_ = false;
   int inspector_row_at(int x, int y) const;  // -1: none
   Rect quit_menu_rect() const;
   void do_quit_item();  // the quit menu's selected item

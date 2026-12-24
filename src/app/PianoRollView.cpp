@@ -1498,7 +1498,7 @@ void PianoRollView::pointer(const Gesture& g) {
       area_ = false;
       drag_ = Drag::None;
       drag_note_ = 0;
-      pressed_lane_ = false;
+      pressed_empty_ = pressed_lane_ = false;
       let_go();
       end_group();
       app_.invalidate(content);

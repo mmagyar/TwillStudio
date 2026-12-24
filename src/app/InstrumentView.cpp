@@ -1745,6 +1745,11 @@ void InstrumentView::set_from_bar(const Row& row, const Rect& bar, int x) {
 }
 
 void InstrumentView::pointer(const Gesture& g) {
+  const bool ends = g.kind == Gesture::Tap || g.kind == Gesture::DragEnd || g.kind == Gesture::Cancel;
+  if (ends && pointer_group_) {
+    app_.history().end_group();
+    pointer_group_ = false;
+  }
   if (browser_open_) return pointer_browser(g);
 #if TWILL_PLUGINS
   if (plugins_open_) return pointer_browser(g);
@@ -1763,10 +1768,6 @@ void InstrumentView::pointer_list(const Gesture& g) {
     const Rect bar = bar_in(row_rect(i));
     const int reach = int(app_.u(g.touch() ? 8 : 4));
     return !bar.empty() && x >= bar.x - reach && x < bar.right() + reach;
-  };
-  auto end_group = [&] {
-    if (pointer_group_) h.end_group();
-    pointer_group_ = false;
   };
   auto begin_group = [&] {
     if (!pointer_group_) h.begin_group();
@@ -1856,7 +1857,6 @@ void InstrumentView::pointer_list(const Gesture& g) {
       // Let go of on a row that was selected when pressed: its job (a finger's), or a step of its
       // value (Shift: the other way). A press on a bar is over.
       slide_ = Slide::Off;
-      end_group();
       if (!press_was_selected_ || press_acted_) return;
       press_was_selected_ = false;
       const int i = row_at(n, g.x, g.y);
@@ -1927,8 +1927,8 @@ void InstrumentView::pointer_list(const Gesture& g) {
     }
     case Gesture::DragEnd:
     case Gesture::Cancel:
+      press_was_selected_ = false;
       slide_ = Slide::Off;
-      end_group();
       return;
     case Gesture::Wheel: {
       if (!lr.contains(g.x, g.y)) return;
@@ -2054,6 +2054,7 @@ void InstrumentView::pointer_browser(const Gesture& g) {
     }
     case Gesture::DragEnd:
     case Gesture::Cancel:
+      press_was_selected_ = false;
       slide_ = Slide::Off;
       return;
     case Gesture::Wheel: {

@@ -22,19 +22,23 @@ void App::handle_pointer() {
              int(g.kind), g.x, g.y, g.start_x, g.start_y, g.taps, inspector_open() ? "open" : "shut", inspector_rect_.x,
              inspector_rect_.y, inspector_rect_.w, inspector_rect_.h, inspector_list_.y, inspector_row_h_,
              int(notice_open()), int(name_edit_));
-    if (name_edit_) continue;
+    if (g.kind == Gesture::Press) press_was_selected_ = press_acted_ = false;
+    if (name_edit_) {
+      let_go_view(g);
+      continue;
+    }
     if (notice_open()) {
       if (g.kind == Gesture::Press) {
         notice_title_.clear();
         notice_text_.clear();
         invalidate_all();
       }
+      let_go_view(g);
       continue;
     }
     if (inspector_open()) {
       pointer_inspector(g);
-      // A drag a view began before the panel opened: it's let go of there too.
-      if (g.kind == Gesture::DragEnd || g.kind == Gesture::Cancel) pointer_view(g);
+      let_go_view(g);
       continue;
     }
     if (pointer_top_bar(g)) continue;
@@ -42,7 +46,43 @@ void App::handle_pointer() {
   }
 }
 
+void App::let_go_view() {
+  Gesture g;
+  g.kind = Gesture::Cancel;
+  pointer_view(g);
+}
+
+void App::let_go_view(const Gesture& withheld) {
+  if (withheld.kind == Gesture::Tap) let_go_view();
+  else if (withheld.kind == Gesture::DragEnd || withheld.kind == Gesture::Cancel) pointer_view(withheld);
+}
+
+void App::withhold_pointer(const InputState& state, uint64_t now) {
+  pointer_.update(state.pointer, now, u(4));
+  for (const Gesture& g : pointer_.gestures()) let_go_view(g);
+}
+
 void App::pointer_view(const Gesture& g) {
+  switch (g.kind) {
+    case Gesture::Press:
+      view_pressed_ = true;
+      break;
+    case Gesture::Wheel:
+    case Gesture::Pan:
+    case Gesture::Pinch:
+      break;
+    case Gesture::LongPress:
+    case Gesture::DragStart:
+    case Gesture::Drag:
+      if (!view_pressed_) return;
+      break;
+    case Gesture::Tap:
+    case Gesture::DragEnd:
+    case Gesture::Cancel:
+      if (!view_pressed_) return;
+      view_pressed_ = false;
+      break;
+  }
   switch (view_) {
     case View::Arrangement: arrangement_->pointer(g); break;
     case View::PianoRoll: roll_->pointer(g); break;
@@ -184,6 +224,7 @@ void App::pointer_inspector(const Gesture& g) {
     }
     case Gesture::DragEnd:
     case Gesture::Cancel:
+      press_was_selected_ = false;
       panel_drag_ = PanelDrag::Off;
       return;
     case Gesture::Wheel: {

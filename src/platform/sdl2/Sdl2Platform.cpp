@@ -16,9 +16,11 @@
 #include "platform/vita/Dev.h"
 #endif
 #include <malloc.h>
+#include <psp2/appmgr.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+#include <psp2common/defs.h>
 
 extern "C" unsigned int _get_vita_heap_size();
 #endif
@@ -64,11 +66,6 @@ void request_cpu_clock(Platform& platform) {
   const int result = scePowerSetArmClockFrequency(requested_mhz);
   platform.log("CPU clock: requested %d MHz (result 0x%08x), now %d MHz", requested_mhz, unsigned(result),
                scePowerGetArmClockFrequency());
-}
-
-int on_power_event(int, int, int event, void* platform) {
-  if (event & (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME)) request_cpu_clock(*static_cast<Platform*>(platform));
-  return 0;
 }
 #endif
 
@@ -208,6 +205,18 @@ size_t Sdl2Platform::budget_for(size_t available) {
   return std::max(low, std::min(high, room));
 }
 
+#ifdef __vita__
+int Sdl2Platform::on_power_event(int, int, int event, void* platform) {
+  auto& self = *static_cast<Sdl2Platform*>(platform);
+  if (event & (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME)) {
+    request_cpu_clock(self);
+    self.fingers_.cancel(self.pointer_);
+  }
+  if (event & (SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_APP_SUSPEND)) self.fingers_.cancel(self.pointer_);
+  return 0;
+}
+#endif
+
 Sdl2Platform::Sdl2Platform() {
 #ifdef TWILL_HANDHELD
   handheld_ = true;
@@ -260,14 +269,16 @@ bool Sdl2Platform::init() {
   request_cpu_clock(*this);
   ui_thread_ = sceKernelGetThreadId();
   set_own_priority(kUiPriority);
-  const SceUID power_callback = sceKernelCreateCallback("twill-power", 0, on_power_event, static_cast<Platform*>(this));
+  const SceUID power_callback = sceKernelCreateCallback("twill-power", 0, on_power_event, this);
   const int registered = power_callback < 0 ? power_callback : scePowerRegisterCallback(power_callback);
   if (registered < 0) log("CPU clock: no resume notice (result 0x%08x)", unsigned(registered));
 #endif
-#ifndef TWILL_HANDHELD
+#if defined(__vita__) || !defined(TWILL_HANDHELD)
   // Fingers come as fingers, not as a mouse as well (take_pointer).
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+#endif
+#ifndef TWILL_HANDHELD
   // A click on the window while another app is in front acts as well as bringing Twill forward
   // (otherwise the first click back from another app does nothing).
   SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -591,6 +602,10 @@ void Sdl2Platform::poll_input(InputState& out) {
         break;
     }
   }
+#ifdef __vita__
+  SceAppMgrAppState app{};
+  if (_sceAppMgrGetAppState(&app, sizeof app, PSP2_SDK_VERSION) >= 0 && app.isSystemUiOverlaid) fingers_.cancel(pointer_);
+#endif
   follow_page_size();
   out.held = read_buttons();
   out.quit_requested = quit_;
@@ -599,7 +614,11 @@ void Sdl2Platform::poll_input(InputState& out) {
 }
 
 void Sdl2Platform::take_pointer(const SDL_Event& e) {
-#ifdef TWILL_HANDHELD
+#ifdef __vita__
+  PointerEvent p;
+  if (fingers_.take(e, size_, p)) pointer_.push_back(p);
+}
+#elif defined(TWILL_HANDHELD)
   // Handheld builds run on the system's own SDL, which can be older than the calls below.
   (void)e;
 }
@@ -619,13 +638,8 @@ void Sdl2Platform::take_pointer(const SDL_Event& e) {
     case SDL_FINGERMOTION: {
       // A touch screen's fingers only: a Mac's trackpad reports its fingers too, and moves the
       // mouse as well.
-      if (SDL_GetTouchDeviceType(e.tfinger.touchId) != SDL_TOUCH_DEVICE_DIRECT) return;
+      if (!fingers_.take(e, size_, p)) return;
       last_touch_ms_ = now;
-      p.source = PointerEvent::Touch;
-      p.type = e.type == SDL_FINGERDOWN ? PointerEvent::Down : e.type == SDL_FINGERUP ? PointerEvent::Up : PointerEvent::Move;
-      p.id = int(e.tfinger.fingerId & 0x7fffffff) + 1;
-      p.x = int(e.tfinger.x * size_.w);
-      p.y = int(e.tfinger.y * size_.h);
       break;
     }
     case SDL_MOUSEWHEEL: {

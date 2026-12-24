@@ -8,8 +8,9 @@
 //   Tap         let go of again without moving far (taps as its Press had)
 //   LongPress   a finger held still a moment (not the mouse); a drag may follow, with long_press set
 //   DragStart   moved past the slop with a button or finger down: start_x/y is where it went down
-//   Drag        each move after, dx/dy since the last; DragEnd when let go (Cancel if a second
-//               finger came down first, or the drag was taken away)
+//   Drag        each move after, dx/dy since the last; DragEnd when let go
+//   Cancel      a press or drag that ends any other way: a second finger came down, a long press
+//               was let go of, or it was taken away
 //   Wheel       a mouse wheel or a trackpad's scrolling, in notches
 //   Pan, Pinch  two fingers: their middle moved by dx/dy; their spread changed by `scale`
 #pragma once
@@ -51,6 +52,7 @@ class PointerTracker {
  private:
   enum class State { Idle, Pending, LongPressed, Dragging, TwoFingers, Ignoring };
   void emit(Gesture::Kind kind, int x, int y);
+  void emit_two_fingers();
   float slop_for(PointerEvent::Source s) const { return s == PointerEvent::Mouse ? slop_ : slop_ * 3; }
   void two_finger_metrics(int& cx, int& cy, float& spread) const;
 

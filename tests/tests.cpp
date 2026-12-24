@@ -4355,6 +4355,71 @@ void test_benchmark_start_stop() {
   CHECK(ui.app.message_text() != warning);
 }
 
+void test_benchmark_forgets_a_finger_lifted_meanwhile() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.pointer(PointerEvent::Down, 5, ui.canvas.height() - 1, 1, true, 1);
+  ui.step(0);
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  CHECK(ui.app.benchmarking());
+  ui.pointer(PointerEvent::Up, 5, ui.canvas.height() - 1, 1, true, 1);
+  ui.step(0);
+  ui.app.stop_benchmark();
+  ui.step(0);
+  CHECK(ui.app.notice_open());
+  ui.pause();
+  ui.pointer(PointerEvent::Down, 500, 400, 1, true, 2);
+  ui.step(0);
+  CHECK(!ui.app.notice_open());
+  ui.pointer(PointerEvent::Up, 500, 400, 1, true, 2);
+  ui.pause();
+  ui.tap(twill::kB);
+  ui.pointer(PointerEvent::Down, 5, ui.canvas.height() - 1, 1, true, 3);
+  ui.step(0);
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.pointer(PointerEvent::Up, 5, ui.canvas.height() - 1, 1, true, 3);
+  ui.step(twill::kA);
+  CHECK(ui.app.benchmarking());
+  ui.app.stop_benchmark();
+  ui.step(0);
+  CHECK(ui.app.notice_open());
+  ui.pause();
+  ui.pointer(PointerEvent::Down, 500, 400, 1, true, 4);
+  ui.step(0);
+  CHECK(!ui.app.notice_open());
+}
+
+void test_ui_touch_bar_ends_its_undo_step_behind_the_browser() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  twill::Track sampler = ui.app.project().tracks[0];
+  sampler.instrument = twill::InstrumentType::Sampler;
+  ui.app.history().change_track(0, sampler);
+  ui.app.show(twill::App::View::Instrument);
+  ui.step(0);
+  twill::InstrumentView& iv = ui.app.instrument();
+  const int sample = iv.find_row("Sample"), start = iv.find_row("Start");
+  CHECK(sample >= 0 && start >= 0);
+  const twill::Rect bar = iv.value_bar_rect(start);
+  const int x = bar.x + bar.w / 2, y = bar.y + bar.h / 2;
+  ui.pointer(PointerEvent::Down, x, y, 1, true);
+  ui.step(0);
+  for (int i = 0; i < 64 && iv.selection() != sample; ++i) ui.tap(iv.selection() < sample ? twill::kDown : twill::kUp);
+  ui.tap(twill::kA);
+  CHECK(iv.browsing());
+  ui.pointer(PointerEvent::Up, x, y, 1, true);
+  ui.step(0);
+  const float before = ui.app.project().tracks[2].macro.timbre;
+  ui.app.history().set_track_param(1, twill::kParamTimbre, 0.125f);
+  ui.app.history().set_track_param(2, twill::kParamTimbre, 0.875f);
+  ui.app.history().undo();
+  CHECK(ui.app.project().tracks[2].macro.timbre == before);
+  CHECK(ui.app.project().tracks[1].macro.timbre == 0.125f);
+}
+
 void test_benchmark_remote_stop() {
   UiDriver ui;
   ui.app.open_benchmark();
@@ -6206,16 +6271,34 @@ void test_pointer_gestures() {
   // Two fingers: a pan by their middle, and no tap from the first.
   run({ev(PointerEvent::Down, 100, 100, true, 1)});
   g = run({ev(PointerEvent::Down, 200, 100, true, 2)});
-  CHECK(g.empty());
+  CHECK(g.size() == 1 && g[0].kind == Gesture::Cancel);
   g = run({ev(PointerEvent::Move, 100, 120, true, 1), ev(PointerEvent::Move, 200, 120, true, 2)});
   int dy = 0;
   for (const Gesture& x : g) {
-    CHECK(x.kind == Gesture::Pan || x.kind == Gesture::Pinch);  // their spread changed a little too
-    if (x.kind == Gesture::Pan) dy += x.dy;
+    CHECK(x.kind == Gesture::Pan);
+    dy += x.dy;
   }
   CHECK(dy == 20);
   g = run({ev(PointerEvent::Up, 100, 120, true, 1), ev(PointerEvent::Up, 200, 120, true, 2)});
   CHECK(g.empty());
+  auto pans = [](const std::vector<Gesture>& all) {
+    int dx = 0, dy = 0, pinches = 0;
+    for (const Gesture& x : all) {
+      dx += x.dx;
+      dy += x.dy;
+      pinches += x.kind == Gesture::Pinch;
+    }
+    return std::vector<int>{dx, dy, pinches};
+  };
+  run({ev(PointerEvent::Down, 100, 100, true, 1), ev(PointerEvent::Down, 200, 100, true, 2)});
+  run({ev(PointerEvent::Up, 200, 100, true, 2)});
+  CHECK(run({ev(PointerEvent::Down, 500, 400, true, 3)}).empty());
+  CHECK((pans(run({ev(PointerEvent::Move, 100, 100, true, 1)})) == std::vector<int>{0, 0, 0}));
+  run({ev(PointerEvent::Down, 700, 100, true, 4)});
+  CHECK(run({ev(PointerEvent::Up, 100, 100, true, 1)}).empty());
+  CHECK((pans(run({ev(PointerEvent::Move, 500, 400, true, 3)})) == std::vector<int>{0, 0, 0}));
+  run({ev(PointerEvent::Cancel, 500, 400, true, 3), ev(PointerEvent::Cancel, 700, 100, true, 4)});
+
   // The wheel passes straight through.
   PointerEvent w = ev(PointerEvent::Wheel, 5, 6);
   w.wheel_y = -1.5f;
@@ -6503,6 +6586,280 @@ void test_ui_touch_roll() {
   for (uint32_t id : roll.selection()) selected = selected || id == first.id;
   CHECK(selected);
   CHECK(ui.clip().notes.size() == before);
+}
+
+void test_ui_two_fingers_pan_and_pinch() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  auto fingers = [&](int ax0, int bx0, int ax1, int bx1, int y0, int y1) {
+    ui.pause();
+    ui.pointer(PointerEvent::Down, ax0, y0, 1, true, 1);
+    ui.step(0);
+    ui.pointer(PointerEvent::Down, bx0, y0, 1, true, 2);
+    ui.step(0);
+    for (int i = 1; i <= 10; ++i) {
+      ui.pointer(PointerEvent::Move, ax0 + (ax1 - ax0) * i / 10, y0 + (y1 - y0) * i / 10, 1, true, 1);
+      ui.pointer(PointerEvent::Move, bx0 + (bx1 - bx0) * i / 10, y0 + (y1 - y0) * i / 10, 1, true, 2);
+      ui.step(0);
+    }
+    ui.pointer(PointerEvent::Up, ax1, y1, 1, true, 1);
+    ui.pointer(PointerEvent::Up, bx1, y1, 1, true, 2);
+    ui.step(0);
+  };
+  twill::ArrangementView& arr = ui.app.arrangement();
+  fingers(700, 900, 400, 600, 300, 300);
+  CHECK(arr.scroll_bar() > 0);
+  CHECK(arr.bars_per_cell() == 1);
+  fingers(300, 900, 550, 650, 300, 300);
+  CHECK(arr.bars_per_cell() > 1);
+  fingers(550, 650, 300, 900, 300, 300);
+  CHECK(arr.bars_per_cell() == 1);
+  CHECK(ui.app.project() == ui_test_song::make());
+
+  ui.app.show(twill::App::View::PianoRoll);
+  ui.step(0);
+  twill::PianoRollView& roll = ui.app.roll();
+  const int row = roll.top_row();
+  fingers(400, 600, 400, 600, 300, 500);
+  CHECK(roll.top_row() < row);
+  const twill::Tick grid = roll.grid_ticks();
+  fingers(300, 900, 550, 650, 300, 300);
+  CHECK(roll.grid_ticks() > grid);
+}
+
+void test_ui_touch_held_press_is_let_go() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.tap(twill::kRight, twill::kSelect);
+  ui.step(0);
+  const twill::Rect keys = ui.app.roll().keys_rect();
+  const twill::Note first = ui.clip().notes.front();
+  const twill::Rect row = ui.app.roll().cell_rect(first.start, first.pitch);
+  const int x = keys.x + keys.w / 2, y = row.y + row.h / 2;
+
+  ui.pointer(PointerEvent::Down, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.platform.advance_ms(600);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Up, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+
+  for (const int held_ms : {0, 600}) {
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.step(0);
+    ui.platform.advance_ms(held_ms);
+    ui.step(0);
+    CHECK(ui.app.roll().key_held() == first.pitch);
+    ui.pointer(PointerEvent::Down, x + 300, y, 1, true, 2);
+    ui.step(0);
+    CHECK_MSG(ui.app.roll().key_held() == -1, "still held by a second finger after %d ms", held_ms);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x + 300, y, 1, true, 2);
+    ui.step(0);
+  }
+
+  ui.pause();
+  ui.pointer(PointerEvent::Down, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Cancel, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+}
+
+void test_ui_touch_new_press_survives_the_old_one_ending() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.tap(twill::kRight, twill::kSelect);
+  ui.step(0);
+  const twill::Rect keys = ui.app.roll().keys_rect();
+  const twill::Note first = ui.clip().notes.front();
+  const twill::Rect row = ui.app.roll().cell_rect(first.start, first.pitch);
+  const int x = keys.x + keys.w / 2, y = row.y + row.h / 2;
+  ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Cancel, x, y, 1, true, 1);
+  ui.pointer(PointerEvent::Down, x, y, 1, true, 2);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Up, x, y, 1, true, 2);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+}
+
+void test_ui_touch_key_is_let_go_behind_whatever_opened() {
+  using twill::PointerEvent;
+  const std::function<void(UiDriver&)> openers[] = {
+      [](UiDriver& ui) { ui.app.open_main_menu(); },
+      [](UiDriver& ui) { ui.app.show_notice("Loaded", "A preset"); },
+      [](UiDriver& ui) { ui.app.save_sound_preset(0); },
+      [](UiDriver& ui) { ui.app.ask_render(false); },
+      [](UiDriver& ui) {
+        ui.platform.menu_is_for_quitting = true;
+        ui.tap(twill::kMenu);
+        CHECK(ui.app.quit_menu_open());
+      },
+      [](UiDriver& ui) {
+        ui.app.open_benchmark();
+        CHECK(ui.go_to_row("Live playback stress"));
+        ui.tap(twill::kA);
+        CHECK(ui.app.benchmarking());
+      },
+  };
+  for (const bool slide : {false, true}) {
+    for (const auto& open : openers) {
+      UiDriver ui;
+      ui.tap(twill::kRight, twill::kSelect);
+      ui.step(0);
+      const twill::Rect keys = ui.app.roll().keys_rect();
+      const int x = keys.x + keys.w / 2, y = keys.y + keys.h / 2;
+      ui.pointer(PointerEvent::Down, x, y, 1, true);
+      ui.step(0);
+      if (slide) ui.pointer(PointerEvent::Move, x, y + 60, 1, true);
+      ui.step(0);
+      CHECK(ui.app.roll().key_held() >= 0);
+      open(ui);
+      ui.step(0);
+      ui.pointer(PointerEvent::Up, x, slide ? y + 60 : y, 1, true);
+      ui.step(0);
+      CHECK(ui.app.roll().key_held() == -1);
+    }
+  }
+}
+
+void test_ui_touch_tap_needs_its_own_press() {
+  using twill::PointerEvent;
+  using V = twill::App::View;
+  {
+    UiDriver ui;
+    ui.app.show(V::PianoRoll);
+    ui.step(0);
+    const size_t notes = ui.clip().notes.size();
+    const twill::Rect cell = ui.app.roll().cell_rect(3 * ui.app.roll().grid_ticks(), ui.clip().notes.front().pitch + 2);
+    const int x = cell.x + cell.w / 2, y = cell.y + cell.h / 2;
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Down, x + 200, y, 1, true, 2);
+    ui.step(0);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x + 200, y, 1, true, 2);
+    ui.step(0);
+    auto tap = [&](const twill::Rect& r) {
+      ui.pointer(PointerEvent::Down, r.x + r.w / 2, r.y + r.h / 2, 1, true);
+      ui.step(0);
+      ui.pointer(PointerEvent::Up, r.x + r.w / 2, r.y + r.h / 2, 1, true);
+      ui.step(0);
+    };
+    ui.pause();
+    tap(ui.app.tab_rect(V::Arrangement));
+    CHECK(ui.app.view() == V::Arrangement);
+    ui.pause();
+    const twill::Rect clip = ui.app.arrangement().bar_rect(0, 1);
+    tap(clip);
+    tap(clip);
+    CHECK(ui.app.view() == V::PianoRoll);
+    CHECK(ui.clip().notes.size() == notes);
+  }
+  {
+    UiDriver ui;
+    ui.app.show(V::Instrument);
+    ui.step(0);
+    const int row = ui.app.instrument().find_row("Timbre");
+    const twill::Rect r = ui.app.instrument().row_rect(row);
+    const int x = r.x + 10, y = r.y + r.h / 2;
+    ui.click(x, y);
+    CHECK(ui.app.instrument().selection() == row);
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Down, x + 100, y, 1, true, 2);
+    ui.step(0);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x + 100, y, 1, true, 2);
+    ui.step(0);
+    const float timbre = ui.app.project().tracks[0].macro.timbre;
+    ui.app.open_main_menu();
+    ui.step(0);
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true);
+    ui.step(0);
+    CHECK(!ui.app.inspector_open());
+    ui.pointer(PointerEvent::Up, x, y, 1, true);
+    ui.step(0);
+    CHECK(ui.app.project().tracks[0].macro.timbre == timbre);
+  }
+  {
+    UiDriver ui;
+    ui.app.open_main_menu();
+    ui.step(0);
+    const twill::Rect r = ui.app.inspector_row_rect(ui.app.inspector_selection());
+    const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Down, x, y + 60, 1, true, 2);
+    ui.step(0);
+    ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+    ui.pointer(PointerEvent::Up, x, y + 60, 1, true, 2);
+    ui.step(0);
+    ui.app.close_inspector();
+    ui.pause();
+    ui.pointer(PointerEvent::Down, x, y, 1, true);
+    ui.step(0);
+    ui.app.open_main_menu();
+    ui.step(0);
+    const std::string title = ui.app.inspector_title();
+    const auto project = ui.app.project();
+    ui.pointer(PointerEvent::Up, x, y, 1, true);
+    ui.step(0);
+    CHECK(ui.app.inspector_open() && ui.app.inspector_title() == title);
+    CHECK(ui.app.project() == project);
+    CHECK(!ui.app.notice_open() && !ui.app.render_dialog_open());
+  }
+}
+
+void test_ui_touch_edits_stay_separate_undo_steps() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.app.show(twill::App::View::Mixer);
+  ui.step(0);
+  const twill::Project& p = ui.app.project();
+  const twill::Rect kick = ui.app.mixer().cell_rect(0, twill::MixerView::kLevelRow);
+  const twill::Rect mute = ui.app.mixer().cell_rect(1, twill::MixerView::kMuteRow);
+  const int x = kick.x + kick.w / 2, bottom = kick.bottom() - 1;
+
+  ui.pointer(PointerEvent::Down, x, bottom, 1, true);
+  ui.step(0);
+  ui.platform.advance_ms(600);
+  ui.step(0);
+  ui.pointer(PointerEvent::Up, x, bottom, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[0].level == 0);
+  ui.pause();
+  ui.pointer(PointerEvent::Down, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.pointer(PointerEvent::Up, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[1].mute);
+  ui.app.history().undo();
+  CHECK(!p.tracks[1].mute && p.tracks[0].level == 0);
+
+  ui.pause();
+  ui.pointer(PointerEvent::Down, x, kick.y, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[0].level > 0.99f);
+  ui.tap(twill::kRight, twill::kSelect);
+  CHECK(ui.app.view() != twill::App::View::Mixer);
+  ui.pointer(PointerEvent::Up, x, kick.y, 1, true);
+  ui.step(0);
+  ui.app.show(twill::App::View::Mixer);
+  ui.pause();
+  ui.pointer(PointerEvent::Down, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.pointer(PointerEvent::Up, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[1].mute);
+  ui.app.history().undo();
+  CHECK(!p.tracks[1].mute && p.tracks[0].level > 0.99f);
 }
 
 void test_ui_pointer_arrangement() {
@@ -9277,6 +9634,8 @@ int main(int argc, char** argv) {
       {"benchmark_calibration", test_benchmark_calibration},
       {"benchmark_stall", test_benchmark_stall},
       {"benchmark_controls", test_benchmark_controls},
+      {"benchmark_forgets_a_finger_lifted_meanwhile", test_benchmark_forgets_a_finger_lifted_meanwhile},
+      {"ui_touch_bar_ends_its_undo_step_behind_the_browser", test_ui_touch_bar_ends_its_undo_step_behind_the_browser},
       {"benchmark_remote_stop", test_benchmark_remote_stop},
       {"benchmark_start_stop", test_benchmark_start_stop},
 #ifndef __EMSCRIPTEN__
@@ -9446,6 +9805,12 @@ int main(int argc, char** argv) {
       {"ui_pointer_double_click_opens_once", test_ui_pointer_double_click_opens_once},
       {"ui_pointer_roll", test_ui_pointer_roll},
       {"ui_touch_roll", test_ui_touch_roll},
+      {"ui_two_fingers_pan_and_pinch", test_ui_two_fingers_pan_and_pinch},
+      {"ui_touch_held_press_is_let_go", test_ui_touch_held_press_is_let_go},
+      {"ui_touch_new_press_survives_the_old_one_ending", test_ui_touch_new_press_survives_the_old_one_ending},
+      {"ui_touch_key_is_let_go_behind_whatever_opened", test_ui_touch_key_is_let_go_behind_whatever_opened},
+      {"ui_touch_tap_needs_its_own_press", test_ui_touch_tap_needs_its_own_press},
+      {"ui_touch_edits_stay_separate_undo_steps", test_ui_touch_edits_stay_separate_undo_steps},
       {"ui_pointer_arrangement", test_ui_pointer_arrangement},
       {"ui_touch_arrangement", test_ui_touch_arrangement},
       {"ui_pointer_mixer", test_ui_pointer_mixer},

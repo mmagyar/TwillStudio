@@ -425,7 +425,7 @@ void App::step_view(int by) {
 
 void App::show(View v) {
   if (v == view_) return;
-  if (view_ == View::PianoRoll) roll_->let_go();  // a key held down with the pointer
+  let_go_view();
   if (view_ == View::Instrument) instrument_->leave();  // the sample recorder closes
   view_ = v;
   close_inspector();
@@ -2081,6 +2081,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
   if (benchmarking()) {
+    withhold_pointer(state, now);
     if (p_.select_start_quits() && input_.held(kSelect) && input_.held(kStart) && input_.pressed(kSelect | kStart))
       quit_ = true;
     benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
@@ -2139,7 +2140,10 @@ bool App::frame(const InputState& state, Canvas& canvas) {
       if (name_edit_) handle_name_edit();
       else if (inspector_open()) {
         handle_inspector();
-        if (benchmarking()) return !quit_;
+        if (benchmarking()) {
+          withhold_pointer(state, now);
+          return !quit_;
+        }
       }
       else if (view_ == View::Arrangement) arrangement_->handle_input();
       else if (view_ == View::PianoRoll) roll_->handle_input();
@@ -2151,10 +2155,15 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   // The pointer, where there is one: the quit menu's, or the app's (a plugin's screen takes none).
   pointer_.update(state.pointer, now, u(4));
   if (quit_menu_) {
-    for (const Gesture& g : pointer_.gestures()) pointer_quit_menu(g);
+    for (const Gesture& g : pointer_.gestures()) {
+      pointer_quit_menu(g);
+      let_go_view(g);
+    }
   } else if (app_has_buttons) {
     handle_pointer();
     if (benchmarking()) return !quit_;
+  } else {
+    for (const Gesture& g : pointer_.gestures()) let_go_view(g);
   }
 
   if (history_.revision() != last_revision_seen_) {

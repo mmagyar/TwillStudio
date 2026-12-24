@@ -18,6 +18,7 @@
 #endif
 #include "platform/FilePath.h"
 #include "platform/Platform.h"
+#include "platform/sdl2/FingerInput.h"
 #include "platform/sdl2/OutputCompressor.h"
 
 namespace twill {
@@ -139,7 +140,7 @@ class Sdl2Platform : public Platform {
   void update_size();
   bool pad_map_from_frontend(const char* joystick_name);
   uint32_t read_pad() const;
-  // A mouse or a finger's event into pointer_, in display pixels (not on handhelds).
+  // A mouse or a finger's event into pointer_, in display pixels (on handhelds, only the Vita's front screen).
   void take_pointer(const SDL_Event& e);
   std::string resolve(const char* path) const { return path_root_length(path) ? path : data_dir_ + path; }
 #ifdef __vita__
@@ -160,6 +161,8 @@ class Sdl2Platform : public Platform {
   float ui_scale_ = 1;
 
 #ifdef __vita__
+  static int on_power_event(int, int, int event, void* platform);
+  FingerInput fingers_{1};
   int ui_thread_ = 0;
   UiStallGuard ui_guard_;
   bool device_priority_set_ = false;
@@ -225,6 +228,7 @@ class Sdl2Platform : public Platform {
   bool quit_ = false;
   std::vector<PointerEvent> pointer_;  // since the last poll
 #ifndef TWILL_HANDHELD
+  FingerInput fingers_;
   uint32_t last_touch_ms_ = 0;         // a browser follows a tap with a mouse click of its own
 #endif
   std::unique_ptr<MidiPort> midi_;

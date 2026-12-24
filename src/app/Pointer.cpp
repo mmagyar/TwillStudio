@@ -35,6 +35,30 @@ void PointerTracker::two_finger_metrics(int& cx, int& cy, float& spread) const {
   spread = std::hypot(float(a.x - b.x), float(a.y - b.y));
 }
 
+void PointerTracker::emit_two_fingers() {
+  if (fingers_.size() < 2) return;
+  int cx, cy;
+  float spread;
+  two_finger_metrics(cx, cy, spread);
+  Gesture g;
+  g.kind = Gesture::Pan;
+  g.source = source_;
+  g.x = g.start_x = cx;
+  g.y = g.start_y = cy;
+  g.dx = cx - pan_x_;
+  g.dy = cy - pan_y_;
+  if (g.dx || g.dy) out_.push_back(g);
+  if (spread_ > 0 && spread > 0 && std::fabs(spread - spread_) >= 1) {
+    g.kind = Gesture::Pinch;
+    g.dx = g.dy = 0;
+    g.scale = spread / spread_;
+    out_.push_back(g);
+    spread_ = spread;
+  }
+  pan_x_ = cx;
+  pan_y_ = cy;
+}
+
 void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t now_us, float slop) {
   out_.clear();
   slop_ = slop;
@@ -53,6 +77,7 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
     }
     const bool finger = e.source != PointerEvent::Mouse;
     if (finger) {
+      if (state_ == State::TwoFingers && e.type != PointerEvent::Move) emit_two_fingers();
       auto it = std::find_if(fingers_.begin(), fingers_.end(), [&](const Finger& f) { return f.id == e.id; });
       if (e.type == PointerEvent::Down) {
         if (it == fingers_.end()) fingers_.push_back(Finger{e.id, e.x, e.y});
@@ -66,34 +91,13 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
       }
       // A second finger: two-finger pan and pinch, and whatever the first had begun is called off.
       if (e.type == PointerEvent::Down && fingers_.size() == 2 && state_ != State::TwoFingers) {
-        if (state_ == State::Dragging) emit(Gesture::Cancel, last_x_, last_y_);
+        if (state_ == State::Dragging || state_ == State::Pending || state_ == State::LongPressed)
+          emit(Gesture::Cancel, last_x_, last_y_);
         state_ = State::TwoFingers;
-        two_finger_metrics(pan_x_, pan_y_, spread_);
-        continue;
+        source_ = e.source;
       }
       if (state_ == State::TwoFingers) {
-        if (fingers_.size() >= 2 && e.type == PointerEvent::Move) {
-          int cx, cy;
-          float spread;
-          two_finger_metrics(cx, cy, spread);
-          Gesture g;
-          g.kind = Gesture::Pan;
-          g.source = e.source;
-          g.x = cx;
-          g.y = cy;
-          g.dx = cx - pan_x_;
-          g.dy = cy - pan_y_;
-          if (g.dx || g.dy) out_.push_back(g);
-          if (spread_ > 0 && spread > 0 && std::fabs(spread - spread_) >= 1) {
-            g.kind = Gesture::Pinch;
-            g.dx = g.dy = 0;
-            g.scale = spread / spread_;
-            out_.push_back(g);
-            spread_ = spread;
-          }
-          pan_x_ = cx;
-          pan_y_ = cy;
-        }
+        if (e.type != PointerEvent::Move && fingers_.size() >= 2) two_finger_metrics(pan_x_, pan_y_, spread_);
         if (fingers_.empty()) state_ = State::Idle;
         continue;
       }
@@ -155,6 +159,8 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
           tap_button_ = button_;
           emit(Gesture::Tap, down_x_, down_y_);
           out_.back().taps = tap_count_;
+        } else if (state_ == State::Pending || state_ == State::LongPressed) {
+          emit(Gesture::Cancel, e.x, e.y);
         }
         state_ = State::Idle;
         break;
@@ -162,6 +168,7 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
         break;
     }
   }
+  if (state_ == State::TwoFingers) emit_two_fingers();
   // A finger held still: a long press (a mouse has right-click and Shift for what it does).
   if (state_ == State::Pending && source_ != PointerEvent::Mouse && now_us - down_us_ >= kLongPressUs) {
     state_ = State::LongPressed;
