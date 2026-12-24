@@ -105,6 +105,7 @@ class LPGEnvelope {
 };
 
 class DecayEnvelope {
+  friend struct WaveGroup;
  public:
   DecayEnvelope() { }
   ~DecayEnvelope() { }

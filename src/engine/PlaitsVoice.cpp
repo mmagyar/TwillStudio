@@ -62,6 +62,16 @@ bool PlaitsVoice::run_strings(float* dst, int blocks) {
   return at_rate(sample_rate_, [&](auto dsp) { return dsp.run_strings(*this, dst, blocks); });
 }
 
+bool PlaitsVoice::run_group(WaveState& waves, PlaitsVoice** voices, int count, int grids, const float* gl,
+                            const float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4]) {
+  if (!at_rate(voices[0]->sample_rate_, [&](auto dsp) {
+        return dsp.run_group(waves, voices, count, grids, gl, gr, left, right, peak);
+      }))
+    return false;
+  perf::add(perf::kVectorWavetableVoiceBlocks, uint64_t(count) * uint64_t(grids));
+  return true;
+}
+
 void PlaitsVoice::render_group(WaveState& waves, PlaitsVoice** voices, MacroParams** params,
                                int count, float* gl, float* gr, float** left, float** right,
                                float* peak, bool repeat) {

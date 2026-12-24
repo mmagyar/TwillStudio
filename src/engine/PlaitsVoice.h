@@ -104,6 +104,9 @@ class PlaitsVoice {
   bool strings_ready(const MacroParams& p) const;
   bool run_strings(float* dst, int blocks);
   int string_reject_reason();
+  static constexpr int kWaveBlocks = 8;
+  static bool run_group(WaveState& waves, PlaitsVoice** voices, int count, int grids, const float* gl, const float* gr,
+                        float* (*left)[4], float* (*right)[4], float (*peak)[4]);
   static void render_group(WaveState& waves,PlaitsVoice** voices, MacroParams** params,
                            int count, float* gl, float* gr, float** left, float** right,
                            float* peak, bool repeat);

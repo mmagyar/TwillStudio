@@ -14,6 +14,8 @@ struct PlaitsDsp {
 #ifdef TWILL_VITA_NEON
   static bool run_strings(PlaitsVoice& v, float* dst, int blocks);
   static int string_reject_reason(const PlaitsVoice& v);
+  static bool run_group(WaveState& waves, PlaitsVoice** voices, int count, int grids, const float* gl, const float* gr,
+                        float* (*left)[4], float* (*right)[4], float (*peak)[4]);
   static void render_group(WaveState& waves, PlaitsVoice** voices, MacroParams** params, int count,
                            float* gl, float* gr, float** left, float** right, float* peak, bool repeat);
 #endif

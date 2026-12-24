@@ -72,6 +72,26 @@ bool PlaitsDsp<Rate>::run_strings(PlaitsVoice& v, float* dst, int blocks) {
 }
 
 template <int Rate>
+bool PlaitsDsp<Rate>::run_group(WaveState& state, PlaitsVoice** voices, int count, int grids, const float* gl,
+                                const float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4]) {
+  auto& waves = static_cast<plaits::WaveGroup&>(state);
+  static_assert(PlaitsVoice::kWaveBlocks == WaveState::kRunBlocks);
+  if (!waves.cached || !waves.unmodulated) return false;
+  plaits::Voice* active[4];
+  for (int i = 0; i < count; ++i) {
+    const PlaitsVoice& v = *voices[i];
+    active[i] = &dsp(v.voice_);
+    if (v.retrigger_ || v.rendered_high_ != v.gate_ || !plaits::WaveGroup::settled(*active[i], v.gate_ ? 1.0f : 0.0f))
+      return false;
+  }
+  if (count == 4) waves.template run<4>(active, grids, gl, gr, left, right, peak);
+  else if (count == 3) waves.template run<3>(active, grids, gl, gr, left, right, peak);
+  else if (count == 2) waves.template run<2>(active, grids, gl, gr, left, right, peak);
+  else waves.template run<1>(active, grids, gl, gr, left, right, peak);
+  return true;
+}
+
+template <int Rate>
 void PlaitsDsp<Rate>::render_group(WaveState& state, PlaitsVoice** voices, MacroParams** params, int count,
                                    float* gl, float* gr, float** left, float** right, float* peak, bool repeat) {
   auto& waves = static_cast<plaits::WaveGroup&>(state);

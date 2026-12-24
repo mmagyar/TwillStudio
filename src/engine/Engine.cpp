@@ -1532,7 +1532,8 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
   Voice* active[4];
   PlaitsVoice* synth[4];
   MacroParams* params[4];
-  float gl[4], gr[4], peak[4], *left[4], *right[4];
+  constexpr int kRun = PlaitsVoice::kWaveBlocks;
+  float gl[4], gr[4], peak[kRun][4], *left[kRun][4], *right[kRun][4];
   TrackMix mix[4];
   int next[4];
   auto set_gains = [&](int i, int row) {
@@ -1566,8 +1567,10 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
     set_params(i, 0);
   }
   waves.unmodulated = unmodulated();
+  bool mix_moves = false;
+  for (int i = 0; i < group.count; ++i) mix_moves |= mixer_moves(active[i]->track);
   int j = 0;
-  for (; j < batch_size_; ++j) {
+  while (j < batch_size_) {
     bool moved = false;
     for (int i = 0; i < group.count; ++i) {
       if (j > 0 && mixer_moves(active[i]->track)) set_gains(i, j);
@@ -1576,9 +1579,11 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
         set_params(i, j);
         moved = true;
       }
-      auto& o = job_out_[group.first[i] * batch_size_ + j];
-      left[i] = o.l;
-      right[i] = o.r;
+    }
+    int grids = mix_moves || j == 0 || moved ? 1 : std::min(kRun, batch_size_ - j);
+    for (int i = 0; i < group.count; ++i) {
+      if (next[i] > j) grids = std::min(grids, next[i] - j);
+      if (active[i]->gate > 0) grids = int(std::min<int64_t>(grids, (active[i]->gate + n - 1) / n));
     }
     if (moved) {
       waves.unmodulated = unmodulated();
@@ -1594,38 +1599,54 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
       voice_gr[i] = shapes ? 1 : gr[i];
       if (!shapes) continue;
       stages[shaped] = &active[i]->tone;
-      toned[shaped] = left[i];
       voice_of[shaped++] = i;
     }
-    PlaitsVoice::render_group(waves, synth, params, group.count, voice_gl, voice_gr, left, right, peak,
-                              j != 0 && !moved);
-    if (shaped > 0) ToneStage::process_group(stages, toned, shaped, n);
-    for (int s = 0; s < shaped; ++s) {
-      const int i = voice_of[s];
-      peak[i] = 0;
-      neon::pan<true>(left[i], left[i], gl[i], gr[i], left[i], right[i], n, peak[i]);
+    for (int g = 0; g < grids; ++g)
+      for (int i = 0; i < group.count; ++i) {
+        auto& o = job_out_[group.first[i] * batch_size_ + j + g];
+        left[g][i] = o.l;
+        right[g][i] = o.r;
+      }
+    if (moved || j == 0 ||
+        !PlaitsVoice::run_group(waves, synth, group.count, grids, voice_gl, voice_gr, left, right, peak)) {
+      grids = 1;
+      PlaitsVoice::render_group(waves, synth, params, group.count, voice_gl, voice_gr, left[0], right[0], peak[0],
+                                j != 0 && !moved);
+    }
+    for (int g = 0; shaped > 0 && g < grids; ++g) {
+      for (int s = 0; s < shaped; ++s) toned[s] = left[g][voice_of[s]];
+      ToneStage::process_group(stages, toned, shaped, n);
+      for (int s = 0; s < shaped; ++s) {
+        const int i = voice_of[s];
+        peak[g][i] = 0;
+        neon::pan<true>(left[g][i], left[g][i], gl[i], gr[i], left[g][i], right[g][i], n, peak[g][i]);
+      }
     }
     bool retired = false;
     for (int i = 0; i < group.count; ++i) {
       auto& v = *active[i];
-      auto& o = job_out_[group.first[i] * batch_size_ + j];
-      o.tl = v.track < kMaxTracks ? v.track : 0;
-      o.send_c = std::min(1.0f, mix[i].send_c + v.send_add[0]);
-      o.send_d = std::min(1.0f, mix[i].send_d + v.send_add[1]);
-      o.send_r = std::min(1.0f, mix[i].send_r + v.send_add[2]);
-      o.sends = o.send_c || o.send_d || o.send_r;
-      o.meter = std::max(std::fabs(peak[i] * gl[i]), std::fabs(peak[i] * gr[i]));
-      v.last_peak = std::max(peak[i], v.block_peak);
-      v.block_peak = 0;
-      uint64_t at = clock_ + uint64_t(j * n);
-      if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, o, gl[i] + gr[i], n, true);
-      finish_grid(v, prepared_[size_t(jobs_[group.first[i]])], v.last_peak, n, at);
+      const int track = v.track < kMaxTracks ? v.track : 0;
+      const PreparedVoice& pc = prepared_[size_t(jobs_[group.first[i]])];
+      int g = 0;
+      for (; g < grids && v.track >= 0 && !v.asleep; ++g) {
+        auto& o = job_out_[group.first[i] * batch_size_ + j + g];
+        o.tl = track;
+        o.send_c = std::min(1.0f, mix[i].send_c + v.send_add[0]);
+        o.send_d = std::min(1.0f, mix[i].send_d + v.send_add[1]);
+        o.send_r = std::min(1.0f, mix[i].send_r + v.send_add[2]);
+        o.sends = o.send_c || o.send_d || o.send_r;
+        o.meter = std::max(std::fabs(peak[g][i] * gl[i]), std::fabs(peak[g][i] * gr[i]));
+        v.last_peak = std::max(peak[g][i], v.block_peak);
+        v.block_peak = 0;
+        const uint64_t at = clock_ + uint64_t((j + g) * n);
+        if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, o, gl[i] + gr[i], n, true);
+        finish_grid(v, pc, v.last_peak, n, at);
+      }
+      for (; g < grids; ++g) job_out_[group.first[i] * batch_size_ + j + g].tl = -1;
       retired |= v.track < 0 || v.asleep;
     }
-    if (retired) {
-      ++j;
-      break;
-    }
+    j += grids;
+    if (retired) break;
   }
   if (j == batch_size_) return;
   for (int i = 0; i < group.count; ++i) {
