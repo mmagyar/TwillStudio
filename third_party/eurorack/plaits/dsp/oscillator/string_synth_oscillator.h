@@ -41,6 +41,7 @@
 #include <algorithm>
 #ifdef TWILL_VITA_NEON
 #include <arm_neon.h>
+#include <cstring>
 #include <type_traits>
 #endif
 
@@ -178,6 +179,141 @@ class StringSynthOscillator {
     return {phase, next, segment};
   }
 
+  static constexpr int kLongestRun = 96;
+
+  static bool All(uint32x4_t mask) {
+    const uint32x2_t pair = vand_u32(vget_low_u32(mask), vget_high_u32(mask));
+    return vget_lane_u32(vpmin_u32(pair, pair), 0) != 0;
+  }
+
+  static float32x4_t MixGains(const float* reg) {
+    const float32x4_t registration = {
+        reg[0] + 2.0f * reg[1],
+        reg[2] - reg[1] + 2.0f * reg[3],
+        reg[4] - reg[3] + 2.0f * reg[5],
+        reg[6] - reg[5]};
+    return vmulq_n_f32(registration, 0.25f);
+  }
+
+  static bool Settled(const float* freq, const float* reg, const FourVoices& cache) {
+    const float32x4_t frequencies = vmulq_n_f32(vld1q_f32(freq), 8.0f);
+    return cache.size != 0 && All(vandq_u32(vandq_u32(vceqq_f32(frequencies, cache.target_frequency),
+                                                      vceqq_f32(MixGains(reg), cache.target_gains)),
+                                            vcgtq_f32(frequencies, vdupq_n_f32(1.0e-5f))));
+  }
+
+  __attribute__((noinline)) static void FindPhases(FourVoices& s, float32x4_t inverse, float (*phases)[4], int size) {
+    const float32x4_t step = s.value[0], end = vdupq_n_f32(8.0f), margin = vdupq_n_f32(2.0f);
+    float32x4_t phase = s.phase;
+    for (int n = 0; n < size;) {
+      const float32x4_t room = vsubq_f32(vmulq_f32(vsubq_f32(end, phase), inverse), margin);
+      const float32x2_t least = vpmin_f32(vget_low_f32(room), vget_high_f32(room));
+      const int32x2_t whole = vcvt_s32_f32(vpmin_f32(least, least));
+      const int sure = std::min(size - n, std::max(0, static_cast<int>(vget_lane_s32(whole, 0))));
+      for (const int stop = n + sure; n < stop; ++n) {
+        phase = vaddq_f32(phase, step);
+        vst1q_f32(phases[n], phase);
+      }
+      if (n == size) break;
+      phase = vaddq_f32(phase, step);
+      const uint32x4_t wraps = vcgeq_f32(phase, end);
+      phase = vsubq_f32(phase, vreinterpretq_f32_u32(vandq_u32(wraps, vreinterpretq_u32_f32(end))));
+      vst1q_f32(phases[n++], phase);
+    }
+    s.phase = phase;
+  }
+
+  __attribute__((noinline)) static void RenderRamps(FourVoices& s, float (*pair)[2], int size) {
+    struct Edge {
+      int frame, channel;
+      float current, next;
+    };
+    alignas(16) float phases[kLongestRun][4], start[4], inverse[4], level[8][4], jump[8][4];
+    alignas(16) float stairs[kLongestRun][2] = {};
+    alignas(16) int32_t segments[4];
+    const float32x4_t two = vdupq_n_f32(2.0f), eight = vaddq_f32(s.value[1], s.value[1]);
+    const float32x4_t four = vaddq_f32(s.value[2], s.value[2]), half = vaddq_f32(s.value[3], s.value[3]);
+    const float32x4_t whole = vaddq_f32(s.value[4], s.value[4]);
+    for (int k = 0; k < 8; ++k) {
+      float32x4_t offset = vmulq_n_f32(eight, -0.5f);
+      offset = vsubq_f32(offset, vmulq_n_f32(four, 0.25f * static_cast<float>((k & 4) + 2)));
+      offset = vsubq_f32(offset, vmulq_n_f32(half, 0.5f * static_cast<float>((k & 6) + 1)));
+      vst1q_f32(level[k], vsubq_f32(offset, vmulq_n_f32(whole, static_cast<float>(k) + 0.5f)));
+      float32x4_t drop = whole;
+      if (!(k & 1)) drop = vaddq_f32(drop, half);
+      if (!(k & 3)) drop = vaddq_f32(drop, four);
+      if (!k) drop = vaddq_f32(drop, eight);
+      vst1q_f32(jump[k], vnegq_f32(drop));
+    }
+    float32x4_t slope = vaddq_f32(whole, vmulq_n_f32(half, 0.5f));
+    slope = vaddq_f32(slope, vaddq_f32(vmulq_n_f32(four, 0.25f), vmulq_n_f32(eight, 0.125f)));
+    float32x4_t over = vrecpeq_f32(s.value[0]);
+    over = vmulq_f32(over, vrecpsq_f32(s.value[0], over));
+    over = vmulq_f32(over, vrecpsq_f32(s.value[0], over));
+    vst1q_f32(inverse, over);
+    vst1q_f32(start, s.phase);
+    vst1q_s32(segments, s.segment);
+    FindPhases(s, over, phases, size);
+
+    Edge edges[4 * kLongestRun];
+    int count = 0;
+    for (int k = 0; k < 4; ++k) {
+      static constexpr int32_t kWholeBits[9] = {0,          0x3f800000, 0x40000000, 0x40400000, 0x40800000,
+                                                0x40a00000, 0x40c00000, 0x40e00000, 0x41000000};
+      const int channel = k & 1;
+      const auto bits = [&](int n) {
+        int32_t value;
+        std::memcpy(&value, &phases[n][k], sizeof value);
+        return value;
+      };
+      int segment = segments[k], at = -1;
+      float from = start[k];
+      stairs[0][channel] += level[segment][k];
+      for (;;) {
+        const auto crossed = [&](int n) {
+          return segment == 7 ? bits(n) < kWholeBits[7] : bits(n) >= kWholeBits[segment + 1];
+        };
+        int n = at + static_cast<int>((static_cast<float>(segment + 1) - from) * inverse[k]);
+        n = std::max(n, at + 1);
+        while (n < size && !crossed(n)) ++n;
+        if (n > size) n = size;
+        while (n > at + 1 && crossed(n - 1)) --n;
+        if (n >= size) break;
+        const int upcoming = (segment + 1) & 7;
+        from = phases[n][k];
+        const float t = (from - static_cast<float>(upcoming)) * inverse[k];
+        edges[count++] = {n, channel, stmlib::ThisBlepSample(t) * jump[upcoming][k],
+                          stmlib::NextBlepSample(t) * jump[upcoming][k]};
+        stairs[n][channel] += level[upcoming][k] - level[segment][k];
+        segment = upcoming;
+        at = n;
+      }
+      segments[k] = segment;
+    }
+    s.segment = vld1q_s32(segments);
+
+    float32x2_t next = vmul_f32(vadd_f32(vget_low_f32(s.next), vget_high_f32(s.next)), vget_low_f32(two));
+    float32x2_t stair = vdup_n_f32(0.0f);
+#pragma GCC unroll 4
+    for (int n = 0; n < size; ++n) {
+      const float32x4_t scaled = vmulq_f32(vld1q_f32(phases[n]), slope);
+      stair = vadd_f32(stair, vld1_f32(stairs[n]));
+      vst1_f32(pair[n], next);
+      next = vadd_f32(vadd_f32(vget_low_f32(scaled), vget_high_f32(scaled)), stair);
+    }
+    float last[2];
+    vst1_f32(last, next);
+    for (int i = 0; i < count; ++i) {
+      const Edge& e = edges[i];
+      pair[e.frame][e.channel] += e.current;
+      (e.frame + 1 < size ? pair[e.frame + 1] : last)[e.channel] += e.next;
+    }
+    s.next = vcombine_f32(vmul_n_f32(vld1_f32(last), 0.5f), vdup_n_f32(0.0f));
+#ifdef TWILL_PERF_COUNTERS
+    twill::perf::add(twill::perf::kVectorPadFrames, uint64_t(size));
+#endif
+  }
+
   __attribute__((noinline)) static bool RenderFour(const float* freq, const float* reg, float* out, float* aux,
                          size_t size, FourVoices& cache) {
     auto all = [](uint32x4_t mask) {
@@ -197,12 +333,7 @@ class StringSynthOscillator {
     auto gain4 = cache.value[2];
     auto gain2 = cache.value[3];
     auto gain1 = cache.value[4];
-    const float32x4_t registration = {
-        reg[0] + 2.0f * reg[1],
-        reg[2] - reg[1] + 2.0f * reg[3],
-        reg[4] - reg[3] + 2.0f * reg[5],
-        reg[6] - reg[5]};
-    const auto gains = vmulq_n_f32(registration, 0.25f);
+    const auto gains = MixGains(reg);
     const bool settled = cache.size == size &&
         all(vandq_u32(vceqq_f32(frequencies, cache.target_frequency),
                       vceqq_f32(gains, cache.target_gains)));

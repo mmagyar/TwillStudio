@@ -2,6 +2,7 @@
 #include <type_traits>
 #include "plaits/dsp/voice.h"
 #include "engine/Neon.h"
+#include "engine/VoiceDsp.h"
 
 namespace twill {
 struct WaveState {
@@ -11,8 +12,9 @@ struct WaveState {
   const int16_t* corners[8][4];
   bool same;
   bool blended = false, shared = false;
-  static constexpr int kWaveLength = 132;
-  alignas(16) float blend[4][kWaveLength];
+  static constexpr int kPoints = 132;
+  static constexpr int kRunBlocks = 8;
+  alignas(16) float blend[4][2 * kPoints];
 };
 }
 
@@ -56,9 +58,273 @@ struct WaveGroup : twill::WaveState {
     }
   };
 
+  static F product(F a, F b) {
+    return twill::neon::apart(vmulq_f32(a.v, b.v));
+  }
+
+  __attribute__((always_inline)) static F hermite(const float* const* wave, uint64_t near, uint64_t far, F f) {
+    const auto ab = vtrnq_f32(vld1q_f32(wave[0] + 2 * uint32_t(near)), vld1q_f32(wave[1] + 2 * uint32_t(near >> 32)));
+    const auto cd = vtrnq_f32(vld1q_f32(wave[2] + 2 * uint32_t(far)), vld1q_f32(wave[3] + 2 * uint32_t(far >> 32)));
+    const F from(vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0])));
+    const F leaving(vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1])));
+    const F to(vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0])));
+    const F arriving(vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1])));
+    const F line = to - from, bend = leaving - line, cube = bend + (arriving - line), square = cube + bend;
+    return product(product(product(cube, f) - square, f) + leaving, f) + from;
+  }
+
+  __attribute__((noinline)) void blend_waves(int count) {
+    shared = true;
+    for (int k = 1; k < count; ++k) {
+      shared &= fx[k] == fx[0] && fy[k] == fy[0] && (same || fz[k] == fz[0]);
+      for (int c = 0; c < 8; ++c) shared &= corners[c][k] == corners[c][0];
+    }
+    for (int k = 0; k < (shared ? 1 : count); ++k) {
+      const float x1 = fx[k], y1 = fy[k], z1 = same ? 0 : fz[k];
+      const float w[8] = {(1 - x1) * (1 - y1) * (1 - z1), x1 * (1 - y1) * (1 - z1), (1 - x1) * y1 * (1 - z1),
+                          x1 * y1 * (1 - z1), (1 - x1) * (1 - y1) * z1, x1 * (1 - y1) * z1, (1 - x1) * y1 * z1,
+                          x1 * y1 * z1};
+      const float32x4_t half = vdupq_n_f32(0.5f);
+      float32x4_t older = vdupq_n_f32(0), newer = older;
+      for (int at = 0; at <= kPoints; at += 4) {
+        float32x4_t sum = vdupq_n_f32(0);
+        if (at < kPoints) {
+          sum = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(corners[0][k] + at))), w[0]);
+          for (int c = 1; c < (same ? 4 : 8); ++c)
+            sum = vmlaq_n_f32(sum, vcvtq_f32_s32(vmovl_s16(vld1_s16(corners[c][k] + at))), w[c]);
+        }
+        older = newer, newer = sum;
+        if (at == 0) continue;
+        const float32x4_t value = vextq_f32(older, newer, 1);
+        const float32x4_t slope = vmulq_f32(vsubq_f32(vextq_f32(older, newer, 2), older), half);
+        const auto pairs = vzipq_f32(value, slope);
+        vst1q_f32(blend[k] + 2 * at - 8, pairs.val[0]);
+        vst1q_f32(blend[k] + 2 * at - 4, pairs.val[1]);
+      }
+    }
+    blended = true;
+  }
+
+  static constexpr int kFrames = int(kBlockSize);
+  struct alignas(16) Lanes {
+    float32x4_t prev, diff, gain, ramp, cutoff, band, low, bleed;
+    float32x4_t band_band, band_low, band_in, low_band, low_low, low_in;
+  };
+
+  __attribute__((noinline)) static F read_waves(const float* const* waves, F start, F step, float (*out)[4],
+                                                int frames) {
+    const float* const wave[4] = {waves[0], waves[1], waves[2], waves[3]};
+    const float32x4_t top = vdupq_n_f32(128.0f);
+    float32x4_t at = start.v;
+    auto locate = [&](uint64_t& ab, uint64_t& cd) __attribute__((always_inline)) {
+      at = vaddq_f32(at, step.v);
+      at = vsubq_f32(at, vreinterpretq_f32_u32(vandq_u32(vcgeq_f32(at, top), vreinterpretq_u32_f32(top))));
+      const int32x4_t whole = vcvtq_s32_f32(at);
+      const uint64x2_t pairs = vreinterpretq_u64_s32(whole);
+      ab = vgetq_lane_u64(pairs, 0), cd = vgetq_lane_u64(pairs, 1);
+      return F(vsubq_f32(at, vcvtq_f32_s32(whole)));
+    };
+    do {
+      uint64_t ab, cd, ef, gh;
+      const F first = locate(ab, cd);
+      const F second = locate(ef, gh);
+      vst1q_f32(out[0], hermite(wave, ab, cd, first).v);
+      vst1q_f32(out[1], hermite(wave, ef, gh, second).v);
+      out += 2;
+    } while (frames -= 2);
+    return at;
+  }
+
+  __attribute__((noinline)) static void smooth_edges(Lanes& s, float (*mono)[4]) {
+    float32x4_t prev = s.prev, gain = s.gain;
+    F diff = s.diff;
+    const F cutoff = s.cutoff;
+    const float32x4_t ramp = s.ramp;
+    const float* const end = mono[kFrames];
+    do {
+      const float32x4_t mix = vld1q_f32(mono[0]), next = vld1q_f32(mono[1]);
+      const F rise = vsubq_f32(mix, prev), after = vsubq_f32(next, mix);
+      gain = vaddq_f32(gain, ramp);
+      diff = diff + product(rise - diff, cutoff);
+      const F first = product(diff, gain);
+      gain = vaddq_f32(gain, ramp);
+      diff = diff + product(after - diff, cutoff);
+      prev = next;
+      vst1q_f32(mono[0], first.v);
+      vst1q_f32(mono[1], product(diff, gain).v);
+      mono += 2;
+    } while (mono[0] != end);
+    s.prev = prev, s.gain = gain, s.diff = diff.v;
+  }
+
+  __attribute__((noinline)) static F close_gate(Lanes& s, float (*mono)[4]) {
+    F band = s.band, low = s.low;
+    float32x4_t largest = vdupq_n_f32(0);
+    const F band_band = s.band_band, band_low = s.band_low, band_in = s.band_in;
+    const F low_band = s.low_band, low_low = s.low_low, low_in = s.low_in, bleed = s.bleed;
+    const float* const end = mono[kFrames];
+    do {
+      const F in = vld1q_f32(mono[0]);
+      const F band_a = product(band, band_band), band_b = product(low, band_low);
+      const F low_a = product(band, low_band), low_b = product(low, low_low);
+      const F band_c = product(in, band_in), low_c = product(in, low_in), before = low;
+      band = (band_a - band_b) + band_c;
+      low = (low_a + low_b) + low_c;
+      const F smooth = before + low;
+      const F out = smooth + product(in - smooth, bleed);
+      largest = vmaxq_f32(largest, vabsq_f32(out.v));
+      vst1q_f32(mono[0], out.v);
+      ++mono;
+    } while (mono[0] != end);
+    s.band = band.v, s.low = low.v;
+    return largest;
+  }
+
+  template <int count>
+  __attribute__((noinline)) static void spread(const float (*mono)[4], const float* gl, const float* gr,
+                                               float* const* left, float* const* right) {
+    const float32x4_t gains_left = vld1q_f32(gl), gains_right = vld1q_f32(gr);
+    const auto a = vget_low_f32(gains_left), b = vget_high_f32(gains_left);
+    const auto c = vget_low_f32(gains_right), d = vget_high_f32(gains_right);
+#pragma GCC unroll 1
+    for (int at = 0; at < kFrames; at += 4) {
+      const float32x4x4_t rows = vld4q_f32(mono[at]);
+      vst1q_f32(left[0] + at, vmulq_lane_f32(rows.val[0], a, 0));
+      vst1q_f32(right[0] + at, vmulq_lane_f32(rows.val[0], c, 0));
+      if (count > 1) {
+        vst1q_f32(left[1] + at, vmulq_lane_f32(rows.val[1], a, 1));
+        vst1q_f32(right[1] + at, vmulq_lane_f32(rows.val[1], c, 1));
+      }
+      if (count > 2) {
+        vst1q_f32(left[2] + at, vmulq_lane_f32(rows.val[2], b, 0));
+        vst1q_f32(right[2] + at, vmulq_lane_f32(rows.val[2], d, 0));
+      }
+      if (count > 3) {
+        vst1q_f32(left[3] + at, vmulq_lane_f32(rows.val[3], b, 1));
+        vst1q_f32(right[3] + at, vmulq_lane_f32(rows.val[3], d, 1));
+      }
+    }
+  }
+
+  template <int count>
+  __attribute__((noinline)) void run(Voice** voices, int grids, const float* gl, const float* gr,
+                                     float* (*left)[4], float* (*right)[4], float (*peak)[4],
+                                     twill::ToneLanes* tone) {
+    if (!blended) blend_waves(count);
+    constexpr int last = count - 1;
+    const F one = 1.0f;
+    const float* wave[4];
+    for (int k = 0; k < 4; ++k) wave[k] = blend[shared ? 0 : std::min(k, last)];
+    auto gather = [&](auto fn) { return F(fn(*voices[0]), fn(*voices[1 < last ? 1 : last]),
+                                          fn(*voices[2 < last ? 2 : last]), fn(*voices[last])); };
+    F state = gather([](Voice& v) { return v.lpg_envelope_.vactrol_state_; });
+    const F decay = gather([](Voice& v) { return v.held_.decay; });
+    const F tail = gather([](Voice& v) { return v.held_.tail; });
+    const F colour = gather([](Voice& v) { return v.held_.colour; });
+    const F colour_square = colour * colour;
+    const F keep = 1.0f - decay - tail;
+    const float period = PLAITS_SAMPLE_RATE != 48000 ? kPeriodRatio : 1.0f;
+    const F frequency_base = (0.003f + colour * 0.04f) * period, frequency_scale = 0.3f * period;
+    const F unit = held_gain * (1.0f / 32768.0f);
+    const F full = gather([](Voice& v) {
+      return v.wavetable_engine_.post_processing_settings.out_gain * -32767.0f;
+    }) * unit;
+    Lanes lanes;
+    lanes.gain = (gather([](Voice& v) { return v.out_post_processor_.lpg_.previous_gain_; }) * unit).v;
+    lanes.prev = gather([](Voice& v) { return v.wavetable_engine_.diff_out_.previous_; }).v;
+    lanes.diff = gather([](Voice& v) { return v.wavetable_engine_.diff_out_.lp_; }).v;
+    lanes.band = (gather([](Voice& v) { return v.out_post_processor_.lpg_.filter_.band_state(); }) * (1.0f / 32768.0f)).v;
+    lanes.low = (gather([](Voice& v) { return v.out_post_processor_.lpg_.filter_.low_state(); }) * (0.5f / 32768.0f)).v;
+    lanes.cutoff = held_cutoff.v;
+    constexpr int kLongest = twill::WaveState::kRunBlocks * kFrames;
+    alignas(32) float mono[kLongest][4];
+    const F p = read_waves(wave, gather([](Voice& v) { return v.wavetable_engine_.phase_; }) * 128.0f,
+                           gather([](Voice& v) { return v.wavetable_engine_.previous_f0_; }) * 128.0f, mono,
+                           grids * kFrames);
+    F frequency, bleed, g, h, loudest = 0.0f;
+    F fading = gather([](Voice& v) { return v.decay_envelope_.value_; });
+    const F fade = 1.0f - 2.0f * decay;
+    constexpr float kResonance = 1.0f / 0.4f;
+    for (int grid = 0; grid < grids; ++grid) {
+      const F square = product(state, state), falling = one - state;
+      const F fourth = product(square, square);
+      const F fall2 = product(falling, falling);
+      const F envelope = product(state, keep) + product(product(fourth, tail), state);
+      frequency = frequency_base + product(fourth, frequency_scale);
+      bleed = product(product(fall2, one - colour) + colour, colour_square);
+      state = envelope;
+      g = product(frequency, F(M_PI_F) + product(product(frequency, frequency), F(3.736e-01f * M_PI_POW_3)));
+      const F resonance = g + F(kResonance), below = one + product(g, resonance);
+      h = vrecpeq_f32(below.v);
+      h = product(h, vrecpsq_f32(below.v, h.v));
+      h = product(h, vrecpsq_f32(below.v, h.v));
+      const F gh = product(g, h), hold = one - product(gh, resonance), low_in = product(g, gh);
+      lanes.band_band = (hold + hold - one).v;
+      lanes.band_in = (gh + gh).v;
+      lanes.band_low = vaddq_f32(lanes.band_in, lanes.band_in);
+      lanes.low_band = product(g, hold).v;
+      lanes.low_in = low_in.v;
+      lanes.low_low = (one - (low_in + low_in)).v;
+      lanes.bleed = bleed.v;
+      lanes.ramp = product(product(envelope, full) - F(lanes.gain), F(1.0f / float(kBlockSize))).v;
+      float(*const frames)[4] = mono + grid * kFrames;
+      smooth_edges(lanes, frames);
+      const F largest = close_gate(lanes, frames);
+      vst1q_f32(peak[grid], largest.v);
+      loudest = vmaxq_f32(loudest.v, largest.v);
+      fading = product(fading, fade);
+    }
+    for (int k = 0; k < count; ++k) {
+      Voice& v = *voices[k];
+      auto& e = v.wavetable_engine_;
+      auto& env = v.lpg_envelope_;
+      e.phase_ = p[k] * (1.0f / 128.0f);
+      e.diff_out_.previous_ = lanes.prev[k];
+      e.diff_out_.lp_ = lanes.diff[k];
+      env.vactrol_state_ = env.gain_ = state[k];
+      env.frequency_ = frequency[k];
+      env.hf_bleed_ = bleed[k];
+      v.decay_envelope_.value_ = fading[k];
+      const auto& gains = e.post_processing_settings;
+      auto finish = [&](LowPassGate& gate, float out_gain) {
+        gate.previous_gain_ = out_gain * -32767.0f * state[k];
+        gate.filter_frequency_ = frequency[k];
+        gate.filter_.set_g_r_h(g[k], kResonance, h[k]);
+        gate.filter_.band_state() = 32768.0f * lanes.band[k];
+        gate.filter_.low_state() = 65536.0f * lanes.low[k];
+      };
+      finish(v.out_post_processor_.lpg_, gains.out_gain);
+      finish(v.aux_post_processor_.lpg_, gains.aux_gain);
+    }
+    if (loudest[0] > 1 || loudest[1] > 1 || loudest[2] > 1 || loudest[3] > 1) {
+      for (int j = 0; j < grids * kFrames; ++j)
+        vst1q_f32(mono[j], vmaxq_f32(vminq_f32(vld1q_f32(mono[j]), one.v), vnegq_f32(one.v)));
+      for (int grid = 0; grid < grids; ++grid) vst1q_f32(peak[grid], vminq_f32(vld1q_f32(peak[grid]), one.v));
+    }
+    deliver<count>(mono, grids, gl, gr, left, right, peak, tone);
+  }
+
+  template <int count>
+  static void deliver(float (*mono)[4], int grids, const float* gl, const float* gr, float* (*left)[4],
+                      float* (*right)[4], float (*peak)[4], twill::ToneLanes* tone) {
+    if (tone) {
+      tone->process(mono, grids * kFrames);
+      tone->store();
+    }
+    for (int grid = 0; grid < grids; ++grid) {
+      float(*const frames)[4] = mono + grid * kFrames;
+      if (tone) {
+        float32x4_t largest = vdupq_n_f32(0);
+        for (int j = 0; j < kFrames; ++j) largest = vmaxq_f32(largest, vabsq_f32(vld1q_f32(frames[j])));
+        vst1q_f32(peak[grid], largest);
+      }
+      spread<count>(frames, gl, gr, left[grid], right[grid]);
+    }
+  }
+
   template <int count>
   void render(Voice** voices, WaveInput* params, const float* gl, const float* gr,
-              float** left, float** right, float* peak) {
+              float* (*left)[4], float* (*right)[4], float (*peak)[4], twill::ToneLanes* tone) {
     bool hold = unmodulated;
     constexpr int last = count - 1;
     auto gather = [&](auto fn) { return F(fn(0), fn(1), fn(2), fn(last)); };
@@ -111,7 +377,6 @@ struct WaveGroup : twill::WaveState {
       float aux_gain = gains.aux_gain * -32767.0f * env.gain();
       gain_delta[k] = (gain - main[k]->previous_gain_) / float(kBlockSize);
       aux_delta[k] = (aux_gain - aux[k]->previous_gain_) / float(kBlockSize);
-      peak[k] = 0;
     }
     auto delta = [&](auto fn) { return gather([&](int i) { return fn(i) / float(kBlockSize); }); };
     F phase = gather([&](int i) { return engine[i]->phase_; });
@@ -157,44 +422,14 @@ struct WaveGroup : twill::WaveState {
       blended = false;
     }
     F samples[kBlockSize];
-    auto blend_waves = [&] {
-      shared = true;
-      for (int k = 1; k < count; ++k) {
-        shared &= fx[k] == fx[0] && fy[k] == fy[0] && (same || fz[k] == fz[0]);
-        for (int c = 0; c < 8; ++c) shared &= corners[c][k] == corners[c][0];
-      }
-      for (int k = 0; k < (shared ? 1 : count); ++k) {
-        const float x1 = fx[k], y1 = fy[k], z1 = same ? 0 : fz[k];
-        const float w[8] = {(1 - x1) * (1 - y1) * (1 - z1), x1 * (1 - y1) * (1 - z1), (1 - x1) * y1 * (1 - z1),
-                            x1 * y1 * (1 - z1), (1 - x1) * (1 - y1) * z1, x1 * (1 - y1) * z1, (1 - x1) * y1 * z1,
-                            x1 * y1 * z1};
-        for (int at = 0; at < kWaveLength; at += 4) {
-          float32x4_t sum = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(corners[0][k] + at))), w[0]);
-          for (int c = 1; c < (same ? 4 : 8); ++c)
-            sum = vmlaq_n_f32(sum, vcvtq_f32_s32(vmovl_s16(vld1_s16(corners[c][k] + at))), w[c]);
-          vst1q_f32(blend[k] + at, sum);
-        }
-      }
-      blended = true;
-    };
     auto render_blended = [&] {
-      if (!blended) blend_waves();
+      if (!blended) blend_waves(count);
       const float* wave[4];
       for (int k = 0; k < 4; ++k) wave[k] = blend[shared ? 0 : std::min(k, last)];
+      alignas(16) float mono[kBlockSize][4];
+      phase = read_waves(wave, phase * 128.0f, freq * 128.0f, mono, kFrames) * (1.0f / 128.0f);
       for (size_t j = 0; j < kBlockSize; ++j) {
-        phase = phase + freq;
-        phase = phase - phase.trunc();
-        F p = phase * 128.0f;
-        int32x4_t ii = vcvtq_s32_f32(p.v);
-        F f = p - F(vcvtq_f32_s32(ii));
-        auto ab = vtrnq_f32(vld1q_f32(wave[0] + vgetq_lane_s32(ii, 0)), vld1q_f32(wave[1] + vgetq_lane_s32(ii, 1)));
-        auto cd = vtrnq_f32(vld1q_f32(wave[2] + vgetq_lane_s32(ii, 2)), vld1q_f32(wave[3] + vgetq_lane_s32(ii, last)));
-        F xm1(vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0])));
-        F x0(vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1])));
-        F x1(vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0])));
-        F x2(vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1])));
-        F c = (x1 - xm1) * 0.5f, v = x0 - x1, w = c + v, a = w + v + (x2 - x0) * 0.5f, b = w + a;
-        F mix = ((a * f - b) * f + c) * f + x0;
+        const F mix = vld1q_f32(mono[j]);
         diff = diff + cutoff * ((mix - prev) - diff);
         prev = mix;
         samples[j] = diff * wave_gain;
@@ -303,30 +538,20 @@ struct WaveGroup : twill::WaveState {
     F gain = gather([&](int i) { return main[i]->previous_gain_; });
     F dg = gather([&](int i) { return gain_delta[i]; });
     float32x4_t largest = vdupq_n_f32(0);
-    float32x4_t slice[4];
+    alignas(16) float mono[kBlockSize][4];
     for (size_t j = 0; j < kBlockSize; ++j) {
       gain = gain + dg;
       F s = samples[j] * gain;
       F filtered = primary.run(s, g, r, h);
       F val = filtered + (s - filtered) * bleed;
       auto pcm = vqmovn_s32(vaddq_s32(vcvtq_s32_f32(val.v), vdupq_n_s32(1)));
-      F mono = vcvtq_n_f32_s32(vmovl_s16(pcm), 15);
-      largest = vmaxq_f32(largest, vabsq_f32(mono.v));
-      slice[j % 4] = mono.v;
-      if (j % 4 == 3) {
-        auto ab = vtrnq_f32(slice[0], slice[1]), cd = vtrnq_f32(slice[2], slice[3]);
-        auto store = [&](int i, float32x4_t m) {
-          vst1q_f32(left[i] + j - 3, vmulq_n_f32(m, gl[i]));
-          vst1q_f32(right[i] + j - 3, vmulq_n_f32(m, gr[i]));
-        };
-        store(0, vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0])));
-        store(1, vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1])));
-        store(2, vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0])));
-        if (count == 4) store(3, vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1])));
-      }
+      const float32x4_t out = vcvtq_n_f32_s32(vmovl_s16(pcm), 15);
+      largest = vmaxq_f32(largest, vabsq_f32(out));
+      vst1q_f32(mono[j], out);
     }
+    vst1q_f32(peak[0], largest);
+    deliver<count>(mono, 1, gl, gr, left, right, peak, tone);
     for (int k = 0; k < count; ++k) {
-      peak[k] = largest[k];
       auto& e = *engine[k];
       e.phase_ = phase[k];
       e.previous_f0_ = freq[k];

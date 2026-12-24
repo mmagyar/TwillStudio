@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -100,11 +101,9 @@ __attribute__((always_inline)) inline MacroParams params_for(const ChordsBlock& 
   return p;
 }
 
-bool identical_float(float a, float b) {
-  uint32_t x = 0, y = 0;
-  std::memcpy(&x, &a, sizeof x);
-  std::memcpy(&y, &b, sizeof y);
-  return x == y;
+bool close(float a, float b) {
+  constexpr float kLargestDifference = 1.5e-5f;
+  return std::fabs(a - b) <= kLargestDifference;
 }
 
 uint64_t digest_bytes(uint64_t hash, const void* data, size_t size) {
@@ -125,9 +124,9 @@ __attribute__((noinline, section(".perf_kernel"))) void render_main(
     MacroParams param_storage[kChordsVoices];
     MacroParams* params[kChordsVoices];
     PlaitsVoice* synth[kChordsVoices];
-    float gl[kChordsVoices], gr[kChordsVoices], peak[kChordsVoices];
-    float* left[kChordsVoices];
-    float* right[kChordsVoices];
+    float gl[4] = {}, gr[4] = {}, peak[4];
+    float* left[4];
+    float* right[4];
     for (int v = 0; v < kChordsVoices; ++v) {
       param_storage[v] = params_for(block, v);
       params[v] = &param_storage[v];
@@ -137,8 +136,8 @@ __attribute__((noinline, section(".perf_kernel"))) void render_main(
       left[v] = &g_main[v][0][b * kChordsBlock];
       right[v] = &g_main[v][1][b * kChordsBlock];
     }
-    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, left, right, peak,
-                              (block.flags & kChordsNewSpan) == 0);
+    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, &left, &right, &peak,
+                              (block.flags & kChordsNewSpan) == 0, nullptr);
   }
 }
 
@@ -166,9 +165,9 @@ extern "C" int guest_main() {
     MacroParams param_storage[kChordsVoices];
     MacroParams* params[kChordsVoices];
     PlaitsVoice* synth[kChordsVoices];
-    float gl[kChordsVoices], gr[kChordsVoices], peak[kChordsVoices];
-    float* left[kChordsVoices];
-    float* right[kChordsVoices];
+    float gl[4] = {}, gr[4] = {}, peak[4];
+    float* left[4];
+    float* right[4];
     const int offset = (b - kChordsMainBlocks) * kChordsBlock;
     for (int v = 0; v < kChordsVoices; ++v) {
       param_storage[v] = params_for(block, v);
@@ -179,8 +178,8 @@ extern "C" int guest_main() {
       left[v] = &g_cont[v][0][offset];
       right[v] = &g_cont[v][1][offset];
     }
-    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, left, right, peak,
-                              (block.flags & kChordsNewSpan) == 0);
+    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, &left, &right, &peak,
+                              (block.flags & kChordsNewSpan) == 0, nullptr);
   }
 
   PlaitsVoice* scalar[kChordsVoices];
@@ -202,7 +201,7 @@ extern "C" int guest_main() {
       for (int i = 0; i < kChordsBlock; ++i) {
         const float l = out[i] * block.gl[v];
         const float r = out[i] * block.gr[v];
-        if (!identical_float(l, expected_l[i]) || !identical_float(r, expected_r[i])) {
+        if (!close(l, expected_l[i]) || !close(r, expected_r[i])) {
           semihost_write0("chords_error=scalar_mismatch\n");
           return 1;
         }

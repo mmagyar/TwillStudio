@@ -127,6 +127,12 @@ class ChannelPostProcessor {
     }
   }
 
+#ifdef TWILL_VITA_NEON
+  void Shape(float gain, float frequency, float bleed, float* x, int size) {
+    lpg_.Shape(gain, frequency, bleed, x, size);
+  }
+#endif
+
   void Process(
       float gain,
       bool bypass_lpg,
@@ -225,6 +231,7 @@ class Voice {
   }
   // Twill Studio: the chiptune engine, to restart its arpeggio at each note.
   ChiptuneEngine& chiptune_engine() { return chiptune_engine_; }
+  void SilenceStrings() { string_engine_.Silence(); }
   float loudest_gate_gain() const { return lpg_envelope_.loudest_gain(); }
 
   void Render(
@@ -250,6 +257,31 @@ class Voice {
     out_post_processor_.LimitStrings(string_engine_.post_processing_settings.out_gain, samples, blocks * kBlockSize);
     const float* last = samples + (blocks - 1) * kBlockSize;
     for (int i = 0; i < kBlockSize; ++i) out_buffer_[i] = last[i];
+    return true;
+  }
+  bool TriggerSettled(float trigger) const {
+    return !lpg_envelope_.rising() && trigger_state_ == (trigger > 0.3f) &&
+           std::all_of(trigger_delay_line_, trigger_delay_line_ + kMaxTriggerDelay,
+                       [&](float x) { return x == trigger; });
+  }
+  bool RunGated(float trigger, float* samples, int blocks) {
+    if (!TriggerSettled(trigger)) return false;
+    const int size = blocks * static_cast<int>(kBlockSize);
+    const bool ran = previous_engine_index_ == 6 ? string_machine_engine_.Run(held_.params, samples, size)
+        : previous_engine_index_ == 8 && virtual_analog_engine_.Run(held_.params, samples, size);
+    if (!ran) return false;
+    const float gain = engines_.get(previous_engine_index_)->post_processing_settings.out_gain * -32767.0f;
+    for (int i = 0; i < blocks; ++i) {
+      decay_envelope_.Process(held_.decay * 2.0f);
+      lpg_envelope_.ProcessPing(held_.attack, held_.decay, held_.tail, held_.colour);
+      out_post_processor_.Shape(gain * lpg_envelope_.gain(), lpg_envelope_.frequency(), lpg_envelope_.hf_bleed(),
+                                samples + i * kBlockSize, static_cast<int>(kBlockSize));
+    }
+    const float32x4_t scale = vdupq_n_f32(1.0f / 32768.0f), one = vdupq_n_f32(1.0f);
+    for (int i = 0; i < size; i += 4) {
+      const float32x4_t x = vmulq_f32(vld1q_f32(samples + i), scale);
+      vst1q_f32(samples + i, vmaxq_f32(vminq_f32(x, one), vnegq_f32(one)));
+    }
     return true;
   }
 #endif

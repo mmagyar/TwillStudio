@@ -43,6 +43,7 @@ class StringEngine : public Engine {
   
   virtual void Init(stmlib::BufferAllocator* allocator);
   virtual void Reset();
+  void Silence();
   virtual void LoadUserData(const uint8_t* user_data) { }
   virtual void Render(const EngineParameters& parameters,
       float* out,
@@ -58,12 +59,16 @@ class StringEngine : public Engine {
 
  private:
 #ifdef TWILL_VITA_NEON
+  bool Silent(int string) const { return f0_[string] == 0.0f && voice_[string].unexcited_; }
   template <int count>
+  static void RunSteady(struct SteadyString* strings, const float (*input)[kRunBlocks * 12], float* out, int size,
+                        bool add);
   bool Steady(const EngineParameters& p, float* out, int blocks);
 #endif
   StringVoice voice_[kNumStrings];
 
   float f0_[kNumStrings];
+  bool stale_[kNumStrings];
   float last_note_;
   DelayLine<float, 16> f0_delay_;
   int active_string_;

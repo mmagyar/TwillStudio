@@ -569,6 +569,7 @@ function writeKernelManifest(kernel: string, manifest: string, cpus: string | nu
   const symbols = mustDocker(["arm-linux-gnueabihf-nm", elf], `read ${kernel} symbols`, { cpus });
   let start = "";
   let end = "";
+  let begin = "";
   let stop = "";
   const guardStarts = new Map<string, string>();
   const guardEnds = new Map<string, string>();
@@ -577,7 +578,8 @@ function writeKernelManifest(kernel: string, manifest: string, cpus: string | nu
     if (parts.length !== 3) continue;
     if (parts[2] === `__${region}_start`) start = parts[0];
     if (parts[2] === `__${region}_end`) end = parts[0];
-    if (["pad_measured", "chords_measured", "sampler_measured"].includes(parts[2])) stop = parts[0];
+    if (parts[2] === "pluck_begins") begin = parts[0];
+    if (["pad_measured", "chords_measured", "sampler_measured", "pluck_measured"].includes(parts[2])) stop = parts[0];
     const guard = parts[2].match(/^__guard_(\w+)_(start|end)$/);
     if (guard) (guard[2] === "start" ? guardStarts : guardEnds).set(guard[1], parts[0]);
   }
@@ -586,8 +588,8 @@ function writeKernelManifest(kernel: string, manifest: string, cpus: string | nu
   const samplerMix = kernel.startsWith("sampler-mix/");
   if (samplerMix && (guardStarts.size !== 3 || guardEnds.size !== 3))
     throw new Infra(`${kernel}: missing guard regions`);
-  const needsStop = kernel.startsWith("pad/") || kernel.startsWith("chords/") || samplerMix;
-  if (!(endAddress > startAddress) || (needsStop && !stop))
+  const needsStop = kernel.startsWith("pad/") || kernel.startsWith("chords/") || kernel === "pluck/pluck" || samplerMix;
+  if (!(endAddress > startAddress) || (needsStop && !stop) || (kernel === "pluck/pluck" && !begin))
     throw new Infra(`${kernel}: missing or invalid kernel measurement boundaries`);
   const disassembly = mustDocker(
     ["arm-linux-gnueabihf-objdump", "-d", `--section=.${region}`, elf],
@@ -611,7 +613,9 @@ function writeKernelManifest(kernel: string, manifest: string, cpus: string | nu
     hostPath(`${guestDir}/${manifest}.txt`),
     [
       `elf=${containerPath(elf)}`,
-      kernel === "pluck/pluck" ? `engine_elf=${containerPath(`${guestDir}/pluck/engine.elf`)}` : `stop=0x${stop}`,
+      `stop=0x${stop}`,
+      ...(begin ? [`begin=0x${begin}`] : []),
+      ...(kernel === "pluck/pluck" ? [`engine_elf=${containerPath(`${guestDir}/pluck/engine.elf`)}`] : []),
       `plugin=${containerPath(`${guestDir}/insn_plugin.so`)}`,
       `start=0x${start}`,
       `end=0x${end}`,
@@ -1352,17 +1356,17 @@ async function commandSelfcheck(cpus: string | null) {
         {
           field: "counters.demo_ticks",
           expected: reference.limits.demo_ticks,
-          actual: 1527514,
+          actual: 1399521,
         },
         {
           field: "counters.demo_batch_max_ticks",
           expected: reference.limits.demo_batch_max_ticks,
-          actual: 4335,
+          actual: 3995,
         },
         {
           field: "counters.demo_claims",
           expected: reference.limits.demo_claims,
-          actual: 9034,
+          actual: 8901,
         },
         { field: "output_digest", expected: reference.output_digest, differs: true },
       ],
@@ -1504,7 +1508,7 @@ async function commandSelfcheck(cpus: string | null) {
           field: "case",
           expected: "a completed measurement",
           actual:
-            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=0 channel=0 scalar=0x00000000 vector=0x00000001 differences=1",
+            "twill_perf: audio-equivalence: mismatch fixture=sampler-loop frame=0 channel=0 scalar=0x00000000 vector=0x00000001 differences=1",
         },
       ],
     },
@@ -1518,7 +1522,7 @@ async function commandSelfcheck(cpus: string | null) {
           field: "case",
           expected: "a completed measurement",
           actual:
-            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=4096 channel=1 scalar=0xbc480cca vector=0xbc480ccb differences=1",
+            "twill_perf: audio-equivalence: mismatch fixture=sampler-loop frame=4096 channel=1 scalar=0xbe96af0a vector=0xbe96af0b differences=1",
         },
       ],
     },
@@ -1532,7 +1536,21 @@ async function commandSelfcheck(cpus: string | null) {
           field: "case",
           expected: "a completed measurement",
           actual:
-            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=5119 channel=0 scalar=0xba18021b vector=0xba18021a differences=1",
+            "twill_perf: audio-equivalence: mismatch fixture=sampler-loop frame=5119 channel=0 scalar=0x39fd766d vector=0x39fd766c differences=1",
+        },
+      ],
+    },
+    {
+      name: "audio-equiv-altered-pluck",
+      rank: "18",
+      caseId: "audio-equivalence",
+      inject: "altered-pluck",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual:
+            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=0 channel=0 scalar=0x00000000 vector=0x3a83126f differences=1",
         },
       ],
     },
@@ -1550,8 +1568,9 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     ...[
-      ["altered-callback", "mismatch rate=48000 helpers=2 scene=automated callback=41"],
-      ["missing-callback", "short run rate=48000 helpers=2 scene=automated callbacks=41 of 42"],
+      ["altered-callback", "mismatch rate=48000 helpers=2 scene=rising-send callback=41"],
+      ["altered-value", "difference 1.0e-02 rate=48000 helpers=2 scene=rising-send callback=41"],
+      ["missing-callback", "short run rate=48000 helpers=2 scene=rising-send callbacks=41 of 42"],
       ["empty-run", "short run rate=48000 helpers=2 scene=steady callbacks=0 of 42"],
       ["serial-render", "wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0"],
     ].map(([inject, message]): Control => ({

@@ -5414,6 +5414,40 @@ void test_ui_project_tempo() {
   CHECK(ui.app.project().tempo == tempo + 11);
 }
 
+void test_reused_pluck_starts_silent() {
+  twill::MacroParams p;
+  p.engine = 19;
+  p.morph = 0.8f;
+  p.decay = 0.8f;
+  const auto peaks = [&](twill::PlaitsVoice& v) {
+    p.note = 64;
+    v.note_on();
+    std::vector<float> result;
+    for (int block = 0; block < 10; ++block) {
+      float out[twill::PlaitsVoice::kBlockSize], peak = 0;
+      v.render_main(p, out);
+      for (const float x : out) peak = std::max(peak, std::fabs(x));
+      result.push_back(peak);
+    }
+    return result;
+  };
+  twill::PlaitsVoice fresh, reused;
+  fresh.seed_random(1);
+  reused.seed_random(1);
+  for (const float note : {45.0f, 52.0f, 57.0f}) {
+    p.note = note;
+    reused.note_on();
+    float out[twill::PlaitsVoice::kBlockSize];
+    for (int block = 0; block < 200; ++block) reused.render_main(p, out);
+  }
+  reused.silence_strings();
+  const std::vector<float> expected = peaks(fresh), actual = peaks(reused);
+  size_t block = 0;
+  for (; block < expected.size() && expected[block] < 0.001f; ++block)
+    CHECK_MSG(actual[block] < 0.001f, "block %d before the attack peaks at %.4f", int(block), actual[block]);
+  CHECK(block > 0 && block < expected.size());
+}
+
 // The chiptune engine arpeggiates a held note at the set rate, and every note starts on its own
 // pitch (the engine alone steps on from wherever the last note left it).
 void test_chiptune_arpeggio() {
@@ -8979,6 +9013,7 @@ int main(int argc, char** argv) {
   }
   const TestCase tests[] = {
       {"timing_at_120", test_timing_at_120},
+      {"reused_pluck_starts_silent", test_reused_pluck_starts_silent},
       {"chiptune_arpeggio", test_chiptune_arpeggio},
       {"performance_benchmark", test_performance_benchmark},
       {"benchmark_calibration", test_benchmark_calibration},

@@ -50,6 +50,9 @@ class VirtualAnalogEngine : public Engine {
       float* aux,
       size_t size,
       bool* already_enveloped);
+#ifdef TWILL_VITA_NEON
+  bool Run(const EngineParameters& parameters, float* out, int size);
+#endif
   
  private:
   float ComputeDetuning(float detune) const;
@@ -70,7 +73,7 @@ class VirtualAnalogEngine : public Engine {
     float shape = 0, pw = 0, square_pw = 0, square_sync_ratio = 0, square_gain = 0;
     float saw_pw = 0, saw_shape = 0, saw_gain = 0, square_sync_f = 0;
     float square_gain_scaled = 0, saw_gain_scaled = 0;
-    bool valid = false;
+    bool valid = false, steady = false;
   };
   Cached cache_;
   

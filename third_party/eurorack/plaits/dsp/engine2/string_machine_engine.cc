@@ -52,7 +52,7 @@ void StringMachineEngine::Init(BufferAllocator* allocator) {
   timbre_lp_ = 0.0f;
   svf_[0].Init();
   svf_[1].Init();
-  ensemble_.Init(allocator->Allocate<Ensemble::E::T>(1024));
+  ensemble_.Init(allocator->Allocate<Ensemble::E::T>(Ensemble::kBufferSize));
 }
 
 void StringMachineEngine::Reset() {
@@ -170,7 +170,9 @@ void StringMachineEngine::Render(
 
   // Mixdown.
 #ifdef TWILL_VITA_NEON
-  NaiveSvf::LowPassPair(svf_, out, aux, size, 0.66f, 0.33f);
+  float pair[Ensemble::kLongestRun][2];
+  for (size_t i = 0; i < size; ++i) pair[i][0] = out[i], pair[i][1] = aux[i];
+  NaiveSvf::LowPassPair(svf_, pair, static_cast<int>(size), 0.66f, 0.33f);
 #else
   for (size_t i = 0; i < size; ++i) {
     const float l = svf_[0].Process<FILTER_MODE_LOW_PASS>(out[i]);
@@ -185,7 +187,29 @@ void StringMachineEngine::Render(
   const float depth = 0.35f + 0.65f * parameters.timbre;
   ensemble_.set_amount(amount);
   ensemble_.set_depth(depth);
+#ifdef TWILL_VITA_NEON
+  ensemble_.ProcessPair(pair, out, aux, static_cast<int>(size));
+#else
   ensemble_.Process(out, aux, size);
+#endif
 }
+
+#ifdef TWILL_VITA_NEON
+bool StringMachineEngine::Run(const EngineParameters& p, float* out, int size) {
+  const float glide = ScaleCoefficient(0.1f);
+  if (!cache_valid_ || p.note != cached_note_ || p.harmonics != cached_harmonics_param_ ||
+      p.timbre != cached_timbre_param_ || morph_lp_ != cached_morph_lp_ ||
+      morph_lp_ + glide * (p.morph - morph_lp_) != morph_lp_ ||
+      !StringSynthOscillator::Settled(cached_tones_, cached_registration_, oscillators_))
+    return false;
+  float pair[Ensemble::kLongestRun][2];
+  StringSynthOscillator::RenderRamps(oscillators_, pair, size);
+  NaiveSvf::LowPassPair(svf_, pair, size, 0.66f, 0.33f);
+  ensemble_.set_amount(fabsf(p.timbre - 0.5f) * 2.0f);
+  ensemble_.set_depth(0.35f + 0.65f * p.timbre);
+  ensemble_.ProcessPair(pair, out, nullptr, size);
+  return true;
+}
+#endif
 
 }  // namespace plaits

@@ -12,6 +12,7 @@ namespace twill {
 
 class PluckGridBatch;
 struct WaveState;
+class ToneLanes;
 template <int Rate>
 struct PlaitsDsp;
 
@@ -90,6 +91,7 @@ class PlaitsVoice {
   bool aligned() const { return block_pos_ == kBlockSize; }
   void realign() { block_pos_ = kBlockSize; }
   float loudest_gate_gain() const;
+  void silence_strings();
   void render_main(const MacroParams& p, float* out) { render_span(p, out, false); }
   void render(const MacroParams& p, float* out, float* aux, int frames);
 
@@ -103,9 +105,11 @@ class PlaitsVoice {
   bool strings_ready(const MacroParams& p) const;
   bool run_strings(float* dst, int blocks);
   int string_reject_reason();
+  static constexpr int kWaveBlocks = 8;
+  static bool run_group(WaveState& waves, PlaitsVoice** voices, int count, int grids, const float* gl, const float* gr,
+                        float* (*left)[4], float* (*right)[4], float (*peak)[4], ToneLanes* tone);
   static void render_group(WaveState& waves,PlaitsVoice** voices, MacroParams** params,
-                           int count, float* gl, float* gr, float** left, float** right,
-                           float* peak, bool repeat);
+                           int count, float* gl, float* gr, float* (*left)[4], float* (*right)[4], float (*peak)[4], bool repeat, ToneLanes* tone);
 #endif
   void render_block(const MacroParams& p, bool with_aux);
 

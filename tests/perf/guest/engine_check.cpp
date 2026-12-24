@@ -129,6 +129,8 @@ bool has_variation(const float* values, int count) {
   return false;
 }
 
+constexpr float kLargestPluckDifference = 1e-4f;
+
 int engine_grouped_check() {
   Engine* engine = make_engine(0, 0.5f);
   twill::perf::reset();
@@ -156,7 +158,7 @@ int engine_grouped_check() {
   });
   if (n != 192) return 8;
   for (int i = 0; i < 192; ++i) {
-    if (g_out[2 * i] != g_ref[i]) return 9;
+    if (!(std::fabs(g_out[2 * i] - g_ref[i]) <= kLargestPluckDifference)) return 9;
     if (g_out[2 * i + 1] != 0.0f) return 10;
   }
   if (!has_variation(g_ref, 192)) return 11;

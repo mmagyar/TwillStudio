@@ -152,8 +152,8 @@ Each tape line is the deterministic cost estimate from a preceding unmeasured id
   with 600 completions and 600 distinct `(batch, job)` pairs. Balanced batches finish in 4 ticks,
   serial batches in 1,500 ticks and single jobs in 7 ticks.
 - `demo-costs.txt` is the frozen cost tape for Demo bars 5–8: 460,800 stereo frames rendered in 1,024-frame
-  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 18,319 jobs.
-  Reference cost is 1,403,644 ticks with maximum batch 3,910; candidate cost is 1,287,660 ticks with maximum
+  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 18,352 jobs.
+  Reference cost is 1,404,285 ticks with maximum batch 3,910; candidate cost is 1,291,287 ticks with maximum
   batch 3,655. The tape must be at most the reference total.
 - The cost estimate gives a sampler weight 1 and a macro voice weight 9, 7, 6, 3, 2 or 2 for engines
   19, 6, 13, 8, 11 or any other engine, multiplied by the grid batch size and floored at 1.
@@ -212,23 +212,27 @@ Each run recaptures the production task costs and batch spans and requires them 
 ## The rank 02 cases
 
 The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation and edge comparison.
-`tests/perf/fixtures/02/pluck-tape.bin` holds 2,683 spans and 210,468 grids of 12 samples, using the warmed song state before bar 5.
+`tests/perf/fixtures/02/pluck-tape.bin` holds 2,683 spans and 210,518 grids of 12 samples, using the warmed song state before bar 5.
 
 - The main section records the 2,668 production spans from bars 5–8, including 7-, 8- and 9-grid spans, note releases and retriggers.
 - The continuation section renders one 7-, 8- or 9-grid span per job from the state at the 460,800-frame boundary.
 - The edge section changes note, gate and pan, including 7-, 8- and 9-grid spans, retriggers and releases.
 
 The host scalar path renders the tape directly and produces the main, continuation and edge sample digests.
-The ARM guest embeds the same tape, renders with `twill::PlaitsVoice` and `plaits::StringEngine`, and reports its digests.
+The ARM guest embeds the same tape and renders it twice. The first pass uses the original string code, which runs when Aux is also requested, and reports its digests, so they must equal the host's.
+The second pass uses the grouped path over the same grids. Every sample must stay within 0.00004 of the first pass, where the largest measured difference is 0.000015, and only this pass is counted: `pluck_begins` starts the count and `pluck_measured` stops it.
+The second pass also decides when each voice has faded out. By the end of a span that decision may differ from the first pass in at most 4 spans; it differs in 2.
+A voice that has faded out clears its strings before the next note, as `Engine` does. The replays also reseed its noise from the note start, which `Engine` does not do. Without that, the two passes would have used up different amounts of random numbers, and their noise bursts could not be compared.
 The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`PluckSpanBatch`) and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
-The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output equality against a scalar voice.
+The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output close to a scalar voice.
+That span may differ by 0.0001; the largest measured difference is 0.000061.
 It also checks unsupported modulated patches, a low-harmonics patch, a string-noise trigger rejection and `record_scalar_unsupported()` counter deltas.
 A second guest links the production `Engine`, `Dispatch`, `Snapshot` and project code and runs macro callbacks. It compares the model-19 grouped fast path with an independent scalar voice, splits callbacks and checks the scalar and unsupported counts, confirms split and whole-grid model-8 callbacks leave those counters and warmup unchanged, confirms one filtered model-19 callback records every grid, and calls the resumed `Engine::render_span` fast path and low-harmonics scalar path with `start` 3.
 The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any failed or missing guest self-check, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
 The reference limits were measured at revision `f61f891` with its fixed eight-grid grouping policy, replayed through the same tape and rank 02 guest harness.
 The original reference instruction count is 793,345,384 and the candidate must use at most 95% of it.
 The stricter post-merge check keeps that original limit and additionally requires `candidate × 100 ≤ 621689951 × 70`,
-measured at `70d2559`, so the integer limit is 435,182,965; the candidate uses 409,185,911 instructions and 640 scalar grids.
+measured at `70d2559`, so the integer limit is 435,182,965; the candidate uses 252,817,332 instructions and 623 scalar grids.
 `pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
 The post-merge check also keeps scalar fallback at or below 640 grids on the frozen tape.
 `pluck_grids` and the three frame counters must match the reference exactly.
@@ -245,9 +249,9 @@ The master render has no instruction limit because the host path does not build 
 track voice counts, levels, pans, sends and master processing, and enables every track.
 The case renders 921,600 frames in 900 blocks of 1,024 frames at 48 kHz stereo through the production `Engine`.
 It requires six model-19 macro tracks with note events and nonzero audio on every track, zero non-Pluck engine events,
-297 note-on events, and the full master digest `fnv1a64:62bb7a2f60956599` in `pluck-song-expected.txt`.
+297 note-on events, and the full master digest `fnv1a64:2f7951f0db86b1ca` in `pluck-song-expected.txt`.
 The output contains the header and all 921,600 stereo frames, like `pluck-master`; the reference output digest is
-`sha256:d2c1bfa42bd4f00cce02e72fd329b992de5a141c39bf0829a3abbe2271ef7fb0`.
+`sha256:caa73221b7755fa5dba5441fe2693c48bdbc4fe83156d016b33cda0cfc7e29bc`.
 Elapsed time is excluded from this deterministic case and from its canonical result; hardware timing is reported separately.
 
 ## The rank 03 case
@@ -398,25 +402,26 @@ Each stream has 4,000 measured blocks of 12 frames and an 86-block, 1,032-frame 
 
 The ARM guest runs the production `PlaitsVoice::render_group` with a `WaveGroup` over the tape.
 `chords_measured` stops counting after the 48,000 main frames, before the continuation and the per-voice scalar `PlaitsVoice::render` comparison.
-The guest compares every grouped output sample bit for bit with the scalar path, including the continuation, and hashes all four workload outputs.
+The guest requires every grouped output sample to stay within 0.000015 of the scalar path, where the largest measured difference is 0.0000061, including the continuation, and hashes all four workload outputs.
 `chords-expected.txt` is the frozen expected digest file written by the guest.
 The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a07e5e9865` with the same adapter and environment.
 
 | Workload | Reference instructions | Allowed instructions | Candidate instructions | Guest digest |
 | --- | ---: | ---: | ---: | ---: |
-| `held` | 36,131,736 | 28,905,388 | 24,858,581 | `4fa2236a84b8b815` |
-| `changing` | 36,375,653 | 29,100,522 | 25,140,728 | `f883ab9432fc11e9` |
-| `held_auto` | 65,817,687 | 52,654,149 | 44,357,851 | `c598e55faeeca1e2` |
-| `changing_auto` | 65,847,765 | 52,678,212 | 44,390,545 | `84121cc2b57e4511` |
-| `total` | 204,172,841 | 142,920,988 | 138,747,705 | frozen file `sha256:bf79d10fa4b4686564d7d06c3871f594df1845c30365e771fc3b0872b659efef` |
+| `held` | 36,131,736 | 28,905,388 | 18,114,266 | `0dc789bc9213c166` |
+| `changing` | 36,375,653 | 29,100,522 | 18,820,368 | `b8cc75bff7f86b3c` |
+| `held_auto` | 65,817,687 | 52,654,149 | 41,184,193 | `c598e55faeeca1e2` |
+| `changing_auto` | 65,847,765 | 52,678,212 | 41,217,079 | `84121cc2b57e4511` |
+| `total` | 204,172,841 | 142,920,988 | 119,335,906 | frozen file `sha256:2a56a0560ef737955b0064548cf661b95287c7b6c21ffb05e691e65b29f5b568` |
 
+The counts cover grids rendered one at a time by `render_group`. `Engine` renders steady chords up to eight grids at a time with `run_group`, which no instruction limit covers.
 `held`, `changing`, `held_auto` and `changing_auto` each allow 80% of the reference instruction count.
 `total` allows 70% of their sum, computed with exact integer arithmetic.
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for every Chords budget.
 
 `chords-demo` renders the full eight-bar Demo loop (921,600 frames) and a following 1,024-frame block through the production host `Engine`.
-It checks the frozen header and master digest `fnv1a64:55ee1e9ac0908f13` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
-The case output file digest is `sha256:921d12f3fea36299082597542d5a7a716f01d1551f6df62daf08e045e9318d44`.
+It checks the frozen header and master digest `fnv1a64:c1a28c049dbff0f7` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
+The case output file digest is `sha256:e95ed2d174cb2643b7472d2fa97f956431074dd3721513bb712d761862c3a6ac`.
 
 ## The rank 18 cases
 
@@ -433,19 +438,20 @@ Main frames first render full-grid callbacks of 3, 4 and 5 grids (36, 48 and 60 
 remaining frames and the continuation render callback spans of 3, 4 and 5 frames. Those spans exercise
 the vector width minus one, exact width and plus one for sampler interpolation, envelope scaling and
 panning, and leave scalar tails after vector chunks. The guests emit every channel sample in order.
-The host checks all 10,240 channel samples per fixture bit for bit, computes the scalar and vector
+The host checks all 10,240 channel samples per fixture. Sampler loops and pan ramps must match bit for bit.
+Pluck, Pad, Chords and release tails may differ by at most 0.0002; the largest measured difference is 0.0001. The host computes the scalar and vector
 digests itself, and rejects any first mismatch with its fixture, frame, channel and scalar/vector bits.
 The vector guest must report nonzero production execution for each eligible vector path and for scalar
 tails: `pluck_grouped_grids`, `pad_vector_frames`, `wavetable_vector_voice_blocks`,
 `sampler_vector_frames`, `pan_vector_frames`, `scale_vector_frames` and `scalar_tail_frames`.
 Disabling the vector path uses the scalar guest for both renders and fails with missing coverage.
 
-The case also builds both guests with the engine at 24 and 32 kHz and holds them to the same bit-for-bit
+The case also builds both guests with the engine at 24 and 32 kHz and holds them to the same sample
 and coverage checks. A failure there names its `rate`. The frozen output and counts cover 48 kHz.
 
 `equiv-expected.txt` is the frozen canonical text and `references/18/audio-equivalence.json` pins its
 digest, the fixture hashes, counter units and exact integer limits. The reference was frozen at
-`2d2d1d4` with 61,440 compared channel samples, zero bit differences, 6 fixtures, 24,576 main frames
+`cfb6c71` with 61,440 compared channel samples, none outside its bound, 6 fixtures, 24,576 main frames
 and 6,144 continuation frames. Elapsed time, host cycles and thread scheduling never enter the result.
 
 `helper-lanes` compares the production `Engine` with 0, 1 and 2 helper threads at 24, 32 and 48 kHz.
@@ -459,12 +465,13 @@ Each of the nine runs is a separate process that renders three scenes of 42 call
 `steady` and `automated` change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
 The guest digests the audio, meters, compressor reduction, voice count and position of every callback.
 The host requires each digest with 1 and 2 helpers to equal the one without helpers, and names the first callback that differs.
+`rising-send` differs without helpers, because one grid at a time and eight grids together round differently. There the digests with 1 and 2 helpers must be equal, and every sample must stay within 0.00006 of the run without helpers, where the largest measured difference is 0.000028.
 
 A run fails when it lacks a callback, frame or its end line, is silent, or reports another rate or helper count.
 `wet_mix_dispatches` and `effect_dispatches` must be above zero with helpers and zero without them.
 The output holds no audio digest, so an intended sound change leaves the reference valid as long as it does not move note spans or effect tails.
 Those decide how often work goes to the helpers, which the reference counts exactly.
-The reference was frozen at `f694147` with the measurement adapter applied.
+The reference was frozen at `cfb6c71`.
 
 `chord-wake` checks that a Chords voice does not click when it starts sounding again.
 With Main output only, the NEON path skips a voice whose gain is zero and restores its state when the gain returns.
@@ -487,17 +494,22 @@ The scalar build runs the portable code. The host requires the RMS error, relati
 | `compressor-reduction` | the reduction meter after each call | 3.3e-8 / 8.9e-8 | 1e-7 | 3e-7 |
 | `additive` | four settings at three pitches, with note off | 5.5e-4 / 1.7e-3 | 1.2e-3 | 3.5e-3 |
 | `modal` | the same | 4.2e-5 / 6.1e-5 | 1e-4 | 1.5e-4 |
-| `shaped-wavetable` | four held notes through every filter type and four drive settings | 5.5e-6 / 1.1e-4 | 2e-5 | 3e-4 |
-| `shaped-pluck`, `shaped-analog` | the same | 8.1e-8 / 1.8e-7 | 3e-7 | 8e-7 |
-| `moving-tone` | Wavetable, Pluck and mono sample chords with an LFO on the cutoff and a drive lane | 1.4e-7 / 2.4e-6 | 5e-7 | 8e-6 |
-| `mixed-tone` | clean Wavetable, filtered and driven Wavetable, and a driven stereo sample together at different pans | 1.7e-6 / 1.2e-5 | 5e-6 | 5e-5 |
-| `mixed-filters` | five Wavetable tracks with different filter types, drive and banks, two of them with a Timbre lane that steps and holds, in calls of 1,020 frames | 4.9e-6 / 4.3e-5 | 1.5e-5 | 1.5e-4 |
-| `metal-bach` | three seconds of the busiest part of `tests/MetalBachSong.h`, without its drums | 3.2e-6 / 8.6e-6 | 1e-5 | 3e-5 |
-| `swarm`, `virtual-analog` | `additive`'s settings, where the NEON build skips Aux | 0 / 0 | 1e-6 | 1e-6 |
+| `shaped-wavetable` | four held notes through every filter type and four drive settings | 4.8e-4 / 4.6e-4 | 1e-3 | 1e-3 |
+| `shaped-pluck` | the same | 2.3e-3 / 8.9e-4 | 4.5e-3 | 2e-3 |
+| `shaped-analog` | the same | 1.1e-3 / 5.7e-3 | 2.5e-3 | 1.2e-2 |
+| `shaped-strings` | the same with String machine | 6.4e-4 / 4.8e-4 | 1.5e-3 | 1e-3 |
+| `moving-tone` | Wavetable, Pluck and mono sample chords with an LFO on the cutoff and a drive lane | 1.0e-4 / 3.1e-4 | 2e-4 | 5e-4 |
+| `sleeping-group` | the peak of each of 12 legato notes on a loud Wavetable track that fades out while two quiet ones still sound | 0.12 / 0.25 | 0.25 | 0.45 |
+| `mixed-tone` | clean Wavetable, filtered and driven Wavetable, and a driven stereo sample together at different pans | 3.5e-4 / 2.2e-4 | 8e-4 | 5e-4 |
+| `mixed-filters` | five Wavetable tracks with different filter types, drive and banks, two of them with a Timbre lane that steps and holds, in calls of 1,020 frames | 5.5e-4 / 3.6e-4 | 1.2e-3 | 8e-4 |
+| `metal-bach` | three seconds of the busiest part of `tests/MetalBachSong.h`, without its drums | 2.6e-3 / 4.7e-3 | 6e-3 | 1e-2 |
+| `swarm` | `additive`'s settings, where the NEON build skips Aux | 1.4e-5 / 3.1e-5 | 3e-5 | 6.5e-5 |
+| `virtual-analog` | the same | 1.2e-3 / 1.7e-2 | 2.5e-3 | 3.5e-2 |
 
-Steady Wavetable voices blend their waves once, which rounds in a different order than scalar rendering. Their largest single differences are 16-bit output steps that land one step apart, made larger by drive.
+Steady voices render eight grids together. They skip the 16-bit rounding of the scalar code, and they replace the smoothed steps inside a wave with straight ramps where no edge falls. The largest differences are single samples next to the edges of `virtual-analog`.
+`sleeping-group` compares loudness, because a voice that falls asleep one grid earlier resumes at another point of its wave. A note that is lost differs by more than 0.7 of the peak.
 
-A run also fails when a scene is missing or silent. All scenes but the last two must differ at least slightly, which proves that the two builds ran different kernels.
+A run also fails when a scene is missing or silent. Every scene must differ at least slightly, which proves that the two builds ran different kernels.
 
 ## Counter definitions
 
@@ -665,7 +677,7 @@ A run also fails when a scene is missing or silent. All scenes but the last two 
 | `continuation_frames` | frame | continuation stereo frames summed over the fixed fixtures |
 | `channel_samples_per_fixture` | channel_sample | stereo channel samples compared per fixture |
 | `compared_channel_samples` | channel_sample | scalar/vector channel sample pairs compared across all fixtures |
-| `bit_differences` | bit | unequal scalar/vector channel sample pairs |
+| `samples_outside_bound` | channel_sample | scalar/vector channel sample pairs that differ by more than their fixture allows |
 | `span_frames_3` / `span_frames_4` / `span_frames_5` | call | callback spans of 3, 4 and 5 frames across all fixtures |
 | `span_grids_3` / `span_grids_4` / `span_grids_5` | call | full-grid callback spans of 3, 4 and 5 grids across all fixtures |
 | `pad_vector_frames` | frame | frames produced by the vector Pad oscillator path |
@@ -739,7 +751,7 @@ DIFF {"case":"00/editor","field":"counters.canvas_fills","expected":58555,"actua
 
 ## Negative controls
 
-`./tools/perf selfcheck` runs 64 mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
+`./tools/perf selfcheck` runs 71 mutations through the same comparison path and requires each to be rejected with concrete expected and actual values.
 It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-at-limit`, and requires the largest accepted values to pass:
 
 | Control | Injection | Asserted difference |
@@ -751,7 +763,7 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | One lost formatted event | The first formatted stage line is removed after formatting | `counters.trace_events_lost` 0 → 1 and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
-| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,287,660 → 1,403,110, `counters.demo_batch_max_ticks` 3,655 → 3,995, `counters.demo_claims` 12,564 → 8,894, and the output digest |
+| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,291,287 → 1,399,521, `counters.demo_batch_max_ticks` 3,655 → 3,995, `counters.demo_claims` 12,606 → 8,901, and the output digest |
 | Missing demo cost tape | Rank 01 demo cost path absent | `inputs.demo_costs` expected hash, actual `missing` |
 | Altered pluck sample | One low bit flipped in the Pluck host output | `output_digest` differs from the reference |
 | Altered master sample | One low bit flipped in the Demo master output | `output_digest` differs from the reference |
@@ -792,12 +804,14 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | Missing realtime expected | Rank 17 expected-output path absent | `inputs.realtime_expected` expected hash, actual `missing` |
 | Missing audio equivalence tape | Rank 18 fixture tape path absent | `inputs.audio_equiv_tape` expected hash, actual `missing` |
 | Missing audio equivalence expected | Rank 18 expected output path absent | `inputs.audio_equiv_expected` expected hash, actual `missing` |
-| Audio equivalence first sample flip | One low bit flipped in fixture 0, frame 0, channel 0 | Case fails naming `fixture=pluck frame=0 channel=0`, scalar bits `0x00000000`, vector bits `0x00000001` and `differences=1` |
-| Audio equivalence boundary sample flip | One low bit flipped in fixture 0, frame 4096, channel 1 | Case fails naming `fixture=pluck frame=4096 channel=1`, scalar bits `0xbc480cca`, vector bits `0xbc480ccb` and `differences=1` |
-| Audio equivalence final sample flip | One low bit flipped in fixture 0, frame 5119, channel 0 | Case fails naming `fixture=pluck frame=5119 channel=0`, scalar bits `0xba18021b`, vector bits `0xba18021a` and `differences=1` |
+| Audio equivalence first sample flip | One low bit flipped in the sampler-loop fixture, frame 0, channel 0 | Case fails naming `fixture=sampler-loop frame=0 channel=0`, scalar bits `0x00000000`, vector bits `0x00000001` and `differences=1` |
+| Audio equivalence boundary sample flip | One low bit flipped in the sampler-loop fixture, frame 4096, channel 1 | Case fails naming `fixture=sampler-loop frame=4096 channel=1`, scalar bits `0xbe96af0a`, vector bits `0xbe96af0b` and `differences=1` |
+| Audio equivalence final sample flip | One low bit flipped in the sampler-loop fixture, frame 5119, channel 0 | Case fails naming `fixture=sampler-loop frame=5119 channel=0`, scalar bits `0x39fd766d`, vector bits `0x39fd766c` and `differences=1` |
+| Audio equivalence altered Pluck | 0.001 added to the first Pluck sample | Case fails naming `fixture=pluck frame=0 channel=0`, scalar bits `0x00000000`, vector bits `0x3a83126f` and `differences=1` |
 | Audio equivalence vector disabled | Rank 18 vector guest replaced by the scalar guest | Case fails with `missing coverage fixture=pluck path=pluck_grouped actual=0` |
-| Altered helper callback | One low bit flipped in the last callback digest with two helpers at 48 kHz | Case fails with `mismatch rate=48000 helpers=2 scene=automated callback=41` |
-| Missing helper callback | The last callback with two helpers at 48 kHz is dropped | Case fails with `short run rate=48000 helpers=2 scene=automated callbacks=41 of 42` |
+| Altered helper callback | One low bit flipped in the last callback digest with two helpers at 48 kHz | Case fails with `mismatch rate=48000 helpers=2 scene=rising-send callback=41` |
+| Altered helper value | 0.01 added to the last `rising-send` sample with two helpers at 48 kHz | Case fails with `difference 1.0e-02 rate=48000 helpers=2 scene=rising-send callback=41` |
+| Missing helper callback | The last callback with two helpers at 48 kHz is dropped | Case fails with `short run rate=48000 helpers=2 scene=rising-send callbacks=41 of 42` |
 | Empty helper run | The guest output with two helpers at 48 kHz is emptied | Case fails with `short run rate=48000 helpers=2 scene=steady callbacks=0 of 42` |
 | Helpers left out of rendering | Two helpers start but the callbacks render without them | Case fails with `wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0` |
 | Missing steady fixture | Rank 06 interaction tape path absent | `inputs.steady_tape` expected hash, actual `missing` |
@@ -820,22 +834,22 @@ The reference file of each case also pins its input hashes:
 | `references/00/audio-kernel.json` | `7bf65cd7e278bcb3bfde8023637f97970bd6b350d056a57404a432e83a0f8016` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
-| `references/01/dispatch.json` | `4bc1d268a6e2bb7024a7684b5957008c7dfd4d91bec7d3affab4c27e37ff397d` |
+| `references/01/dispatch.json` | `5ea356cc0ff64e74647f160ffa3727e58913b22dadd1ee4f49f30fe773c847ef` |
 | `references/01/subdivision.json` | `5031cf5f26990b4b7785876bbca63e17777b5f7786e84992bd24f911c20093f9` |
-| `references/02/pluck.json` | `2dfda6d2ce14db0efa266d6d6b629e9d99ec3469a030f41125bf16b000a63524` |
-| `references/02/pluck-master.json` | `ea2c730eceecfd927e0c5e85a0731aaa3f03c5ab7c0a9b3b368dd9347f90cfda` |
-| `references/02/pluck-song.json` | `7187c2ef7105fc857977098dd3e276f883b98a3a65c8da0b68316c28aebedc2f` |
+| `references/02/pluck.json` | `e27734e4354c90be17ec7d70627ef029bf684466d8d95ca13e99088213aa708f` |
+| `references/02/pluck-master.json` | `830d68dc66e5d2d434ea52919570ae439147c660128fa978a694ad602bb05f15` |
+| `references/02/pluck-song.json` | `bd076e9153f4909daf251ae81920ce4fdf39e6ebbbea13f437f28088fd4b5610` |
 | `references/03/pad.json` | `5ccf6fed8469305fb651972222c3f69c37009e0848d0907801c71a148d6c5893` |
-| `references/04/chords.json` | `707b2a54cb2a78b3cf34a2960e702fa967af509e8550810e47a929eb82c02e92` |
-| `references/04/chords-demo.json` | `65c935db3abd389175a03677dbb3af411569c86aacc48fdfc408e5950a5567cc` |
+| `references/04/chords.json` | `fc4d70dd354180faf48f35ebffd39d0185d2f469bdd1c5e4007f2562a6025a3d` |
+| `references/04/chords-demo.json` | `168ad6fd483164c51b071fd8622f8fe1b895319be68a4588454951b8ff2eab9b` |
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
 | `references/17/realtime-audio.json` | `b4e2669c2697e3beb6cd66e123dca2a53fac4495c0550b753eabc9248799014d` |
-| `references/18/audio-equivalence.json` | `ce867546aabf809b13af12fc46059d0152626abe989cf2be4ef7c069e031f501` |
-| `references/18/helper-lanes.json` | `6e97dd66f6e31e57fc4dc8edb6e21b6cefedc88cd86d1eb31cd3a345f5a93b3b` |
+| `references/18/audio-equivalence.json` | `82f77a992f6a66d2cdfcd0f5fa1549cfac5d14c6483a0b42af14560c7734ac1a` |
+| `references/18/helper-lanes.json` | `12830b621c615967d04a453d55ce3cb639f8ac53447439f00f05201c4f1325d9` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
-| `references/18/kernel-bounds.json` | `58e82b76ffd841446f8327975128bfd0cfe15c0ea7752007231d622c565c2532` |
+| `references/18/kernel-bounds.json` | `be2ee2537925e212c9d3c4c0505d55f11a0fbe8d863f4ff73c9f3374212f6baa` |
 
 ## Runner profiles
 

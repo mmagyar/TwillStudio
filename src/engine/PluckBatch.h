@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "engine/PlaitsVoice.h"
+#include "engine/VoiceDsp.h"
 #include "perf/Counters.h"
 
 namespace twill {
@@ -24,6 +25,8 @@ class PluckGridBatch {
     int quiet;
     uint64_t clock;
     uint64_t started;
+    bool gated = false;
+    ToneStage* tone = nullptr;
   };
 
 #if defined(__GNUC__)
@@ -31,10 +34,10 @@ class PluckGridBatch {
 #endif
   inline const float* render(PlaitsVoice& synth, const MacroParams& params, float* scalar_out, const Input& in) {
 #ifdef TWILL_VITA_NEON
-    const bool supported = in.pluck && params.harmonics > 0.26f && params.fm_amount == 0 &&
+    const bool supported = (in.gated || (in.pluck && params.harmonics > 0.26f)) && params.fm_amount == 0 &&
                            params.timbre_amount == 0 && params.morph_amount == 0;
     int scalar_reason = -1;
-    if (!buffered_ && in.pluck) {
+    if (!buffered_ && (in.pluck || in.gated)) {
       if (!supported) {
         latched_reason_ = -1;
         scalar_reason = perf::kPluckFallbackUnsupported;
@@ -49,7 +52,7 @@ class PluckGridBatch {
           if (blocks == 0) guard = 1;
         }
         if (guard == 0) {
-          const int quiet_room = quiet_blocks_to_free(synth.sample_rate()) - in.quiet;
+          const int quiet_room = quiet_blocks_to_free(synth.sample_rate()) + 1 - in.quiet;
           if (quiet_room < blocks) {
             blocks = quiet_room;
             if (blocks <= 0) guard = 2;
@@ -66,11 +69,12 @@ class PluckGridBatch {
           if (latched_reason_ >= 0) {
             scalar_reason = reject_counter(latched_reason_);
           } else {
-            perf::add(perf::kPluckGroupAttempts);
+            if (in.pluck) perf::add(perf::kPluckGroupAttempts);
             if (synth.run_strings(packed_, blocks)) {
               buffered_ = blocks;
               run_blocks_ = blocks;
-            } else {
+              finish(in, blocks * PlaitsVoice::kBlockSize);
+            } else if (in.pluck) {
               const int reason = synth.string_reject_reason();
               scalar_reason = reject_counter(reason);
               if (reason == 5 || reason == 6 || reason == 8) latched_reason_ = reason;
@@ -88,7 +92,7 @@ class PluckGridBatch {
     if (buffered_) {
       const float* mono = packed_ + (run_blocks_ - buffered_) * PlaitsVoice::kBlockSize;
       --buffered_;
-      perf::add(perf::kPluckGroupedGrids);
+      if (in.pluck) perf::add(perf::kPluckGroupedGrids);
       return mono;
     }
     synth.render_span(params, scalar_out, in.repeat);
@@ -125,6 +129,17 @@ class PluckGridBatch {
   }
 
 #ifdef TWILL_VITA_NEON
+  void finish(const Input& in, int size) {
+    if (in.pluck) {
+      const float32x4_t scale = vdupq_n_f32(-32767.0f / 32768.0f), one = vdupq_n_f32(1.0f);
+      for (int i = 0; i < size; i += 4) {
+        const float32x4_t x = vmulq_f32(vld1q_f32(packed_ + i), scale);
+        vst1q_f32(packed_ + i, vmaxq_f32(vminq_f32(x, one), vnegq_f32(one)));
+      }
+    }
+    if (in.tone && in.tone->active()) in.tone->process_mono(packed_, size);
+  }
+
   float packed_[PlaitsVoice::kStringBlocks * PlaitsVoice::kBlockSize];
   int buffered_ = 0;
   int run_blocks_ = 0;
@@ -159,12 +174,15 @@ class PluckSpanBatch {
 #endif
   inline void render_span_ranged(PlaitsVoice& synth, const MacroParams& params, int model,
                                  const VoiceState& voice, int start, int end, int grid_samples,
-                                 uint64_t clock, float* scalar_out, int repeat_origin, GridFn&& on_grid) {
+                                 uint64_t clock, float* scalar_out, int repeat_origin, GridFn&& on_grid,
+                                 ToneStage* tone = nullptr) {
     const bool pluck = model == 19;
     for (int j = start; j < end; ++j) {
       const uint64_t voice_clock = grid_clock(clock, j, grid_samples);
-      const PluckGridBatch::Input input =
+      PluckGridBatch::Input input =
           make_input(pluck, voice, start, j, end, grid_samples, voice_clock, repeat_origin);
+      input.gated = model == 6 || model == 8;
+      input.tone = tone;
       const float* mono = batch_.render(synth, params, scalar_out, input);
       if (!on_grid(j, voice_clock, input, mono)) return;
     }

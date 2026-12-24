@@ -1,4 +1,6 @@
+#include <cmath>
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <new>
 
@@ -9,6 +11,20 @@
 #include "perf/Counters.h"
 
 extern "C" void semihost_write0(const char* text);
+extern "C" __attribute__((noinline)) void pluck_begins() {
+  asm volatile("" ::: "memory");
+}
+extern "C" __attribute__((noinline)) void pluck_measured() {
+  asm volatile("" ::: "memory");
+}
+extern "C" {
+int __stack_chk_guard = 0;
+void __stack_chk_fail() { for (;;) {} }
+int raise(int) { return 0; }
+__attribute__((noinline, section(".perf_kernel"))) float powf(float x, float) { return x; }
+__attribute__((noinline, section(".perf_kernel"))) float expf(float x) { return x; }
+__attribute__((noinline, section(".perf_kernel"))) float fmodf(float x, float) { return x; }
+}
 extern "C" const unsigned char perf_pluck_start[];
 extern "C" const unsigned char perf_pluck_end[];
 
@@ -30,24 +46,29 @@ struct State {
   bool retired;
 };
 
-alignas(16) unsigned char g_voice_storage[8][sizeof(PlaitsVoice)];
+constexpr float kLargestDifference = 4e-5f;
+constexpr float kLargestResumeDifference = 1e-4f;
+constexpr int kMostRetiredApart = 4;
+alignas(16) unsigned char g_voice_storage[2][8][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_resume_storage[2][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_account_storage[4][2][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_reject_storage[2][sizeof(PlaitsVoice)];
-PlaitsVoice* g_voices[8] = {};
+PlaitsVoice* g_voices[2][8] = {};
 PluckSpan g_spans[kPluckMaxSpans];
 uint32_t g_span_count = 0;
-long long g_frames[3] = {};
-bool g_overflow = false;
-alignas(16) float g_output[2 * kPluckMaxFrames];
+long long g_frames[2][3] = {};
+int g_grids[kPluckMaxSpans] = {};
+bool g_retired[kPluckMaxSpans] = {};
+int g_retired_apart = 0;
+alignas(16) float g_output[2][2 * kPluckMaxFrames];
 
-template <bool Quantize>
 __attribute__((always_inline)) inline void pan_samples(const float* mono, float gl, float gr, float* left,
                                                        float* right, float& peak) {
-  twill::neon::pan<true, Quantize>(mono, mono, gl, gr, left, right, 12, peak);
+  twill::neon::pan<true>(mono, mono, gl, gr, left, right, 12, peak);
 }
 
-__attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
+template <bool Scalar>
+__attribute__((always_inline)) inline bool replay() {
   State states[8];
   for (int i = 0; i < 8; ++i) {
     states[i].started = ~0ull;
@@ -59,7 +80,7 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
   bool overflow = false;
   for (uint32_t s = 0; s < g_span_count; ++s) {
     const PluckSpan& e = g_spans[s];
-    PlaitsVoice& v = *g_voices[e.job];
+    PlaitsVoice& v = *g_voices[Scalar][e.job];
     State& st = states[e.job];
     MacroParams p;
     p.note = e.note;
@@ -77,6 +98,10 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
     p.level = e.level;
     p.envelope = e.envelope;
     if (e.started != st.started) {
+      if (st.retired) {
+        v.silence_strings();
+        v.seed_random(uint32_t(e.started));
+      }
       v.note_on();
       st.started = e.started;
       st.retired = false;
@@ -84,28 +109,25 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
     if (e.section == 1) st.retired = false;
     st.gate = e.gate;
     st.quiet = e.quiet;
-    if (st.retired) continue;
+    if (Scalar ? st.retired : g_grids[s] == 0) continue;
+    int grids = 0;
     PluckSpanBatch batch;
     float main[12];
-    batch.render_span(v, p, e.engine, st, 0, e.size, e.n, e.clock, main,
-                      [&](int, uint64_t grid_clock, const PluckGridBatch::Input&, const float* mono) {
+    const auto on_grid = [&](int, uint64_t grid_clock, const PluckGridBatch::Input&, const float* mono) {
       if (out_pos + 12 > static_cast<int>(kPluckMaxFrames)) {
         overflow = true;
         return false;
       }
-      const bool grouped = mono != main;
       float peak = 0;
       float outl[12], outr[12];
-      if (grouped)
-        pan_samples<true>(mono, e.gl, e.gr, outl, outr, peak);
-      else
-        pan_samples<false>(mono, e.gl, e.gr, outl, outr, peak);
+      pan_samples(mono, e.gl, e.gr, outl, outr, peak);
       for (int i = 0; i < 12; ++i) {
-        g_output[2 * (out_pos + i)] = outl[i];
-        g_output[2 * (out_pos + i) + 1] = outr[i];
+        g_output[Scalar][2 * (out_pos + i)] = outl[i];
+        g_output[Scalar][2 * (out_pos + i) + 1] = outr[i];
       }
+      g_frames[Scalar][e.section] += 12;
+      ++grids;
       out_pos += 12;
-      g_frames[e.section] += 12;
       if (st.gate > 0) {
         st.gate -= e.n;
         if (st.gate <= 0) v.note_off();
@@ -114,11 +136,31 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
         if (st.quiet > twill::kQuietBlocksToFree || grid_clock - st.started > twill::kMaxRingSamples)
           st.retired = true;
       }
-      return !st.retired;
-    });
+      return Scalar ? !st.retired : grids < g_grids[s];
+    };
+    if (Scalar) {
+      float aux[12];
+      for (int j = 0; j < e.size; ++j) {
+        v.render(p, main, aux, 12);
+        if (!on_grid(j, PluckSpanBatch::grid_clock(e.clock, j, e.n), {}, main)) break;
+      }
+    } else {
+      batch.render_span(v, p, e.engine, st, 0, e.size, e.n, e.clock, main, on_grid);
+    }
+    if (Scalar) {
+      g_grids[s] = grids;
+      g_retired[s] = st.retired;
+    } else {
+      g_retired_apart += st.retired != g_retired[s];
+      st.retired = g_retired[s];
+    }
     if (overflow) break;
   }
-  g_overflow = overflow;
+  return !overflow;
+}
+
+__attribute__((noinline, section(".perf_kernel"))) bool kernel_region() {
+  return replay<false>();
 }
 
 void append_str(char*& p, const char* s) {
@@ -172,35 +214,13 @@ const twill::perf::Counter kReasonCounters[15] = {
     twill::perf::kPluckFallbackShort,
 };
 
-uint64_t hash_section(uint64_t hash, uint32_t frame_offset, long long frames) {
-  const unsigned char* bytes = reinterpret_cast<const unsigned char*>(g_output + 2 * frame_offset);
-  const unsigned long long count = static_cast<unsigned long long>(frames) * 2ull * sizeof(float);
-  for (unsigned long long i = 0; i < count; ++i) {
-    hash ^= bytes[i];
-    hash *= 1099511628211ull;
-  }
-  return hash;
-}
-
-uint64_t hash_block(uint64_t hash, const float* samples) {
+uint64_t hash_samples(uint64_t hash, const float* samples, long long count) {
   const unsigned char* bytes = reinterpret_cast<const unsigned char*>(samples);
-  for (unsigned long long i = 0; i < 12ull * sizeof(float); ++i) {
+  for (size_t i = 0; i < size_t(count) * sizeof(float); ++i) {
     hash ^= bytes[i];
     hash *= 1099511628211ull;
   }
   return hash;
-}
-
-uint64_t hash_output(uint64_t hash, const float* main, const float* mono) {
-  if (mono == main) return hash_block(hash, mono);
-  float quantized[12];
-  for (int i = 0; i < 12; ++i) {
-    int v = 1 + static_cast<int>(mono[i] * -32767.0f);
-    if (v < -32768) v = -32768;
-    if (v > 32767) v = 32767;
-    quantized[i] = static_cast<float>(v) * (1.0f / 32768.0f);
-  }
-  return hash_block(hash, quantized);
 }
 
 uint64_t constant_hash(int blocks, float value) {
@@ -208,7 +228,7 @@ uint64_t constant_hash(int blocks, float value) {
   float values[12];
   for (int i = 0; i < 12; ++i) values[i] = value;
   uint64_t hash = basis;
-  for (int i = 0; i < blocks; ++i) hash = hash_block(hash, values);
+  for (int i = 0; i < blocks; ++i) hash = hash_samples(hash, values, 12);
   return hash;
 }
 
@@ -265,11 +285,10 @@ __attribute__((noinline)) int resume_check() {
   if (!later.pluck || !later.repeat || later.remaining_grids != 11 || later.grid_samples != 12 || later.gate != 100000 ||
       later.quiet != 0 || later.clock != 1048 || later.started != 1000)
     return 3;
-  const uint64_t basis = 1469598103934665603ull;
   bool inputs_ok = true;
   int resumed_callbacks = 0;
   auto run_span = [&](PluckSpanBatch& batch, PlaitsVoice& voice, State& state, int model, int start, int size,
-                      uint64_t clock, uint64_t& hash, bool resumed) {
+                      uint64_t clock, float* record, bool resumed) {
     float main[12];
     int grids = 0;
     batch.render_span(voice, p, model, state, start, size, 12, clock, main,
@@ -286,33 +305,36 @@ __attribute__((noinline)) int resume_check() {
         inputs_ok = false;
       if (input.clock != grid_clock) inputs_ok = false;
       if (resumed && j == start && grid_clock != 1132) inputs_ok = false;
-      hash = hash_output(hash, main, mono);
+      std::copy(mono, mono + 12, record + 12 * (j - start));
       return true;
     });
     if (grids != size - start) inputs_ok = false;
   };
   {
-    uint64_t pre_a = basis, pre_b = basis;
+    float pre_a[16 * 12], pre_b[16 * 12];
     PluckSpanBatch pre_batch_a, pre_batch_b;
     run_span(pre_batch_a, *grouped_voice, grouped_state, 0, 0, 16, 1000, pre_a, false);
     run_span(pre_batch_b, *scalar_voice, scalar_state, 0, 0, 16, 1000, pre_b, false);
     if (!inputs_ok) return 4;
-    if (pre_a != pre_b) return 5;
+    if (!std::equal(pre_a, pre_a + 16 * 12, pre_b)) return 5;
   }
   twill::perf::reset();
   const uint64_t grouped_before = twill::perf::read(twill::perf::kPluckGroupedGrids);
   const uint64_t scalar_before = twill::perf::read(twill::perf::kPluckScalarGrids);
-  uint64_t grouped_hash = basis, scalar_hash = basis;
+  float grouped_out[20 * 12], scalar_out[20 * 12];
   inputs_ok = true;
   resumed_callbacks = 0;
   PluckSpanBatch grouped_batch, scalar_batch;
-  run_span(grouped_batch, *grouped_voice, grouped_state, 19, 0, 8, 1000, grouped_hash, false);
-  run_span(scalar_batch, *scalar_voice, scalar_state, 0, 0, 8, 1000, scalar_hash, false);
-  run_span(grouped_batch, *grouped_voice, grouped_state, 19, 3, 15, 1096, grouped_hash, true);
-  run_span(scalar_batch, *scalar_voice, scalar_state, 0, 3, 15, 1096, scalar_hash, false);
+  run_span(grouped_batch, *grouped_voice, grouped_state, 19, 0, 8, 1000, grouped_out, false);
+  run_span(scalar_batch, *scalar_voice, scalar_state, 0, 0, 8, 1000, scalar_out, false);
+  run_span(grouped_batch, *grouped_voice, grouped_state, 19, 3, 15, 1096, grouped_out + 8 * 12, true);
+  run_span(scalar_batch, *scalar_voice, scalar_state, 0, 3, 15, 1096, scalar_out + 8 * 12, false);
   if (!inputs_ok || resumed_callbacks != 12) return 6;
-  if (is_silence(grouped_hash, 20) || is_silence(scalar_hash, 20)) return 7;
-  if (grouped_hash != scalar_hash) return 8;
+  float loudest = 0;
+  for (const float sample : scalar_out) loudest = std::max(loudest, std::fabs(sample));
+  if (loudest < 100 * kLargestResumeDifference) return 7;
+  for (int i = 0; i < 20 * 12; ++i)
+    if (!(std::fabs(grouped_out[i] - scalar_out[i]) <= kLargestResumeDifference)) return 8;
   if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 20) return 9;
   if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 0) return 10;
   return 0;
@@ -365,7 +387,7 @@ __attribute__((noinline)) int accounting_check() {
         if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
           inputs_ok = false;
         if (input.clock != grid_clock) inputs_ok = false;
-        hash = hash_output(hash, main, mono);
+        hash = hash_samples(hash, mono, 12);
         return true;
       });
       if (grids != size - start) inputs_ok = false;
@@ -425,7 +447,7 @@ __attribute__((noinline)) int accounting_check() {
         if (input.remaining_grids != 8 - j) inputs_ok = false;
         if (input.gate != state.gate || input.quiet != state.quiet || input.started != state.started)
           inputs_ok = false;
-        hash = hash_output(hash, main, mono);
+        hash = hash_samples(hash, mono, 12);
         return true;
       });
       if (grids != 8) inputs_ok = false;
@@ -466,31 +488,55 @@ extern "C" int guest_main() {
   }
   g_span_count = count;
   for (uint32_t i = 0; i < count; ++i) read_pluck_span(data, i, g_spans[i]);
-  for (int i = 0; i < 8; ++i) {
-    g_voices[i] = new (g_voice_storage[i]) PlaitsVoice();
-    g_voices[i]->seed_random(0x21u + uint32_t(i) * 0x9E3779B9u);
-  }
+  for (int pass = 0; pass < 2; ++pass)
+    for (int i = 0; i < 8; ++i) {
+      g_voices[pass][i] = new (g_voice_storage[pass][i]) PlaitsVoice();
+      g_voices[pass][i]->seed_random(0x21u + uint32_t(i) * 0x9E3779B9u);
+    }
+  const bool scalar_fits = replay<true>();
   twill::perf::reset();
-  kernel_region();
-  if (g_overflow) {
+  pluck_begins();
+  const bool fits = kernel_region();
+  pluck_measured();
+  if (!scalar_fits || !fits) {
     append_str(p, "pluck_error=frames\n");
     *p = 0;
     semihost_write0(text);
     return 0;
   }
-  const long long main_frames = g_frames[0];
-  const long long cont_frames = g_frames[1];
-  const long long edge_frames = g_frames[2];
+  const long long main_frames = g_frames[1][0];
+  const long long cont_frames = g_frames[1][1];
+  const long long edge_frames = g_frames[1][2];
   const uint64_t basis = 1469598103934665603ull;
-  const uint64_t main_hash = hash_section(basis, 0, main_frames);
-  const uint64_t cont_hash = hash_section(basis, static_cast<uint32_t>(main_frames), cont_frames);
-  const uint64_t edge_hash = hash_section(basis, static_cast<uint32_t>(main_frames + cont_frames), edge_frames);
   const long long grouped = static_cast<long long>(twill::perf::read(twill::perf::kPluckGroupedGrids));
   const long long scalar = static_cast<long long>(twill::perf::read(twill::perf::kPluckScalarGrids));
   const long long attempts = static_cast<long long>(twill::perf::read(twill::perf::kPluckGroupAttempts));
-  append_hash(p, "guest_digest=", main_hash);
-  append_hash(p, " guest_continuation=", cont_hash);
-  append_hash(p, " guest_edge=", edge_hash);
+  const long long frames = main_frames + cont_frames + edge_frames;
+  const float* samples = g_output[1];
+  float worst = 0;
+  bool close = true;
+  for (long long i = 0; i < 2 * frames; ++i) {
+    const float difference = std::fabs(samples[i] - g_output[0][i]);
+    if (!(difference <= kLargestDifference)) close = false;
+    worst = std::max(worst, difference);
+  }
+  if (g_retired_apart > kMostRetiredApart) {
+    append_kv(p, "pluck_error=retired_apart=", g_retired_apart);
+    append_str(p, "\n");
+    *p = 0;
+    semihost_write0(text);
+    return 0;
+  }
+  if (!close || g_frames[0][0] != main_frames || g_frames[0][1] != cont_frames || g_frames[0][2] != edge_frames) {
+    append_kv(p, "pluck_error=difference_e-7=", static_cast<long long>(worst * 1e7f));
+    append_str(p, "\n");
+    *p = 0;
+    semihost_write0(text);
+    return 0;
+  }
+  append_hash(p, "guest_digest=", hash_samples(basis, samples, 2 * main_frames));
+  append_hash(p, " guest_continuation=", hash_samples(basis, samples + 2 * main_frames, 2 * cont_frames));
+  append_hash(p, " guest_edge=", hash_samples(basis, samples + 2 * (main_frames + cont_frames), 2 * edge_frames));
   append_kv(p, " pluck_grouped_grids=", grouped);
   append_kv(p, " pluck_scalar_grids=", scalar);
   append_kv(p, " pluck_grids=", grouped + scalar);

@@ -175,6 +175,7 @@ void VirtualAnalogEngine::Render(
   const bool cached = cache_.valid && cache_.note == parameters.note &&
       cache_.harmonics == parameters.harmonics && cache_.timbre == parameters.timbre &&
       cache_.morph == parameters.morph;
+  cache_.steady = cached;
   if (!cached) {
     cache_.note = parameters.note;
     cache_.harmonics = parameters.harmonics;
@@ -283,5 +284,24 @@ void VirtualAnalogEngine::Render(
 #endif  // VA_VARIANT values
 
 }
+
+#ifdef TWILL_VITA_NEON
+bool VirtualAnalogEngine::Run(const EngineParameters& p, float* out, int size) {
+  constexpr int kLongestRun = 96;
+  if (size > kLongestRun || !cache_.valid || !cache_.steady || cache_.note != p.note ||
+      cache_.harmonics != p.harmonics || cache_.timbre != p.timbre || cache_.morph != p.morph)
+    return false;
+  float square[kLongestRun];
+  sync_.Render(cache_.primary_f, cache_.square_sync_f, cache_.square_pw, 1.0f, square, size);
+  variable_saw_.Render(cache_.auxiliary_f, cache_.saw_pw, cache_.saw_shape, out, size);
+  const float32x2_t gains = {cache_.saw_gain_scaled, cache_.square_gain_scaled};
+  for (int i = 0; i < size; i += 4) {
+    float32x4_t a = vmulq_lane_f32(vld1q_f32(out + i), gains, 0);
+    asm("" : "+w"(a));
+    vst1q_f32(out + i, vaddq_f32(a, vmulq_lane_f32(vld1q_f32(square + i), gains, 1)));
+  }
+  return true;
+}
+#endif
 
 }  // namespace plaits
