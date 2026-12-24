@@ -1685,7 +1685,17 @@ __attribute__((noinline)) bool Engine::leftover(Voice& v, const PreparedVoice& p
   const bool holds = low <= high && (high - low) * gain < kFaintestCut;
   v.residue_low = holds ? low : v.block_low;
   v.residue_high = holds ? high : v.block_high;
-  return holds || decayed(v, pc, true, kFaintestCut);
+  return holds || (decayed(v, pc, true, kFaintestCut) && ringing(v) * gain <= kFaintestCut);
+}
+
+float Engine::ringing(Voice& v) {
+  return v.tone.ringing(v.instrument == InstrumentType::Sampler ? v.sample->channels : 1);
+}
+
+float Engine::envelope_floor(const Voice& v) const {
+  if (!v.tone.driven()) return envelope_floor_;
+  const float gain = v.gain * snap_->tracks[size_t(v.track)].loudest_level * post_gain_;
+  return std::min(envelope_floor_, Adsr::kSilence / (gain * v.tone.quiet_gain()));
 }
 
 void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, uint64_t at) {
@@ -1697,8 +1707,7 @@ void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, u
   v.settled = inaudible ? v.settled + 1 : 0;
   const bool uses_adsr = v.instrument == InstrumentType::Sampler || pc.tone.amp_mode == 1;
   const bool decay_over = v.fade_per_block < 1 && v.fade * v.tone.quiet_gain() * gain < Adsr::kSilence;
-  const int channels = v.instrument == InstrumentType::Sampler ? v.sample->channels : 1;
-  const bool faded = uses_adsr && (decay_over || v.env.idle()) && v.tone.ringing(channels) * gain < kInaudibleLevel;
+  const bool faded = uses_adsr && (decay_over || v.env.idle()) && ringing(v) * gain < kInaudibleLevel;
   if (v.gate > 0) {
     v.gate -= n;
     if (v.gate <= 0) release(v, at);
@@ -1710,7 +1719,7 @@ void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, u
   bool finished = v.settled > settle_blocks_ && decayed(v, pc, true, kDecayedCeiling);
   if (uses_adsr) finished |= faded || (v.instrument == InstrumentType::Sampler && v.done);
   else finished |= v.quiet > quiet_blocks_;
-  if (finished || at - v.released > ring_samples_) v.track = -1;
+  if (finished || (!uses_adsr && at - v.released > ring_samples_)) v.track = -1;
 }
 
 void Engine::render_span(int k, int n, bool grid_start, bool grid_end, float glide_step, int start) {

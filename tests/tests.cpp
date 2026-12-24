@@ -7222,8 +7222,9 @@ twill::SampleData sine_sample(int frames, double step) {
   return tone;
 }
 
-std::vector<float> render_seconds(const twill::Project& p, const twill::SampleData& sample, int seconds) {
+std::vector<float> render_seconds(const twill::Project& p, const twill::SampleData& sample, int seconds, float boost_db = 0) {
   twill::Engine e(16);
+  e.set_output_boost_db(boost_db);
   e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return &sample; }));
   e.play();
   std::vector<float> out(size_t(seconds * kRate) * 2);
@@ -7358,12 +7359,77 @@ void test_loud_tones_fade_out() {
         p.clips[0].notes[0].pitch = twill::kKitFirstNote;
       }
       p.clips[0].notes[0].velocity = 127;
-      const std::vector<float> out = render_seconds(p, source == Drum ? drum : tone, 10);
+      const std::vector<float> out = render_seconds(p, source == Drum ? drum : tone, 3);
       const TailEnd end = tail_end(out, 10);
       CHECK_MSG(end.ends, "source %d shape %d never ends", source, shape);
+      CHECK_MSG(end.seconds > 0.25, "source %d shape %d has no tail", source, shape);
+      CHECK_MSG(peak_between(out, kRate, 0, 0.25) > 0.05f, "source %d shape %d has no sound", source, shape);
       CHECK_MSG(end.peak < kFaint, "source %d shape %d: cut at %.1f dBFS after %.2f s", source, shape,
                 20 * std::log10(end.peak), end.seconds);
     }
+}
+
+void test_slow_releases_fade_out() {
+  const twill::SampleData tone = sine_sample(4800, 0.05235988);
+  for (bool sampler : {false, true})
+    for (float drive : {0.0f, 1.0f}) {
+      twill::Project p = make_project();
+      twill::Track& t = p.tracks[0];
+      t.macro.engine = 8;
+      t.level = 1;
+      t.tone.amp_mode = 1;
+      t.tone.sustain = 1;
+      t.tone.release = 1;
+      t.tone.drive = drive;
+      if (sampler) {
+        t.instrument = twill::InstrumentType::Sampler;
+        t.sampler.sample = "tone";
+        t.sampler.loop = twill::LoopMode::Forward;
+      }
+      p.clips[0].notes = {note_at(0, 60, Q)};
+      p.clips[0].notes[0].velocity = 127;
+      const TailEnd end = tail_end(render_seconds(p, tone, 30), 20);
+      CHECK_MSG(end.ends, "sampler %d drive %g never ends", sampler, drive);
+      CHECK_MSG(end.peak < 1.78e-4f, "sampler %d drive %g: cut at %.1f dBFS after %.2f s", sampler, drive,
+                20 * std::log10(end.peak), end.seconds);
+    }
+}
+
+void test_boosted_ringing_fades_out() {
+  const twill::SampleData tone = sine_sample(4800, 0.01);
+  enum Source { Gate, Envelope, Sample, HeldEnvelope };
+  for (int source : {Gate, Envelope, Sample, HeldEnvelope})
+    for (float drive : {0.0f, 1.0f})
+      for (float cutoff : {0.14f, 0.18f, 0.23f}) {
+        twill::Project p = make_project();
+        twill::Track& t = p.tracks[0];
+        t.macro.engine = 8;
+        t.macro.decay = 0.1f;
+        t.level = 1;
+        t.tone.filter = twill::FilterType::LowPass;
+        t.tone.cutoff = cutoff;
+        t.tone.resonance = 1;
+        t.tone.drive = drive;
+        if (source != Gate) {
+          t.tone.amp_mode = 1;
+          t.tone.attack = 0;
+          t.tone.decay = 0.3f;
+          t.tone.sustain = source == HeldEnvelope ? 0 : 1;
+          t.tone.release = 0;
+        }
+        if (source == Sample) {
+          t.instrument = twill::InstrumentType::Sampler;
+          t.sampler.sample = "tone";
+          t.sampler.loop = twill::LoopMode::Forward;
+        }
+        p.clips[0].notes = {note_at(0, source == Sample ? 60 : 36, source == HeldEnvelope ? 8 * Q : Q)};
+        p.clips[0].notes[0].velocity = 127;
+        const TailEnd end = tail_end(render_seconds(p, tone, 4, 12), 20);
+        CHECK_MSG(end.ends, "source %d drive %g cutoff %g never ends", source, drive, cutoff);
+        CHECK_MSG(end.seconds > 0.25, "source %d drive %g cutoff %g has no tail", source, drive, cutoff);
+        CHECK_MSG(end.peak < 1.78e-4f, "source %d drive %g cutoff %g: cut at %.1f dBFS after %.2f s", source, drive,
+                  cutoff, 20 * std::log10(end.peak), end.seconds);
+      }
 }
 
 void test_synth_after_a_drum_keeps_its_level() {
@@ -9240,6 +9306,8 @@ int main(int argc, char** argv) {
       {"boosted_tails_fade_out", test_boosted_tails_fade_out},
       {"long_notes_keep_their_tails", test_long_notes_keep_their_tails},
       {"loud_tones_fade_out", test_loud_tones_fade_out},
+      {"slow_releases_fade_out", test_slow_releases_fade_out},
+      {"boosted_ringing_fades_out", test_boosted_ringing_fades_out},
       {"synth_after_a_drum_keeps_its_level", test_synth_after_a_drum_keeps_its_level},
       {"drum_decay_keeps_its_slope", test_drum_decay_keeps_its_slope},
       {"sleeping_voice_wakes_on_the_grid", test_sleeping_voice_wakes_on_the_grid},

@@ -344,6 +344,14 @@ __attribute__((noinline)) int resume_check() {
     if (!(std::fabs(grouped_out[i] - scalar_out[i]) <= kLargestResumeDifference)) return 8;
   if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 20) return 9;
   if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 0) return 10;
+  State long_held_state = held_state(0);
+  const uint64_t ring_before = twill::perf::read(twill::perf::kPluckFallbackRing);
+  PluckSpanBatch long_held_batch;
+  float long_held_out[8 * 12];
+  run_span(long_held_batch, *grouped_voice, long_held_state, 19, 0, 8, 600000, long_held_out, false);
+  if (!inputs_ok) return 11;
+  if (twill::perf::read(twill::perf::kPluckFallbackRing) - ring_before != 0) return 12;
+  if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 28) return 13;
   return 0;
 }
 
