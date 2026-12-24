@@ -1,7 +1,7 @@
 set -e
 OUT="$1"
 shift
-FLAGS="$* -DTWILL_PERF_GUEST=1"
+FLAGS="$* -DTWILL_PERF_GUEST=1 -mno-unaligned-access"
 CFLAGS="-O2 -marm -mcpu=cortex-a15 -mfpu=neon -mfloat-abi=hard -fno-stack-protector -ffp-contract=off"
 rm -rf "$OUT/objs"
 mkdir -p "$OUT/objs"
