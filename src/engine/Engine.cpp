@@ -733,6 +733,7 @@ void Engine::start_voice(Voice& v, int track, const Note& n, int64_t gate, bool 
   v.asleep = !sounding && t.instrument == InstrumentType::Macro && grid_clock() % kSubBlock != 0;
   if (!sounding) {
     v.synth.realign();
+    v.synth.silence_strings();
     if (!legato) v.env.reset();
   }
   v.block_peak = 0;

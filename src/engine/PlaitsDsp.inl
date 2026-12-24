@@ -46,6 +46,11 @@ void PlaitsDsp<Rate>::destroy(PlaitsVoice& v) {
 }
 
 template <int Rate>
+void PlaitsDsp<Rate>::silence_strings(PlaitsVoice& v) {
+  dsp(v.voice_).SilenceStrings();
+}
+
+template <int Rate>
 float PlaitsDsp<Rate>::loudest_gate_gain(const PlaitsVoice& v) {
   return dsp(v.voice_).loudest_gate_gain();
 }

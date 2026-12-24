@@ -195,6 +195,8 @@ class Svf {
     state_1_ = state_2_ = 0.0f;
   }
   
+  bool Silent() const { return state_1_ == 0.0f && state_2_ == 0.0f; }
+
   inline void LowPassSilence(float* out, size_t size) {
     if (!size) return;
     const float s1 = state_1_;

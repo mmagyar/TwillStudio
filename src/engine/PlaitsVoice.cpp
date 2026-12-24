@@ -40,6 +40,10 @@ PlaitsVoice::~PlaitsVoice() {
   at_rate(sample_rate_, [&](auto dsp) { dsp.destroy(*this); });
 }
 
+void PlaitsVoice::silence_strings() {
+  at_rate(sample_rate_, [&](auto dsp) { dsp.silence_strings(*this); });
+}
+
 float PlaitsVoice::loudest_gate_gain() const {
   if (gate_ && (retrigger_ || !rendered_high_)) return 1;
   return at_rate(sample_rate_, [&](auto dsp) { return dsp.loudest_gate_gain(*this); });

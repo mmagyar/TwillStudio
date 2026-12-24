@@ -43,6 +43,11 @@ class StringVoice {
   
   void Init(stmlib::BufferAllocator* allocator);
   void Reset();
+  void Silence() {
+    unexcited_ = true;
+    remaining_noise_samples_ = 0;
+    excitation_filter_.Reset();
+  }
   void Render(
       bool sustain,
       bool trigger,

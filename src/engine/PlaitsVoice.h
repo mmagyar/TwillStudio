@@ -90,6 +90,7 @@ class PlaitsVoice {
   bool aligned() const { return block_pos_ == kBlockSize; }
   void realign() { block_pos_ = kBlockSize; }
   float loudest_gate_gain() const;
+  void silence_strings();
   void render_main(const MacroParams& p, float* out) { render_span(p, out, false); }
   void render(const MacroParams& p, float* out, float* aux, int frames);
 
