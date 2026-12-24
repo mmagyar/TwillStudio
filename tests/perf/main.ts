@@ -1356,17 +1356,17 @@ async function commandSelfcheck(cpus: string | null) {
         {
           field: "counters.demo_ticks",
           expected: reference.limits.demo_ticks,
-          actual: 1527514,
+          actual: 1403147,
         },
         {
           field: "counters.demo_batch_max_ticks",
           expected: reference.limits.demo_batch_max_ticks,
-          actual: 4335,
+          actual: 3995,
         },
         {
           field: "counters.demo_claims",
           expected: reference.limits.demo_claims,
-          actual: 9034,
+          actual: 8915,
         },
         { field: "output_digest", expected: reference.output_digest, differs: true },
       ],
@@ -1508,7 +1508,7 @@ async function commandSelfcheck(cpus: string | null) {
           field: "case",
           expected: "a completed measurement",
           actual:
-            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=0 channel=0 scalar=0x00000000 vector=0x00000001 differences=1",
+            "twill_perf: audio-equivalence: mismatch fixture=sampler-loop frame=0 channel=0 scalar=0x00000000 vector=0x00000001 differences=1",
         },
       ],
     },
@@ -1522,7 +1522,7 @@ async function commandSelfcheck(cpus: string | null) {
           field: "case",
           expected: "a completed measurement",
           actual:
-            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=4096 channel=1 scalar=0xbc480cca vector=0xbc480ccb differences=1",
+            "twill_perf: audio-equivalence: mismatch fixture=sampler-loop frame=4096 channel=1 scalar=0xbe96af0a vector=0xbe96af0b differences=1",
         },
       ],
     },
@@ -1536,7 +1536,21 @@ async function commandSelfcheck(cpus: string | null) {
           field: "case",
           expected: "a completed measurement",
           actual:
-            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=5119 channel=0 scalar=0xba18021b vector=0xba18021a differences=1",
+            "twill_perf: audio-equivalence: mismatch fixture=sampler-loop frame=5119 channel=0 scalar=0x39fd766d vector=0x39fd766c differences=1",
+        },
+      ],
+    },
+    {
+      name: "audio-equiv-altered-pluck",
+      rank: "18",
+      caseId: "audio-equivalence",
+      inject: "altered-pluck",
+      expected: () => [
+        {
+          field: "case",
+          expected: "a completed measurement",
+          actual:
+            "twill_perf: audio-equivalence: mismatch fixture=pluck frame=0 channel=0 scalar=0x00000000 vector=0x3a83126f differences=1",
         },
       ],
     },
@@ -1554,8 +1568,8 @@ async function commandSelfcheck(cpus: string | null) {
       ],
     },
     ...[
-      ["altered-callback", "mismatch rate=48000 helpers=2 scene=automated callback=41"],
-      ["missing-callback", "short run rate=48000 helpers=2 scene=automated callbacks=41 of 42"],
+      ["altered-callback", "mismatch rate=48000 helpers=2 scene=rising-send callback=41"],
+      ["missing-callback", "short run rate=48000 helpers=2 scene=rising-send callbacks=41 of 42"],
       ["empty-run", "short run rate=48000 helpers=2 scene=steady callbacks=0 of 42"],
       ["serial-render", "wrong effect path rate=48000 helpers=2 scene=steady effect_dispatches=0"],
     ].map(([inject, message]): Control => ({

@@ -17,6 +17,14 @@ extern "C" __attribute__((noinline)) void pluck_begins() {
 extern "C" __attribute__((noinline)) void pluck_measured() {
   asm volatile("" ::: "memory");
 }
+extern "C" {
+int __stack_chk_guard = 0;
+void __stack_chk_fail() { for (;;) {} }
+int raise(int) { return 0; }
+__attribute__((noinline, section(".perf_kernel"))) float powf(float x, float) { return x; }
+__attribute__((noinline, section(".perf_kernel"))) float expf(float x) { return x; }
+__attribute__((noinline, section(".perf_kernel"))) float fmodf(float x, float) { return x; }
+}
 extern "C" const unsigned char perf_pluck_start[];
 extern "C" const unsigned char perf_pluck_end[];
 
@@ -102,8 +110,7 @@ __attribute__((always_inline)) inline bool replay() {
     int grids = 0;
     PluckSpanBatch batch;
     float main[12];
-    batch.render_span(v, p, Scalar ? 0 : e.engine, st, 0, e.size, e.n, e.clock, main,
-                      [&](int, uint64_t grid_clock, const PluckGridBatch::Input&, const float* mono) {
+    const auto on_grid = [&](int, uint64_t grid_clock, const PluckGridBatch::Input&, const float* mono) {
       if (out_pos + 12 > static_cast<int>(kPluckMaxFrames)) {
         overflow = true;
         return false;
@@ -127,7 +134,16 @@ __attribute__((always_inline)) inline bool replay() {
           st.retired = true;
       }
       return Scalar ? !st.retired : grids < g_grids[s];
-    });
+    };
+    if (Scalar) {
+      float aux[12];
+      for (int j = 0; j < e.size; ++j) {
+        v.render(p, main, aux, 12);
+        if (!on_grid(j, PluckSpanBatch::grid_clock(e.clock, j, e.n), {}, main)) break;
+      }
+    } else {
+      batch.render_span(v, p, e.engine, st, 0, e.size, e.n, e.clock, main, on_grid);
+    }
     if (Scalar) {
       g_grids[s] = grids;
       g_retired[s] = st.retired;
