@@ -9,16 +9,16 @@
     "loop_frames": "frame"
   },
   "inputs": {
-    "chords_demo_expected": "sha256:44628a283aa2b5de5780c64bbbad98bbc077e35513da2a794b5ab94af2ad49fc"
+    "chords_demo_expected": "sha256:322a5a377a4e0ad9fd87ad5cfd80372a1929939df48f3ece8199b54fc7938b35"
   },
   "limits": {
     "audio_frames": 922624,
     "following_frames": 1024,
     "loop_frames": 921600
   },
-  "output_digest": "sha256:643ec462c36173c3b3d7497ae8469ca48f7c7db74b01572a8c54ec4a59246d77",
+  "output_digest": "sha256:e95ed2d174cb2643b7472d2fa97f956431074dd3721513bb712d761862c3a6ac",
   "provenance": {
-    "revision": "cfb6c71939ce9a408af541d6f5c9a40ceec250f5",
+    "revision": "15f5f3b2629204f8c00fb9205c61511ee5b9051e",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }

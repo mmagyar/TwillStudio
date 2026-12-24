@@ -152,8 +152,8 @@ Each tape line is the deterministic cost estimate from a preceding unmeasured id
   with 600 completions and 600 distinct `(batch, job)` pairs. Balanced batches finish in 4 ticks,
   serial batches in 1,500 ticks and single jobs in 7 ticks.
 - `demo-costs.txt` is the frozen cost tape for Demo bars 5–8: 460,800 stereo frames rendered in 1,024-frame
-  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 18,366 jobs.
-  Reference cost is 1,408,509 ticks with maximum batch 3,910; candidate cost is 1,293,329 ticks with maximum
+  callbacks at 64 voices with two helpers, after locating to bar 5. It holds 1,091 batches and 18,352 jobs.
+  Reference cost is 1,404,285 ticks with maximum batch 3,910; candidate cost is 1,291,287 ticks with maximum
   batch 3,655. The tape must be at most the reference total.
 - The cost estimate gives a sampler weight 1 and a macro voice weight 9, 7, 6, 3, 2 or 2 for engines
   19, 6, 13, 8, 11 or any other engine, multiplied by the grid batch size and floored at 1.
@@ -212,7 +212,7 @@ Each run recaptures the production task costs and batch spans and requires them 
 ## The rank 02 cases
 
 The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation and edge comparison.
-`tests/perf/fixtures/02/pluck-tape.bin` holds 2,683 spans and 210,486 grids of 12 samples, using the warmed song state before bar 5.
+`tests/perf/fixtures/02/pluck-tape.bin` holds 2,683 spans and 210,518 grids of 12 samples, using the warmed song state before bar 5.
 
 - The main section records the 2,668 production spans from bars 5–8, including 7-, 8- and 9-grid spans, note releases and retriggers.
 - The continuation section renders one 7-, 8- or 9-grid span per job from the state at the 460,800-frame boundary.
@@ -231,7 +231,7 @@ The case rejects any digest mismatch, any grid counted twice or missed, any fall
 The reference limits were measured at revision `f61f891` with its fixed eight-grid grouping policy, replayed through the same tape and rank 02 guest harness.
 The original reference instruction count is 793,345,384 and the candidate must use at most 95% of it.
 The stricter post-merge check keeps that original limit and additionally requires `candidate × 100 ≤ 621689951 × 70`,
-measured at `70d2559`, so the integer limit is 435,182,965; the candidate uses 253,013,060 instructions and 626 scalar grids.
+measured at `70d2559`, so the integer limit is 435,182,965; the candidate uses 252,817,332 instructions and 623 scalar grids.
 `pluck_grouped_grids`, `pluck_group_attempts` and every `pluck_fallback_*` reason are reported counters.
 The post-merge check also keeps scalar fallback at or below 640 grids on the frozen tape.
 `pluck_grids` and the three frame counters must match the reference exactly.
@@ -248,9 +248,9 @@ The master render has no instruction limit because the host path does not build 
 track voice counts, levels, pans, sends and master processing, and enables every track.
 The case renders 921,600 frames in 900 blocks of 1,024 frames at 48 kHz stereo through the production `Engine`.
 It requires six model-19 macro tracks with note events and nonzero audio on every track, zero non-Pluck engine events,
-297 note-on events, and the full master digest `fnv1a64:c21b1f9ef3ae6e62` in `pluck-song-expected.txt`.
+297 note-on events, and the full master digest `fnv1a64:2f7951f0db86b1ca` in `pluck-song-expected.txt`.
 The output contains the header and all 921,600 stereo frames, like `pluck-master`; the reference output digest is
-`sha256:d16292bac1df519db7fa928dbc507d2d19e65572255f13dd267050ea33e0b681`.
+`sha256:caa73221b7755fa5dba5441fe2693c48bdbc4fe83156d016b33cda0cfc7e29bc`.
 Elapsed time is excluded from this deterministic case and from its canonical result; hardware timing is reported separately.
 
 ## The rank 03 case
@@ -407,19 +407,19 @@ The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a0
 
 | Workload | Reference instructions | Allowed instructions | Candidate instructions | Guest digest |
 | --- | ---: | ---: | ---: | ---: |
-| `held` | 36,131,736 | 28,905,388 | 18,094,266 | `0dc789bc9213c166` |
-| `changing` | 36,375,653 | 29,100,522 | 18,808,368 | `b8cc75bff7f86b3c` |
-| `held_auto` | 65,817,687 | 52,654,149 | 41,172,193 | `c598e55faeeca1e2` |
-| `changing_auto` | 65,847,765 | 52,678,212 | 41,205,079 | `84121cc2b57e4511` |
-| `total` | 204,172,841 | 142,920,988 | 119,279,906 | frozen file `sha256:2a56a0560ef737955b0064548cf661b95287c7b6c21ffb05e691e65b29f5b568` |
+| `held` | 36,131,736 | 28,905,388 | 18,114,266 | `0dc789bc9213c166` |
+| `changing` | 36,375,653 | 29,100,522 | 18,820,368 | `b8cc75bff7f86b3c` |
+| `held_auto` | 65,817,687 | 52,654,149 | 41,184,193 | `c598e55faeeca1e2` |
+| `changing_auto` | 65,847,765 | 52,678,212 | 41,217,079 | `84121cc2b57e4511` |
+| `total` | 204,172,841 | 142,920,988 | 119,335,906 | frozen file `sha256:2a56a0560ef737955b0064548cf661b95287c7b6c21ffb05e691e65b29f5b568` |
 
 `held`, `changing`, `held_auto` and `changing_auto` each allow 80% of the reference instruction count.
 `total` allows 70% of their sum, computed with exact integer arithmetic.
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for every Chords budget.
 
 `chords-demo` renders the full eight-bar Demo loop (921,600 frames) and a following 1,024-frame block through the production host `Engine`.
-It checks the frozen header and master digest `fnv1a64:a1db0909a96f6367` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
-The case output file digest is `sha256:643ec462c36173c3b3d7497ae8469ca48f7c7db74b01572a8c54ec4a59246d77`.
+It checks the frozen header and master digest `fnv1a64:c1a28c049dbff0f7` in `chords-demo-expected.txt` and writes all 922,624 stereo frames to the case output.
+The case output file digest is `sha256:e95ed2d174cb2643b7472d2fa97f956431074dd3721513bb712d761862c3a6ac`.
 
 ## The rank 18 cases
 
@@ -761,7 +761,7 @@ It also runs two passing controls, `subdivision-at-limit` and `pluck-post-merge-
 | One lost formatted event | The first formatted stage line is removed after formatting | `counters.trace_events_lost` 0 → 1 and the output digest |
 | Missing fixture | Queue tape path absent | `inputs.queue_tape` expected hash, actual `missing` |
 | Missing trace expectation | Render expected path absent | `inputs.render_expected` expected hash, actual `missing` |
-| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,293,329 → 1,403,147, `counters.demo_batch_max_ticks` 3,655 → 3,995, `counters.demo_claims` 12,642 → 8,915, and the output digest |
+| Restored submission order | Rank 01 dispatch policy ignores cost-aware order | `counters.imbalanced_ticks` 1,000 → 1,100, `counters.imbalanced_batch_max_ticks` 10 → 11, `counters.imbalanced_claims` 500 → 400, `counters.demo_ticks` 1,291,287 → 1,399,521, `counters.demo_batch_max_ticks` 3,655 → 3,995, `counters.demo_claims` 12,606 → 8,901, and the output digest |
 | Missing demo cost tape | Rank 01 demo cost path absent | `inputs.demo_costs` expected hash, actual `missing` |
 | Altered pluck sample | One low bit flipped in the Pluck host output | `output_digest` differs from the reference |
 | Altered master sample | One low bit flipped in the Demo master output | `output_digest` differs from the reference |
@@ -832,14 +832,14 @@ The reference file of each case also pins its input hashes:
 | `references/00/audio-kernel.json` | `7bf65cd7e278bcb3bfde8023637f97970bd6b350d056a57404a432e83a0f8016` |
 | `references/00/queue.json` | `5879611aaf3edf1015ab99dc97d944ee8366714637ac3fee9a0aa70f0b1647ec` |
 | `references/16/render-trace.json` | `65e042b929a8413a283ca31666420f170649410e39cf863ca728a73f1ad9d218` |
-| `references/01/dispatch.json` | `7dffae7e9d4c804c474732f16f945e61d45a99ca3fb5ab9815c4199f741b7607` |
+| `references/01/dispatch.json` | `5ea356cc0ff64e74647f160ffa3727e58913b22dadd1ee4f49f30fe773c847ef` |
 | `references/01/subdivision.json` | `5031cf5f26990b4b7785876bbca63e17777b5f7786e84992bd24f911c20093f9` |
-| `references/02/pluck.json` | `48cf46276f43a6b7d41cb7ee8295d69fb4bc09e7f066340cef5ee85734176a3a` |
-| `references/02/pluck-master.json` | `33d2c2d54061235d72d371f307dab492cc3dfe0f8759c42d15492855c0ace903` |
-| `references/02/pluck-song.json` | `4bdbb31691389c4220312e9ee328c3f08d3e9a2610b0012c368a0da945852dc8` |
+| `references/02/pluck.json` | `e27734e4354c90be17ec7d70627ef029bf684466d8d95ca13e99088213aa708f` |
+| `references/02/pluck-master.json` | `830d68dc66e5d2d434ea52919570ae439147c660128fa978a694ad602bb05f15` |
+| `references/02/pluck-song.json` | `bd076e9153f4909daf251ae81920ce4fdf39e6ebbbea13f437f28088fd4b5610` |
 | `references/03/pad.json` | `5ccf6fed8469305fb651972222c3f69c37009e0848d0907801c71a148d6c5893` |
 | `references/04/chords.json` | `92bdd46fc79d36687dd24c18e9f0c36ec9b8a4807bce56143f0ecb922caf5809` |
-| `references/04/chords-demo.json` | `179b76f0f24d81b6ed908d77f8f5b1e0a0195000d4a585650de6ec8b5b964fd3` |
+| `references/04/chords-demo.json` | `168ad6fd483164c51b071fd8622f8fe1b895319be68a4588454951b8ff2eab9b` |
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |
 | `references/07/sampler-mix.json` | `5cc54a7f55b4da7d416aa0f968fdc18302a45a296925c555b3589538532eee5a` |
@@ -847,7 +847,7 @@ The reference file of each case also pins its input hashes:
 | `references/18/audio-equivalence.json` | `82f77a992f6a66d2cdfcd0f5fa1549cfac5d14c6483a0b42af14560c7734ac1a` |
 | `references/18/helper-lanes.json` | `12830b621c615967d04a453d55ce3cb639f8ac53447439f00f05201c4f1325d9` |
 | `references/18/chord-wake.json` | `ffa5b63bc9fa46cf8b6cb52318a776aca01ba0f2afc36cef4a975601d5863b26` |
-| `references/18/kernel-bounds.json` | `9f27f656e65d9cc968d02f4ac46881ed52f5afc7c803e5fb5e75a5471818b039` |
+| `references/18/kernel-bounds.json` | `be2ee2537925e212c9d3c4c0505d55f11a0fbe8d863f4ff73c9f3374212f6baa` |
 
 ## Runner profiles
 

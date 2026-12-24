@@ -2,4 +2,4 @@ twill-perf/pluck-master/1
 frames=921600
 channels=2
 sample_rate=48000
-digest=fnv1a64:1bede0ab41ef1cc4
+digest=fnv1a64:8f7fe31a961f1ee1

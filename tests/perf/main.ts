@@ -1356,7 +1356,7 @@ async function commandSelfcheck(cpus: string | null) {
         {
           field: "counters.demo_ticks",
           expected: reference.limits.demo_ticks,
-          actual: 1403147,
+          actual: 1399521,
         },
         {
           field: "counters.demo_batch_max_ticks",
@@ -1366,7 +1366,7 @@ async function commandSelfcheck(cpus: string | null) {
         {
           field: "counters.demo_claims",
           expected: reference.limits.demo_claims,
-          actual: 8915,
+          actual: 8901,
         },
         { field: "output_digest", expected: reference.output_digest, differs: true },
       ],

@@ -30,7 +30,7 @@
     "pluck_scalar_grids": "grid"
   },
   "inputs": {
-    "pluck_expected": "sha256:f8a4fa8f4b16e1eea056461821bbc3e3c931797b6596a54ddb70fc89e2a6efdd",
+    "pluck_expected": "sha256:a3dacf38345716fbebe1d895834a678edb82a5ec4ffe33441f9c40738762ec38",
     "pluck_tape": "sha256:5fe48819b0f2128ffbf371c12e2699b8737e10ed68cf29630dee53934baca47c"
   },
   "limits": {
@@ -53,10 +53,10 @@
     "pluck_fallback_unprepared": 0,
     "pluck_fallback_unsupported": 0,
     "pluck_fallback_warmup": 18703,
-    "pluck_grids": 210486,
+    "pluck_grids": 210518,
     "pluck_group_attempts": 22087,
     "pluck_grouped_grids": 176464,
-    "pluck_main_frames": 2524140,
+    "pluck_main_frames": 2524524,
     "pluck_scalar_grids": 34004
   },
   "improvement": {
@@ -94,7 +94,7 @@
       "pluck_scalar_grids": 100
     }
   },
-  "output_digest": "sha256:60006e49b7bbfedb8f8183abec910f01c44b8c278376e53dacdc5904eeb76aeb",
+  "output_digest": "sha256:7fc09a9ef979ccd0df208b09166a33c2562ca769c6c1f7c037900c4608a9974f",
   "provenance": {
     "revision": "f61f8910ad4e6af91adb8c19c39dba94e4c4f741",
     "adapter": "twill_perf/1",

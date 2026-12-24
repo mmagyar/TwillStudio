@@ -49,8 +49,8 @@
     "single_ticks": "tick"
   },
   "inputs": {
-    "demo_costs": "sha256:9616f3f08835dafa49eeaa8938fc29835e2886caa5f6c3ba51bc5455476e44a3",
-    "dispatch_expected": "sha256:91652b4226a282686303965730afd4cc89cfd207b5e2dac81ea7948b750a0617",
+    "demo_costs": "sha256:286558a37aafe3802ff95da52e9d07125a4e8adcce2fe39c82755c07f256f457",
+    "dispatch_expected": "sha256:22a5b9dce426550a5180823556493b170be31c393a80478a2ae5ffd164563d1f",
     "dispatch_tape": "sha256:f60155bc8f942293cc2b743ceb64c5d64fb4d1189683e543d389ab154fff0a75"
   },
   "limits": {
@@ -63,10 +63,10 @@
     "balanced_ticks": 400,
     "demo_batch_max_ticks": 3655,
     "demo_batches": 1091,
-    "demo_claims": 12642,
-    "demo_completions": 18366,
-    "demo_distinct": 18366,
-    "demo_ticks": 1293329,
+    "demo_claims": 12606,
+    "demo_completions": 18352,
+    "demo_distinct": 18352,
+    "demo_ticks": 1291287,
     "engine_demo_costs_match": 1,
     "engine_dispatch_batches": 1091,
     "engine_order_match": 1,
@@ -75,12 +75,12 @@
     "imbalanced_completions": 600,
     "imbalanced_distinct": 600,
     "imbalanced_ticks": 1000,
-    "ledger_entries": 20266,
-    "mix_events": 18366,
+    "ledger_entries": 20252,
+    "mix_events": 18352,
     "reference_balanced_batch_max_ticks": 4,
     "reference_balanced_ticks": 400,
     "reference_demo_batch_max_ticks": 3910,
-    "reference_demo_ticks": 1408509,
+    "reference_demo_ticks": 1404285,
     "reference_imbalanced_batch_max_ticks": 11,
     "reference_imbalanced_ticks": 1100,
     "reference_serial_batch_max_ticks": 15,
@@ -98,9 +98,9 @@
     "single_distinct": 100,
     "single_ticks": 700
   },
-  "output_digest": "sha256:91652b4226a282686303965730afd4cc89cfd207b5e2dac81ea7948b750a0617",
+  "output_digest": "sha256:22a5b9dce426550a5180823556493b170be31c393a80478a2ae5ffd164563d1f",
   "provenance": {
-    "revision": "cfb6c71939ce9a408af541d6f5c9a40ceec250f5",
+    "revision": "15f5f3b2629204f8c00fb9205c61511ee5b9051e",
     "adapter": "twill_perf/1",
     "environment": "sha256:6691731da2986ae9901d167085aa4013dfb559ba8b3d55b6894055c58974e151"
   }

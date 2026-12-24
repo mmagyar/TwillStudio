@@ -4,4 +4,4 @@ loop_frames=921600
 following_frames=1024
 channels=2
 sample_rate=48000
-digest=fnv1a64:a1db0909a96f6367
+digest=fnv1a64:c1a28c049dbff0f7
