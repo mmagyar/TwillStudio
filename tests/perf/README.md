@@ -497,7 +497,7 @@ The scalar build runs the portable code. The host requires the RMS error, relati
 | `shaped-analog` | the same | 1.1e-3 / 5.7e-3 | 2.5e-3 | 1.2e-2 |
 | `shaped-strings` | the same with String machine | 6.4e-4 / 4.8e-4 | 1.5e-3 | 1e-3 |
 | `moving-tone` | Wavetable, Pluck and mono sample chords with an LFO on the cutoff and a drive lane | 1.0e-4 / 3.1e-4 | 2e-4 | 5e-4 |
-| `sleeping-group` | the peak of each of 12 legato notes on a loud Wavetable track that fades out while two quiet ones still sound | 0.17 / 0.23 | 0.3 | 0.45 |
+| `sleeping-group` | the peak of each of 12 legato notes on a loud Wavetable track that fades out while two quiet ones still sound | 0.12 / 0.25 | 0.25 | 0.45 |
 | `mixed-tone` | clean Wavetable, filtered and driven Wavetable, and a driven stereo sample together at different pans | 3.5e-4 / 2.2e-4 | 8e-4 | 5e-4 |
 | `mixed-filters` | five Wavetable tracks with different filter types, drive and banks, two of them with a Timbre lane that steps and holds, in calls of 1,020 frames | 5.5e-4 / 3.6e-4 | 1.2e-3 | 8e-4 |
 | `metal-bach` | three seconds of the busiest part of `tests/MetalBachSong.h`, without its drums | 2.6e-3 / 4.7e-3 | 6e-3 | 1e-2 |
