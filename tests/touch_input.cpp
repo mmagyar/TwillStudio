@@ -143,6 +143,22 @@ void test_touch_and_buttons_share_the_selection() {
   CHECK(vita.app.track() == 1);
 }
 
+void test_suspend_is_not_a_tap() {
+  for (const bool suspended : {false, true}) {
+    Vita vita;
+    const twill::Rect bar = vita.app.arrangement().bar_rect(1, 5);
+    const auto& clips = vita.app.project().tracks[1].arrangement;
+    vita.app.history().set_arrangement(1, {});
+    vita.frame();
+    vita.finger(SDL_FINGERDOWN, Vita::across(bar), Vita::down(bar));
+    vita.frame();
+    if (suspended) vita.fingers.cancel(vita.platform.pointer);
+    else vita.finger(SDL_FINGERUP, Vita::across(bar), Vita::down(bar));
+    vita.frame();
+    CHECK(clips.size() == (suspended ? 0u : 1u));
+  }
+}
+
 void test_suspend_lets_go_of_everything() {
   {
     Vita vita;
@@ -195,6 +211,7 @@ int main(int, char**) {
       {"rear_touches_do_nothing", test_rear_touches_do_nothing},
       {"one_tap_is_one_action", test_one_tap_is_one_action},
       {"touch_and_buttons_share_the_selection", test_touch_and_buttons_share_the_selection},
+      {"suspend_is_not_a_tap", test_suspend_is_not_a_tap},
       {"suspend_lets_go_of_everything", test_suspend_lets_go_of_everything},
   };
   for (const auto& test : tests) {
