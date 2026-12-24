@@ -220,11 +220,12 @@ The rank 02 fixture freezes Demo bars 5–8 with Pluck soloed and a continuation
 
 The host scalar path renders the tape directly and produces the main, continuation and edge sample digests.
 The ARM guest embeds the same tape and renders it twice. The first pass uses the original string code, which runs when Aux is also requested, and reports its digests, so they must equal the host's.
-The second pass uses the grouped path over the same grids. Every sample must stay within 0.0001 of the first pass, and only this pass is counted: `pluck_begins` starts the count and `pluck_measured` stops it.
-The second pass also decides when each voice has faded out. That decision may differ from the first pass in at most 4 spans; it differs in 2.
+The second pass uses the grouped path over the same grids. Every sample must stay within 0.00004 of the first pass, where the largest measured difference is 0.000015, and only this pass is counted: `pluck_begins` starts the count and `pluck_measured` stops it.
+The second pass also decides when each voice has faded out. By the end of a span that decision may differ from the first pass in at most 4 spans; it differs in 2.
 A voice that has faded out clears its strings before the next note, as `Engine` does. The replays also reseed its noise from the note start, which `Engine` does not do. Without that, the two passes would have used up different amounts of random numbers, and their noise bursts could not be compared.
 The grouping decision, guard clamping, `PluckGridBatch::Input` construction (`PluckSpanBatch`) and `perf::kPluck*` updates live in `src/engine/PluckBatch.h`, shared by `Engine::render_span` and the guest.
-The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output equality against a scalar voice.
+The guest reports the production `perf::read` counters and checks a synthetic resumed span (`start > 0`) through the same `PluckSpanBatch` path, asserting its input fields, callback clocks, grouped and scalar counts, and nonzero output close to a scalar voice.
+That span may differ by 0.0001; the largest measured difference is 0.000061.
 It also checks unsupported modulated patches, a low-harmonics patch, a string-noise trigger rejection and `record_scalar_unsupported()` counter deltas.
 A second guest links the production `Engine`, `Dispatch`, `Snapshot` and project code and runs macro callbacks. It compares the model-19 grouped fast path with an independent scalar voice, splits callbacks and checks the scalar and unsupported counts, confirms split and whole-grid model-8 callbacks leave those counters and warmup unchanged, confirms one filtered model-19 callback records every grid, and calls the resumed `Engine::render_span` fast path and low-harmonics scalar path with `start` 3.
 The case rejects any digest mismatch, any grid counted twice or missed, any fallback count that does not equal the scalar grid count, any failed or missing guest self-check, any missing expected output, any tape lacking 7-, 8- or 9-grid spans, retriggers, releases or pan changes, and any tape exceeding the output bound.
@@ -401,7 +402,7 @@ Each stream has 4,000 measured blocks of 12 frames and an 86-block, 1,032-frame 
 
 The ARM guest runs the production `PlaitsVoice::render_group` with a `WaveGroup` over the tape.
 `chords_measured` stops counting after the 48,000 main frames, before the continuation and the per-voice scalar `PlaitsVoice::render` comparison.
-The guest requires every grouped output sample to stay within 0.0001 of the scalar path, including the continuation, and hashes all four workload outputs.
+The guest requires every grouped output sample to stay within 0.000015 of the scalar path, where the largest measured difference is 0.0000061, including the continuation, and hashes all four workload outputs.
 `chords-expected.txt` is the frozen expected digest file written by the guest.
 The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a07e5e9865` with the same adapter and environment.
 
@@ -413,6 +414,7 @@ The reference limits were measured at revision `70d255954b1db7a42ff9cf39635d29a0
 | `changing_auto` | 65,847,765 | 52,678,212 | 41,217,079 | `84121cc2b57e4511` |
 | `total` | 204,172,841 | 142,920,988 | 119,335,906 | frozen file `sha256:2a56a0560ef737955b0064548cf661b95287c7b6c21ffb05e691e65b29f5b568` |
 
+The counts cover grids rendered one at a time by `render_group`. `Engine` renders steady chords up to eight grids at a time with `run_group`, which no instruction limit covers.
 `held`, `changing`, `held_auto` and `changing_auto` each allow 80% of the reference instruction count.
 `total` allows 70% of their sum, computed with exact integer arithmetic.
 `./tools/perf selfcheck` checks the largest passing integer and the next instruction for every Chords budget.
@@ -437,7 +439,7 @@ remaining frames and the continuation render callback spans of 3, 4 and 5 frames
 the vector width minus one, exact width and plus one for sampler interpolation, envelope scaling and
 panning, and leave scalar tails after vector chunks. The guests emit every channel sample in order.
 The host checks all 10,240 channel samples per fixture. Sampler loops and pan ramps must match bit for bit.
-Pluck, Pad, Chords and release tails may differ by at most 0.0002. The host computes the scalar and vector
+Pluck, Pad, Chords and release tails may differ by at most 0.0002; the largest measured difference is 0.0001. The host computes the scalar and vector
 digests itself, and rejects any first mismatch with its fixture, frame, channel and scalar/vector bits.
 The vector guest must report nonzero production execution for each eligible vector path and for scalar
 tails: `pluck_grouped_grids`, `pad_vector_frames`, `wavetable_vector_voice_blocks`,
@@ -463,7 +465,7 @@ Each of the nine runs is a separate process that renders three scenes of 42 call
 `steady` and `automated` change the mix every seven callbacks, drop every send at callback 34, loop, preview a sample, change tempo, stop and restart.
 The guest digests the audio, meters, compressor reduction, voice count and position of every callback.
 The host requires each digest with 1 and 2 helpers to equal the one without helpers, and names the first callback that differs.
-`rising-send` differs without helpers, because one grid at a time and eight grids together round differently. There the digests with 1 and 2 helpers must be equal, and every sample must stay within 0.0003 of the run without helpers.
+`rising-send` differs without helpers, because one grid at a time and eight grids together round differently. There the digests with 1 and 2 helpers must be equal, and every sample must stay within 0.00006 of the run without helpers, where the largest measured difference is 0.000028.
 
 A run fails when it lacks a callback, frame or its end line, is silent, or reports another rate or helper count.
 `wet_mix_dispatches` and `effect_dispatches` must be above zero with helpers and zero without them.
@@ -838,7 +840,7 @@ The reference file of each case also pins its input hashes:
 | `references/02/pluck-master.json` | `830d68dc66e5d2d434ea52919570ae439147c660128fa978a694ad602bb05f15` |
 | `references/02/pluck-song.json` | `bd076e9153f4909daf251ae81920ce4fdf39e6ebbbea13f437f28088fd4b5610` |
 | `references/03/pad.json` | `5ccf6fed8469305fb651972222c3f69c37009e0848d0907801c71a148d6c5893` |
-| `references/04/chords.json` | `92bdd46fc79d36687dd24c18e9f0c36ec9b8a4807bce56143f0ecb922caf5809` |
+| `references/04/chords.json` | `fc4d70dd354180faf48f35ebffd39d0185d2f469bdd1c5e4007f2562a6025a3d` |
 | `references/04/chords-demo.json` | `168ad6fd483164c51b071fd8622f8fe1b895319be68a4588454951b8ff2eab9b` |
 | `references/05/worker-waits.json` | `0e065b8edfdfa4a7a32960306d6a8303b26bd4fd543c33005eb6dee091b645e8` |
 | `references/06/steady-voices.json` | `1ed2e22a97ea375c620903ae1239a2c08122afa4afc686e0bc0a97f30bd43b44` |

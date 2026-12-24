@@ -46,7 +46,8 @@ struct State {
   bool retired;
 };
 
-constexpr float kLargestDifference = 1e-4f;
+constexpr float kLargestDifference = 4e-5f;
+constexpr float kLargestResumeDifference = 1e-4f;
 constexpr int kMostRetiredApart = 4;
 alignas(16) unsigned char g_voice_storage[2][8][sizeof(PlaitsVoice)];
 alignas(16) unsigned char g_resume_storage[2][sizeof(PlaitsVoice)];
@@ -331,9 +332,9 @@ __attribute__((noinline)) int resume_check() {
   if (!inputs_ok || resumed_callbacks != 12) return 6;
   float loudest = 0;
   for (const float sample : scalar_out) loudest = std::max(loudest, std::fabs(sample));
-  if (loudest < 100 * kLargestDifference) return 7;
+  if (loudest < 100 * kLargestResumeDifference) return 7;
   for (int i = 0; i < 20 * 12; ++i)
-    if (!(std::fabs(grouped_out[i] - scalar_out[i]) <= kLargestDifference)) return 8;
+    if (!(std::fabs(grouped_out[i] - scalar_out[i]) <= kLargestResumeDifference)) return 8;
   if (twill::perf::read(twill::perf::kPluckGroupedGrids) - grouped_before != 20) return 9;
   if (twill::perf::read(twill::perf::kPluckScalarGrids) - scalar_before != 0) return 10;
   return 0;

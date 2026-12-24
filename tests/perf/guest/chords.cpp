@@ -102,7 +102,7 @@ __attribute__((always_inline)) inline MacroParams params_for(const ChordsBlock& 
 }
 
 bool close(float a, float b) {
-  constexpr float kLargestDifference = 1e-4f;
+  constexpr float kLargestDifference = 1.5e-5f;
   return std::fabs(a - b) <= kLargestDifference;
 }
 

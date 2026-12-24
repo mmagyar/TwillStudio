@@ -3943,7 +3943,7 @@ void run_helper_lanes(const std::string& output_path, const std::string& guest_p
     fail("helper-lanes: unknown injection %s", inject.c_str());
   if (guest_path.empty()) infra("helper-lanes: no guest directory was given");
   const std::string elf = guest_path + "/helper_lanes";
-  constexpr double kLargestDifference = 3e-4;
+  constexpr double kLargestDifference = 6e-5;
   constexpr int kGridByGridScene = 2;
   std::string text = "twill-perf/helper-lanes/1\n";
   uint64_t compared = 0, frames = 0, wet_mix_dispatches = 0, effect_dispatches = 0;
