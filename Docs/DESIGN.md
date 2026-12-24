@@ -240,10 +240,18 @@ fixed-size arrays with the UI. Instead:
 - **The file format allows up to 16 tracks**, so a project made on a bigger machine opens anywhere.
   If it has more tracks than the device runs, the extra tracks load, show and can be edited, but are
   marked as not playing on this device. Nothing is dropped from the file.
-- Voices are the finer limit: when the total across tracks would exceed `max_voices()`, the oldest
+- Voices are the finer limit: when the total across tracks would exceed the voice limit, the oldest
   releasing voices are stolen first. *As built:* when that cuts off a held note, or a tail still
   above -30 dB, the top bar shows "Voices full" (in place of "Playing") for 1.5 s. The demo song
   steals only quieter tails, so it never shows.
+- The voice limit starts at `max_voices()`. The **Voice limit** setting changes it to any number from 1 to
+  `Engine::kMaxVoices` (256): Left/Right by 1, R + Left/Right by 16. Up to two more voices sound for the
+  5 ms fade of a note being cut. `max_synth_voices()`, the separate limit on macro-oscillator voices on
+  handhelds, applies only until the user picks a number. A on the row goes back to the device's limits there.
+- An `Engine` allocates its voices when it is made, so a new limit makes a new engine, as the engine rate does:
+  0.4 s after the last change or when the menu closes, and only once playback stops. If the new engine can't
+  be made or the audio doesn't reopen, the limit before it stays. Renders use the same limit, without
+  the synth limit.
 - *As built:* a project always has the platform's number of tracks; they aren't added or deleted.
   The track settings panel (X on a track's name) opens on Engine, under **Name**: Left/Right steps
   through a list of part names (Drums, Bass, Chords, Lead...), and A opens the letter editor the
@@ -954,8 +962,8 @@ four hints at 640x480).
 - **The main menu** (it was the "settings panel") is titled MAIN MENU, with the version and commit
   beside the title for testing, and runs in sections as a desktop app's menus do: **Song** (Name,
   New project, Load, Save, Render to WAV, Render stems), **Music** (Tempo, Key, Scale), **MIDI**
-  (Record from MIDI, MIDI clock, MIDI devices), **Settings** (Theme, New song names, Audio buffer, and
-  Engine rate on the Vita)
+  (Record from MIDI, MIDI clock, MIDI devices), **Settings** (Theme, New song names, Audio buffer,
+  Voice limit, and Engine rate on the Vita)
   and **Help** (Controls, About).
 - **The clip panel** starts with **Loop length** (it was "Clip length", further down): how long the
   clip's pattern is before it repeats, as against how long the arrangement plays it. Its last row,

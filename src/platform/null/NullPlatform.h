@@ -183,7 +183,9 @@ class NullPlatform : public Platform {
   size_t budget = 0;  // what sample_budget answers
   size_t sample_budget() const override { return budget; }
   int max_tracks() const override { return 8; }
-  int max_voices() const override { return 16; }
+  int voices = 16, synth_voices = 0;
+  int max_voices() const override { return voices; }
+  int max_synth_voices() const override { return synth_voices; }
   // For code that works against the clock within a frame (a render's time slice): each read of the
   // clock moves it on by this much. Off by default, so a frame is a single instant.
   uint64_t read_step_us = 0;

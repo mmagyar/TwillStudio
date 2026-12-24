@@ -44,6 +44,9 @@ Safe queues three 1,024-frame blocks. **Low** requests 512 frames for shorter la
 **Engine rate** sets how fast sound is computed: 48 kHz, or 32 or 24 kHz to spend less processor time.
 Lower rates lose treble: 24 kHz fades out above about 9 kHz. WAV exports always render at 48 kHz.
 Very high notes play flat on oscillator-based sounds: from MIDI note 115 at 24 kHz and 120 at 32 kHz, and from 103 and 108 on **Formant**.
+**Voice limit** sets how many notes and note tails can sound at once, from 1 to 256. The Vita starts at 64.
+Press **Left** or **Right** to change it by 1, or hold **R** to change it by 16.
+A higher limit cuts fewer notes off and takes more processor time. WAV exports use the same limit.
 Stop playback to apply a pending change.
 The Vita supports audio output only. MIDI, microphone input and touch controls are disabled.
 
