@@ -1,9 +1,9 @@
 twill-perf/pluck/1
 spans=2683
-grids=210468
-main_frames=2523924
-main_digest=fnv1a64:137fb4c2ecf4f0a4
+grids=210486
+main_frames=2524140
+main_digest=fnv1a64:4037ede889156aa3
 continuation_frames=780
-continuation_digest=fnv1a64:7cfa213d545dc8bf
+continuation_digest=fnv1a64:15ad7e5d362f07c4
 edge_frames=912
 edge_digest=fnv1a64:9a5a8aa5a6d8b057
