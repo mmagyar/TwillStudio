@@ -173,6 +173,51 @@ void moving_tone(int rate) {
   emit("moving-tone", samples);
 }
 
+void sleeping_group(int rate) {
+  constexpr Tick kStep = kTicksPerQuarter * 3 / 2;
+  constexpr Tick kGap = 4;
+  constexpr int kNotes = 12;
+  Project project;
+  project.loop = false;
+  for (int index = 0; index < 3; ++index) {
+    Track track;
+    track.instrument = InstrumentType::Macro;
+    track.voices = 0;
+    track.level = index == 0 ? 1.0f : 0.02f;
+    track.macro.engine = 13;
+    track.macro.decay = index == 0 ? 0 : 0.7f;
+    project.tracks.push_back(track);
+    Clip& clip = project.add_clip(index, kNotes * kStep);
+    project.tracks[size_t(index)].arrangement.push_back({0, clip.id, 0, kNotes * kStep});
+    for (int step = 0; step < kNotes; ++step) {
+      Note note;
+      note.id = clip.next_note_id++;
+      note.start = step * kStep;
+      note.length = kStep - kGap;
+      note.pitch = uint8_t(48 + 5 * index + 2 * step);
+      clip.notes.push_back(note);
+    }
+    clip.sort();
+  }
+  Engine engine(6, 0, rate);
+  engine.start_workers(0, nullptr, nullptr, true);
+  engine.submit(build_snapshot(project, kMaxTracks, 1));
+  engine.play();
+  constexpr int kFrames = 240;
+  const int blocks = rate * 3 / 4 / kFrames;
+  std::vector<float> peaks;
+  float out[2 * kFrames];
+  for (int step = 0; step < kNotes; ++step) {
+    float peak = 0;
+    for (int block = 0; block < blocks; ++block) {
+      engine.render(out, kFrames);
+      for (const float x : out) peak = std::max(peak, std::fabs(x));
+    }
+    peaks.push_back(peak);
+  }
+  emit("sleeping-group", peaks);
+}
+
 void mixed_tone(int rate) {
   constexpr int kStereoTrack = 2;
   SampleData tone;
@@ -370,6 +415,7 @@ int main(int argc, char** argv) {
   shaped("shaped-analog", 8, rate);
   shaped("shaped-strings", 6, rate);
   moving_tone(rate);
+  sleeping_group(rate);
   mixed_tone(rate);
   mixed_filters(rate);
   metal_bach(rate);

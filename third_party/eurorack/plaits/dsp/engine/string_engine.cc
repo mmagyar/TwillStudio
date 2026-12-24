@@ -311,7 +311,7 @@ void StringEngine::Render(
   }
   
   const float f0 = NoteToFrequency(parameters.note);
-  f0_[active_string_] = f0;
+  f0_[active_string_] = stale_[active_string_] ? 0.0f : f0;
   last_note_ = parameters.note;
   f0_delay_.Write(f0);
   

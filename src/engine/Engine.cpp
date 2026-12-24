@@ -1630,7 +1630,12 @@ void Engine::render_task(int k, int n, bool gs, bool ge, float glide) {
         if (excess_gain_ > 1 && v.last_peak <= kLastBit) watch_residue(v, o, gl[i] + gr[i], n, true);
         finish_grid(v, pc, v.last_peak, n, at);
       }
-      for (; g < grids; ++g) job_out_[group.first[i] * batch_size_ + j + g].tl = -1;
+      for (; g < grids; ++g) {
+        job_out_[group.first[i] * batch_size_ + j + g].tl = -1;
+        if (v.track < 0 || v.gate <= 0) continue;
+        v.gate -= n;
+        if (v.gate <= 0) release(v, clock_ + uint64_t((j + g) * n));
+      }
       retired |= v.track < 0 || v.asleep;
     }
     j += grids;
