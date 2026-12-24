@@ -210,7 +210,7 @@ Both run over SSH on a handheld: copy them from `build/knulli/` to the device's 
 For a desktop host, configure and build the benchmark and tests with:
 
     cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build build/host --target twill_bench twill_tests twill_vita_storage_tests
+    cmake --build build/host --target twill_bench twill_tests twill_touch_input_tests twill_vita_storage_tests
 
 ## Releases
 

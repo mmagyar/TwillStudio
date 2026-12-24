@@ -45,7 +45,21 @@ Safe queues three 1,024-frame blocks. **Low** requests 512 frames for shorter la
 Lower rates lose treble: 24 kHz fades out above about 9 kHz. WAV exports always render at 48 kHz.
 Very high notes play flat on oscillator-based sounds: from MIDI note 115 at 24 kHz and 120 at 32 kHz, and from 103 and 108 on **Formant**.
 Stop playback to apply a pending change.
-The Vita supports audio output only. MIDI, microphone input and touch controls are disabled.
+The Vita supports audio output only. MIDI and microphone input are disabled.
+
+### Touch
+
+The front touchscreen works alongside the buttons and shares their selection. The rear touchpad does nothing.
+
+- **Everywhere:** tap a view's name to show it, and the transport to play or stop.
+- **Panels:** tap a row to select it and tap it again to use it. Drag across a row to change its value, or up and down to scroll.
+  Tap outside the panel to close it.
+- **Arrangement:** tap an empty bar for a new clip, double tap a clip to open it, and hold it for its menu.
+  Drag a clip to move it or its right end to resize it. Drag elsewhere or use two fingers to scroll. Pinch to zoom.
+- **Piano roll:** tap an empty cell to add a note and double tap a note to delete it. Drag a note to move it or its right end to resize it.
+  Hold, then drag to select an area. Drag empty cells or use two fingers to scroll. Pinch to change the grid.
+- **Mixer:** touch or drag a slider to set it, and double tap it to reset it. Tap **M** or **S** to mute or solo.
+- **Sound:** touch or drag a setting's bar to set it, double tap it to reset it, and tap the picture to hear the sound.
 
 ## Projects and samples
 

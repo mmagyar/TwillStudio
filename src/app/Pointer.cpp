@@ -37,6 +37,7 @@ void PointerTracker::two_finger_metrics(int& cx, int& cy, float& spread) const {
 
 void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t now_us, float slop) {
   out_.clear();
+  press_called_off_ = false;
   slop_ = slop;
   for (const PointerEvent& e : events) {
     if (e.type == PointerEvent::Wheel) {
@@ -67,6 +68,7 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
       // A second finger: two-finger pan and pinch, and whatever the first had begun is called off.
       if (e.type == PointerEvent::Down && fingers_.size() == 2 && state_ != State::TwoFingers) {
         if (state_ == State::Dragging) emit(Gesture::Cancel, last_x_, last_y_);
+        else if (state_ == State::Pending || state_ == State::LongPressed) press_called_off_ = true;
         state_ = State::TwoFingers;
         two_finger_metrics(pan_x_, pan_y_, spread_);
         continue;
@@ -155,6 +157,8 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
           tap_button_ = button_;
           emit(Gesture::Tap, down_x_, down_y_);
           out_.back().taps = tap_count_;
+        } else if (state_ == State::Pending || state_ == State::LongPressed) {
+          press_called_off_ = true;
         }
         state_ = State::Idle;
         break;

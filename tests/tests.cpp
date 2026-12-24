@@ -4355,6 +4355,26 @@ void test_benchmark_start_stop() {
   CHECK(ui.app.message_text() != warning);
 }
 
+void test_benchmark_forgets_a_finger_lifted_meanwhile() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.pointer(PointerEvent::Down, 5, ui.canvas.height() - 1, 1, true, 1);
+  ui.step(0);
+  ui.app.open_benchmark();
+  CHECK(ui.go_to_row("Live playback stress"));
+  ui.tap(twill::kA);
+  CHECK(ui.app.benchmarking());
+  ui.pointer(PointerEvent::Up, 5, ui.canvas.height() - 1, 1, true, 1);
+  ui.step(0);
+  ui.app.stop_benchmark();
+  ui.step(0);
+  CHECK(ui.app.notice_open());
+  ui.pause();
+  ui.pointer(PointerEvent::Down, 500, 400, 1, true, 2);
+  ui.step(0);
+  CHECK(!ui.app.notice_open());
+}
+
 void test_benchmark_remote_stop() {
   UiDriver ui;
   ui.app.open_benchmark();
@@ -6503,6 +6523,89 @@ void test_ui_touch_roll() {
   for (uint32_t id : roll.selection()) selected = selected || id == first.id;
   CHECK(selected);
   CHECK(ui.clip().notes.size() == before);
+}
+
+void test_ui_touch_held_press_is_let_go() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.tap(twill::kRight, twill::kSelect);
+  ui.step(0);
+  const twill::Rect keys = ui.app.roll().keys_rect();
+  const twill::Note first = ui.clip().notes.front();
+  const twill::Rect row = ui.app.roll().cell_rect(first.start, first.pitch);
+  const int x = keys.x + keys.w / 2, y = row.y + row.h / 2;
+
+  ui.pointer(PointerEvent::Down, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.platform.advance_ms(600);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Up, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+
+  ui.pause();
+  ui.pointer(PointerEvent::Down, x, y, 1, true, 1);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Down, x + 300, y, 1, true, 2);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+  ui.pointer(PointerEvent::Up, x, y, 1, true, 1);
+  ui.pointer(PointerEvent::Up, x + 300, y, 1, true, 2);
+  ui.step(0);
+
+  ui.pause();
+  ui.pointer(PointerEvent::Down, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == first.pitch);
+  ui.pointer(PointerEvent::Cancel, x, y, 1, true);
+  ui.step(0);
+  CHECK(ui.app.roll().key_held() == -1);
+}
+
+void test_ui_touch_edits_stay_separate_undo_steps() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  ui.app.show(twill::App::View::Mixer);
+  ui.step(0);
+  const twill::Project& p = ui.app.project();
+  const twill::Rect kick = ui.app.mixer().cell_rect(0, twill::MixerView::kLevelRow);
+  const twill::Rect mute = ui.app.mixer().cell_rect(1, twill::MixerView::kMuteRow);
+  const int x = kick.x + kick.w / 2, bottom = kick.bottom() - 1;
+
+  ui.pointer(PointerEvent::Down, x, bottom, 1, true);
+  ui.step(0);
+  ui.platform.advance_ms(600);
+  ui.step(0);
+  ui.pointer(PointerEvent::Up, x, bottom, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[0].level == 0);
+  ui.pause();
+  ui.pointer(PointerEvent::Down, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.pointer(PointerEvent::Up, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[1].mute);
+  ui.app.history().undo();
+  CHECK(!p.tracks[1].mute && p.tracks[0].level == 0);
+
+  ui.pause();
+  ui.pointer(PointerEvent::Down, x, kick.y, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[0].level > 0.99f);
+  ui.tap(twill::kRight, twill::kSelect);
+  CHECK(ui.app.view() != twill::App::View::Mixer);
+  ui.pointer(PointerEvent::Up, x, kick.y, 1, true);
+  ui.step(0);
+  ui.app.show(twill::App::View::Mixer);
+  ui.pause();
+  ui.pointer(PointerEvent::Down, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.pointer(PointerEvent::Up, mute.x + mute.w / 2, mute.y + mute.h / 2, 1, true);
+  ui.step(0);
+  CHECK(p.tracks[1].mute);
+  ui.app.history().undo();
+  CHECK(!p.tracks[1].mute && p.tracks[0].level > 0.99f);
 }
 
 void test_ui_pointer_arrangement() {
@@ -9019,6 +9122,7 @@ int main(int argc, char** argv) {
       {"benchmark_calibration", test_benchmark_calibration},
       {"benchmark_stall", test_benchmark_stall},
       {"benchmark_controls", test_benchmark_controls},
+      {"benchmark_forgets_a_finger_lifted_meanwhile", test_benchmark_forgets_a_finger_lifted_meanwhile},
       {"benchmark_remote_stop", test_benchmark_remote_stop},
       {"benchmark_start_stop", test_benchmark_start_stop},
 #ifndef __EMSCRIPTEN__
@@ -9188,6 +9292,8 @@ int main(int argc, char** argv) {
       {"ui_pointer_double_click_opens_once", test_ui_pointer_double_click_opens_once},
       {"ui_pointer_roll", test_ui_pointer_roll},
       {"ui_touch_roll", test_ui_touch_roll},
+      {"ui_touch_held_press_is_let_go", test_ui_touch_held_press_is_let_go},
+      {"ui_touch_edits_stay_separate_undo_steps", test_ui_touch_edits_stay_separate_undo_steps},
       {"ui_pointer_arrangement", test_ui_pointer_arrangement},
       {"ui_touch_arrangement", test_ui_touch_arrangement},
       {"ui_pointer_mixer", test_ui_pointer_mixer},

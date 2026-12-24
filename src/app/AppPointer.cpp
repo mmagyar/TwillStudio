@@ -40,6 +40,13 @@ void App::handle_pointer() {
     if (pointer_top_bar(g)) continue;
     pointer_view(g);
   }
+  if (pointer_.press_called_off()) let_go_view();
+}
+
+void App::let_go_view() {
+  Gesture g;
+  g.kind = Gesture::Cancel;
+  pointer_view(g);
 }
 
 void App::pointer_view(const Gesture& g) {

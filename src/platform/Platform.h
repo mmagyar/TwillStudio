@@ -35,7 +35,7 @@ enum Button : uint32_t {
 constexpr int kNumButtons = 15;
 const char* button_name(Button b);
 
-// A mouse, a finger or a pen, where there is one (the desktop and the browser; not the handhelds):
+// A mouse, a finger or a pen, where there is one (the desktop, the browser and the Vita's front screen):
 // what it did since the last frame, in display pixels. The app turns these into taps, drags and
 // so on (app/Pointer.h); the buttons stay the main way to work.
 struct PointerEvent {

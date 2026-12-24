@@ -42,6 +42,7 @@ class PointerTracker {
   // as much.
   void update(const std::vector<PointerEvent>& events, uint64_t now_us, float slop);
   const std::vector<Gesture>& gestures() const { return out_; }
+  bool press_called_off() const { return press_called_off_; }
   // The drag going on is over for whoever had it: the rest of it (to the release) is dropped.
   void cancel();
 
@@ -55,6 +56,7 @@ class PointerTracker {
   void two_finger_metrics(int& cx, int& cy, float& spread) const;
 
   std::vector<Gesture> out_;
+  bool press_called_off_ = false;
   State state_ = State::Idle;
   float slop_ = 4;
   int id_ = 0, button_ = 1;

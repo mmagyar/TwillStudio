@@ -378,7 +378,7 @@ void App::step_view(int by) {
 
 void App::show(View v) {
   if (v == view_) return;
-  if (view_ == View::PianoRoll) roll_->let_go();  // a key held down with the pointer
+  let_go_view();
   if (view_ == View::Instrument) instrument_->leave();  // the sample recorder closes
   view_ = v;
   close_inspector();
@@ -2008,6 +2008,7 @@ bool App::frame(const InputState& state, Canvas& canvas) {
   input_.update(state.held, now);
   if (state.quit_requested) quit_ = true;
   if (benchmarking()) {
+    pointer_.update(state.pointer, now, u(4));
     if (p_.select_start_quits() && input_.held(kSelect) && input_.held(kStart) && input_.pressed(kSelect | kStart))
       quit_ = true;
     benchmark_->frame(canvas, quit_ || input_.pressed(kB | kStart));
