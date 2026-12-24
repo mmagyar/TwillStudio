@@ -325,7 +325,8 @@ fixed-size arrays with the UI. Instead:
   ends if released and stops rendering if held;
   with the ADSR, a voice ends once the envelope is below -80 dB, or for a driven or resonant voice also below -80 dBFS after
   the gain of the drive and of the low-pass or high-pass resonance, and the filter's ringing is below -90 dBFS
-  (both gains at their loudest when a modulator or lane moves them);
+  (both gains at their loudest when a modulator or lane moves them),
+  or on a track with no modulator or lane once the envelope is below -80 dB and the output has stayed below -76 dBFS for 25 ms;
   a kit slot's decay runs on at its slope to -80 dBFS;
   a low-pass-gate tail still sounding 10 s after release is cut;
   a sample voice reads a run of frames with no edge, loop point or crossfade in reach without the

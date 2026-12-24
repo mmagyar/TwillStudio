@@ -12,6 +12,7 @@ constexpr float kLowestLiveLevel = 0.25f;
 
 void note_movement(SnapTrack& t, ParamId id) {
   if (id == kParamLevel) t.loudest_level = 1;
+  t.anything_moves |= id != kParamNone;
   t.drive_moves |= id == kParamDrive;
   t.resonance_moves |= id == kParamResonance;
 }

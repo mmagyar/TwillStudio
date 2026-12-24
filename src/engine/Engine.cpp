@@ -1727,10 +1727,15 @@ void Engine::finish_grid(Voice& v, const PreparedVoice& pc, float peak, int n, u
     else if (v.instrument == InstrumentType::Macro) v.asleep = v.settled > settle_blocks_ && decayed(v, pc, false, kDecayedCeiling);
     return;
   }
-  v.quiet = inaudible || (peak < kQuietLevel && level * post_gain_ < kFaintestCut) ? v.quiet + 1 : 0;
+  const bool faint = level * post_gain_ < kFaintestCut && (uses_adsr || peak < kQuietLevel);
+  v.quiet = inaudible || faint ? v.quiet + 1 : 0;
   bool finished = v.settled > settle_blocks_ && decayed(v, pc, true, kDecayedCeiling);
-  if (uses_adsr) finished |= faded || (v.instrument == InstrumentType::Sampler && v.done);
-  else finished |= v.quiet > quiet_blocks_;
+  if (uses_adsr) {
+    finished |= faded || (v.instrument == InstrumentType::Sampler && v.done);
+    finished |= v.quiet > settle_blocks_ && v.env.level() < Adsr::kSilence && !t.anything_moves;
+  } else {
+    finished |= v.quiet > quiet_blocks_;
+  }
   if (finished || (!uses_adsr && at - v.released > ring_samples_)) v.track = -1;
 }
 
