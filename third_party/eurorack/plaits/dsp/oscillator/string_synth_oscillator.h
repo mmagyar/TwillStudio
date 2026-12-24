@@ -131,6 +131,54 @@ class StringSynthOscillator {
     correct(3);
     return {phase, current, next, upcoming};
   }
+  struct SettledResult {
+    float32x4_t phase, next;
+    int32x4_t segment;
+  };
+  __attribute__((noinline)) static SettledResult RenderSettled(
+      float32x4_t phase, float32x4_t next, int32x4_t segment,
+      float32x4_t frequency, float32x4_t gain8, float32x4_t gain4,
+      float32x4_t gain2, float32x4_t gain1,
+      float* out, float* aux, size_t size) {
+    float32x4_t half, quarter, eighth;
+    auto update_offsets = [&] {
+      half = vaddq_f32(vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(4))), vdupq_n_f32(2.0f));
+      quarter = vaddq_f32(vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(6))), vdupq_n_f32(1.0f));
+      eighth = vaddq_f32(vcvtq_f32_s32(segment), vdupq_n_f32(0.5f));
+    };
+    update_offsets();
+    for (size_t j = 0; j < size; ++j) {
+      auto current = next;
+      next = vdupq_n_f32(0);
+      phase = vaddq_f32(phase, frequency);
+      auto upcoming = vcvtq_s32_f32(phase);
+      auto mask = vceqq_s32(upcoming, segment);
+      auto pairmask = vand_u32(vget_low_u32(mask), vget_high_u32(mask));
+      if (vget_lane_u32(vpmin_u32(pairmask, pairmask), 0) == 0) {
+        auto result = CorrectSettled(phase, current, next, upcoming, segment, frequency,
+                                     gain8, gain4, gain2, gain1);
+        phase = result.phase;
+        current = result.current;
+        next = result.next;
+        segment = result.segment;
+        update_offsets();
+      }
+      auto saw = [&](float32x4_t offset, float32x4_t gain) {
+        return vmulq_f32(vsubq_f32(phase, offset), gain);
+      };
+      next = vmlaq_f32(next, saw(vdupq_n_f32(4.0f), gain8), vdupq_n_f32(0.125f));
+      next = vmlaq_f32(next, saw(half, gain4), vdupq_n_f32(0.25f));
+      next = vmlaq_f32(next, saw(quarter, gain2), vdupq_n_f32(0.5f));
+      next = vaddq_f32(next, saw(eighth, gain1));
+      auto doubled = vaddq_f32(current, current);
+      auto pair = vadd_f32(vdup_n_f32(0), vget_low_f32(doubled));
+      pair = vadd_f32(pair, vget_high_f32(doubled));
+      out[j] = pair[0];
+      aux[j] = pair[1];
+    }
+    return {phase, next, segment};
+  }
+
   static constexpr int kLongestRun = 96;
 
   static bool All(uint32x4_t mask) {
@@ -268,17 +316,14 @@ class StringSynthOscillator {
 
   __attribute__((noinline)) static bool RenderFour(const float* freq, const float* reg, float* out, float* aux,
                          size_t size, FourVoices& cache) {
-    const auto all = All;
+    auto all = [](uint32x4_t mask) {
+      auto pair = vand_u32(vget_low_u32(mask), vget_high_u32(mask));
+      return vget_lane_u32(vpmin_u32(pair, pair), 0) != 0;
+    };
     const auto frequencies = vmulq_n_f32(vld1q_f32(freq), 8.0f);
     if (!all(vcleq_f32(frequencies, vdupq_n_f32(0.5f)))) {
       cache.size = 0;
       return false;
-    }
-    if (size <= size_t(kLongestRun) && Settled(freq, reg, cache)) {
-      float pair[kLongestRun][2];
-      RenderRamps(cache, pair, static_cast<int>(size));
-      for (size_t i = 0; i < size; ++i) out[i] = pair[i][0], aux[i] = pair[i][1];
-      return true;
     }
     auto phase = cache.phase;
     auto next = cache.next;
@@ -289,19 +334,24 @@ class StringSynthOscillator {
     auto gain2 = cache.value[3];
     auto gain1 = cache.value[4];
     const auto gains = MixGains(reg);
+    const bool settled = cache.size == size &&
+        all(vandq_u32(vceqq_f32(frequencies, cache.target_frequency),
+                      vceqq_f32(gains, cache.target_gains)));
     float32x4_t step[5];
-    cache.target_frequency = frequencies;
-    cache.target_gains = gains;
-    step[0] = frequencies;
-    for (int i = 0; i < 4; ++i) step[i + 1] = vdupq_n_f32(gains[i]);
-    auto unchanged = vdupq_n_u32(UINT32_MAX);
-    for (int i = 0; i < 5; ++i) {
-      auto value = cache.value[i];
-      auto delta = vsubq_f32(step[i], value);
-      step[i] = delta / float(size);
-      unchanged = vandq_u32(unchanged, vceqq_f32(vaddq_f32(value, step[i]), value));
+    if (!settled) {
+      cache.target_frequency = frequencies;
+      cache.target_gains = gains;
+      step[0] = frequencies;
+      for (int i = 0; i < 4; ++i) step[i + 1] = vdupq_n_f32(gains[i]);
+      auto unchanged = vdupq_n_u32(UINT32_MAX);
+      for (int i = 0; i < 5; ++i) {
+        auto value = cache.value[i];
+        auto delta = vsubq_f32(step[i], value);
+        step[i] = delta / float(size);
+        unchanged = vandq_u32(unchanged, vceqq_f32(vaddq_f32(value, step[i]), value));
+      }
+      cache.size = all(unchanged) ? size : 0;
     }
-    cache.size = all(unchanged) ? size : 0;
     float32x4_t half, quarter, eighth;
     auto update_offsets = [&] {
       half = vaddq_f32(vcvtq_f32_s32(vandq_s32(segment, vdupq_n_s32(4))), vdupq_n_f32(2.0f));
@@ -309,7 +359,12 @@ class StringSynthOscillator {
       eighth = vaddq_f32(vcvtq_f32_s32(segment), vdupq_n_f32(0.5f));
     };
     update_offsets();
-    {
+    if (settled) {
+      auto result = RenderSettled(phase, next, segment, frequency, gain8, gain4, gain2, gain1, out, aux, size);
+      phase = result.phase;
+      next = result.next;
+      segment = result.segment;
+    } else {
       for (size_t j = 0; j < size; ++j) {
         auto current = next;
         next = vdupq_n_f32(0);

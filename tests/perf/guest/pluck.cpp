@@ -41,10 +41,9 @@ long long g_frames[3] = {};
 bool g_overflow = false;
 alignas(16) float g_output[2 * kPluckMaxFrames];
 
-template <bool Quantize>
 __attribute__((always_inline)) inline void pan_samples(const float* mono, float gl, float gr, float* left,
                                                        float* right, float& peak) {
-  twill::neon::pan<true, Quantize>(mono, mono, gl, gr, left, right, 12, peak);
+  twill::neon::pan<true>(mono, mono, gl, gr, left, right, 12, peak);
 }
 
 __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
@@ -96,10 +95,7 @@ __attribute__((noinline, section(".perf_kernel"))) void kernel_region() {
       const bool grouped = mono != main;
       float peak = 0;
       float outl[12], outr[12];
-      if (grouped)
-        pan_samples<true>(mono, e.gl, e.gr, outl, outr, peak);
-      else
-        pan_samples<false>(mono, e.gl, e.gr, outl, outr, peak);
+      pan_samples(mono, e.gl, e.gr, outl, outr, peak);
       for (int i = 0; i < 12; ++i) {
         g_output[2 * (out_pos + i)] = outl[i];
         g_output[2 * (out_pos + i) + 1] = outr[i];
