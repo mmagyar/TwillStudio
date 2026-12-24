@@ -16,9 +16,11 @@
 #include "platform/vita/Dev.h"
 #endif
 #include <malloc.h>
+#include <psp2/appmgr.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+#include <psp2common/defs.h>
 
 extern "C" unsigned int _get_vita_heap_size();
 #endif
@@ -210,6 +212,7 @@ int Sdl2Platform::on_power_event(int, int, int event, void* platform) {
     request_cpu_clock(self);
     self.fingers_.cancel(self.pointer_);
   }
+  if (event & (SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_APP_SUSPEND)) self.fingers_.cancel(self.pointer_);
   return 0;
 }
 #endif
@@ -599,6 +602,10 @@ void Sdl2Platform::poll_input(InputState& out) {
         break;
     }
   }
+#ifdef __vita__
+  SceAppMgrAppState app{};
+  if (_sceAppMgrGetAppState(&app, sizeof app, PSP2_SDK_VERSION) >= 0 && app.isSystemUiOverlaid) fingers_.cancel(pointer_);
+#endif
   follow_page_size();
   out.held = read_buttons();
   out.quit_requested = quit_;
