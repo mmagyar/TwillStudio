@@ -30,6 +30,11 @@
 #ifndef PLAITS_DSP_OSCILLATOR_OSCILLATOR_H_
 #define PLAITS_DSP_OSCILLATOR_OSCILLATOR_H_
 
+#include <algorithm>
+#ifdef TWILL_VITA_NEON
+#include <arm_neon.h>
+#endif
+
 #include "stmlib/dsp/dsp.h"
 #include "stmlib/dsp/parameter_interpolator.h"
 #include "stmlib/dsp/polyblep.h"
@@ -248,6 +253,26 @@ class Oscillator {
   
   DISALLOW_COPY_AND_ASSIGN(Oscillator);
 };
+
+inline int FramesBefore(float limit, float phase, float inverse, int size) {
+  return std::min(size, static_cast<int>((limit - phase) * inverse) - 1);
+}
+
+inline void WriteRamp(float* out, float value, float step, int size) {
+  int i = 0;
+#ifdef TWILL_VITA_NEON
+  if (size >= 4) {
+    const float32x4_t start = {0.0f, 1.0f, 2.0f, 3.0f};
+    const float32x4_t rise = vdupq_n_f32(4.0f * step);
+    float32x4_t ramp = vaddq_f32(vmulq_n_f32(start, step), vdupq_n_f32(value));
+    for (; i + 4 <= size; i += 4) {
+      vst1q_f32(out + i, ramp);
+      ramp = vaddq_f32(ramp, rise);
+    }
+  }
+#endif
+  for (; i < size; ++i) out[i] = value + step * static_cast<float>(i);
+}
 
 }  // namespace plaits
 

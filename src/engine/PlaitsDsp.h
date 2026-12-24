@@ -25,7 +25,7 @@ extern template struct PlaitsDsp<24000>;
 extern template struct PlaitsDsp<32000>;
 
 #ifdef TWILL_VITA_NEON
-inline bool runs_ahead(int engine) { return engine == 6 || engine == 19; }
+inline bool runs_ahead(int engine) { return engine == 6 || engine == 8 || engine == 19; }
 
 inline bool same_synth_params(const MacroParams& a, const MacroParams& b) {
   return a.engine == b.engine && a.note == b.note && a.harmonics == b.harmonics && a.timbre == b.timbre &&

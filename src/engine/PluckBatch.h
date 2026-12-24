@@ -181,7 +181,7 @@ class PluckSpanBatch {
       const uint64_t voice_clock = grid_clock(clock, j, grid_samples);
       PluckGridBatch::Input input =
           make_input(pluck, voice, start, j, end, grid_samples, voice_clock, repeat_origin);
-      input.gated = model == 6;
+      input.gated = model == 6 || model == 8;
       input.tone = tone;
       const float* mono = batch_.render(synth, params, scalar_out, input);
       if (!on_grid(j, voice_clock, input, mono)) return;

@@ -267,7 +267,9 @@ class Voice {
   bool RunGated(float trigger, float* samples, int blocks) {
     if (!TriggerSettled(trigger)) return false;
     const int size = blocks * static_cast<int>(kBlockSize);
-    if (previous_engine_index_ != 6 || !string_machine_engine_.Run(held_.params, samples, size)) return false;
+    const bool ran = previous_engine_index_ == 6 ? string_machine_engine_.Run(held_.params, samples, size)
+        : previous_engine_index_ == 8 && virtual_analog_engine_.Run(held_.params, samples, size);
+    if (!ran) return false;
     const float gain = engines_.get(previous_engine_index_)->post_processing_settings.out_gain * -32767.0f;
     for (int i = 0; i < blocks; ++i) {
       decay_envelope_.Process(held_.decay * 2.0f);

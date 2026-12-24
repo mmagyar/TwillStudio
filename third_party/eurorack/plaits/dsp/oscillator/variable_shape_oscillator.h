@@ -128,7 +128,36 @@ class VariableShapeOscillator {
       const float slope_up = 1.0f / (pw);
       const float slope_down = 1.0f / (1.0f - pw);
       float next_sample = next_sample_;
-      while (size--) {
+#ifdef TWILL_VITA_NEON
+      const float slave_inverse = 1.0f / slave_frequency;
+      const float master_inverse = enable_sync ? 1.0f / master_frequency : 0.0f;
+#endif
+      while (size) {
+#ifdef TWILL_VITA_NEON
+        if (high_ == (slave_phase_ >= pw)) {
+          int quiet = FramesBefore(high_ ? 1.0f : pw, slave_phase_, slave_inverse, static_cast<int>(size));
+          if (enable_sync) quiet = FramesBefore(1.0f, master_phase_, master_inverse, quiet);
+          if (quiet >= 4) {
+            const auto sample = [&](float phase) {
+              const float triangle = high_ ? 1.0f - (phase - pw) * slope_down : phase * slope_up;
+              const float saw = phase + ((high_ ? 1.0f : 0.0f) - phase) * square_amount;
+              return saw + (triangle - saw) * triangle_amount;
+            };
+            const float slope = ((1.0f - square_amount) * (1.0f - triangle_amount) +
+                (high_ ? -slope_down : slope_up) * triangle_amount) * slave_frequency;
+            WriteRamp(out, 2.0f * sample(slave_phase_) - 1.0f, 2.0f * slope, quiet);
+            out[0] = 2.0f * next_sample - 1.0f;
+            slave_phase_ += static_cast<float>(quiet) * slave_frequency;
+            if (enable_sync) master_phase_ += static_cast<float>(quiet) * master_frequency;
+            next_sample = sample(slave_phase_);
+            previous_pw_ = pw;
+            out += quiet;
+            size -= static_cast<size_t>(quiet);
+            continue;
+          }
+        }
+#endif
+        --size;
         bool reset = false;
         bool transition_during_reset = false;
         float reset_time = 0.0f;

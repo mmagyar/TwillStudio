@@ -39,7 +39,7 @@
 
 namespace plaits {
 
-const float kVariableSawNotchDepth = 0.2f;
+constexpr float kVariableSawNotchDepth = 0.2f;
 
 class VariableSawOscillator {
  public:
@@ -85,7 +85,33 @@ class VariableSawOscillator {
       const float slope_up = 1.0f / (pw);
       const float slope_down = 1.0f / (1.0f - pw);
       float next_sample = next_sample_;
-      while (size--) {
+#ifdef TWILL_VITA_NEON
+      const float inverse = 1.0f / frequency;
+#endif
+      while (size) {
+#ifdef TWILL_VITA_NEON
+        const int quiet = high_ == (phase_ >= pw)
+            ? FramesBefore(high_ ? 1.0f : pw, phase_, inverse, static_cast<int>(size)) : 0;
+        if (quiet >= 4) {
+          constexpr float kScale = 1.0f / (1.0f + kVariableSawNotchDepth);
+          const auto sample = [&](float phase) {
+            return high_
+                ? (1.0f + kVariableSawNotchDepth) * notch_amount + (1.0f - (phase - pw) * slope_down) * triangle_amount
+                : phase * notch_amount + phase * slope_up * triangle_amount;
+          };
+          const float slope = (high_ ? -slope_down * triangle_amount
+              : notch_amount + slope_up * triangle_amount) * frequency;
+          WriteRamp(out, (2.0f * sample(phase_) - 1.0f) * kScale, 2.0f * slope * kScale, quiet);
+          out[0] = (2.0f * next_sample - 1.0f) * kScale;
+          phase_ += static_cast<float>(quiet) * frequency;
+          next_sample = sample(phase_);
+          previous_pw_ = pw;
+          out += quiet;
+          size -= static_cast<size_t>(quiet);
+          continue;
+        }
+#endif
+        --size;
         float this_sample = next_sample;
         next_sample = 0.0f;
         phase_ += frequency;
