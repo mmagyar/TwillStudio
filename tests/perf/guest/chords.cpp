@@ -137,8 +137,8 @@ __attribute__((noinline, section(".perf_kernel"))) void render_main(
       left[v] = &g_main[v][0][b * kChordsBlock];
       right[v] = &g_main[v][1][b * kChordsBlock];
     }
-    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, left, right, peak,
-                              (block.flags & kChordsNewSpan) == 0);
+    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, &left, &right, &peak,
+                              (block.flags & kChordsNewSpan) == 0, nullptr);
   }
 }
 
@@ -179,8 +179,8 @@ extern "C" int guest_main() {
       left[v] = &g_cont[v][0][offset];
       right[v] = &g_cont[v][1][offset];
     }
-    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, left, right, peak,
-                              (block.flags & kChordsNewSpan) == 0);
+    PlaitsVoice::render_group(waves, synth, params, kChordsVoices, gl, gr, &left, &right, &peak,
+                              (block.flags & kChordsNewSpan) == 0, nullptr);
   }
 
   PlaitsVoice* scalar[kChordsVoices];
