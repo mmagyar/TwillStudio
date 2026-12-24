@@ -52,7 +52,7 @@ class PluckGridBatch {
           if (blocks == 0) guard = 1;
         }
         if (guard == 0) {
-          const int quiet_room = quiet_blocks_to_free(synth.sample_rate()) - in.quiet;
+          const int quiet_room = quiet_blocks_to_free(synth.sample_rate()) + 1 - in.quiet;
           if (quiet_room < blocks) {
             blocks = quiet_room;
             if (blocks <= 0) guard = 2;
