@@ -62,6 +62,7 @@ void StringEngine::Reset() {
 }
 
 void StringEngine::Silence() {
+  if (all_of(voice_, voice_ + kNumStrings, [](const StringVoice& v) { return v.unexcited_; })) return;
   for (int i = 0; i < kNumStrings; ++i) {
     voice_[i].Silence();
     f0_[i] = 0.0f;

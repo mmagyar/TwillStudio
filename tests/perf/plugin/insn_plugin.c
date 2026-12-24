@@ -10,6 +10,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 static uint64_t g_count;
 static uint64_t g_start;
 static uint64_t g_end;
+static uint64_t g_begin;
 static uint64_t g_stop;
 static int stopped;
 static char g_out[4096];
@@ -34,6 +35,12 @@ static void on_insn(unsigned int vcpu_index, void *userdata) {
   if (!stopped) g_count++;
 }
 
+static void begin_count(unsigned int vcpu_index, void *userdata) {
+  (void)vcpu_index;
+  (void)userdata;
+  g_count = 0;
+}
+
 static void stop_count(unsigned int vcpu_index, void *userdata) {
   (void)vcpu_index;
   (void)userdata;
@@ -46,6 +53,8 @@ static void on_translate(qemu_plugin_id_t id, struct qemu_plugin_tb *tb) {
   for (size_t i = 0; i < count; ++i) {
     struct qemu_plugin_insn *insn = qemu_plugin_tb_get_insn(tb, i);
     const uint64_t address = qemu_plugin_insn_vaddr(insn);
+    if (g_begin && address == g_begin)
+      qemu_plugin_register_vcpu_insn_exec_cb(insn, begin_count, QEMU_PLUGIN_CB_NO_REGS, NULL);
     if (g_stop && address == g_stop)
       qemu_plugin_register_vcpu_insn_exec_cb(insn, stop_count, QEMU_PLUGIN_CB_NO_REGS, NULL);
     if (address >= g_start && address < g_end)
@@ -70,6 +79,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
   for (int i = 0; i < argc; ++i) {
     if (strncmp(argv[i], "start=", 6) == 0) g_start = strtoull(argv[i] + 6, NULL, 0);
     else if (strncmp(argv[i], "end=", 4) == 0) g_end = strtoull(argv[i] + 4, NULL, 0);
+    else if (strncmp(argv[i], "begin=", 6) == 0) g_begin = strtoull(argv[i] + 6, NULL, 0);
     else if (strncmp(argv[i], "stop=", 5) == 0) g_stop = strtoull(argv[i] + 5, NULL, 0);
     else if (strncmp(argv[i], "guard=", 6) == 0 && g_guards < MAX_GUARDS) {
       char *next = NULL;

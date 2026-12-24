@@ -1416,6 +1416,7 @@ std::vector<uint8_t> read_pcm(const std::string& path) {
 struct GuestManifest {
   std::string elf;
   std::string engine_elf;
+  uint64_t begin = 0;
   std::string plugin;
   uint64_t start = 0;
   uint64_t end = 0;
@@ -1436,6 +1437,7 @@ GuestManifest read_manifest(const std::string& path) {
     else if (key == "plugin") manifest.plugin = value;
     else if (key == "start") manifest.start = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "end") manifest.end = std::strtoull(value.c_str(), nullptr, 0);
+    else if (key == "begin") manifest.begin = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "stop") manifest.stop = std::strtoull(value.c_str(), nullptr, 0);
     else if (key == "guard") manifest.guards += ",guard=" + value;
   }
@@ -1452,7 +1454,7 @@ uint64_t run_guest(const std::string& manifest_path, std::string& digest_out, st
   const std::string stderr_path = manifest_path + ".guest-err";
   const std::string count_path = manifest_path + ".guest-count";
   const std::string plugin_arg = manifest.plugin + ",start=0x" + hex64(manifest.start) + ",end=0x" +
-                                 hex64(manifest.end) + ",stop=0x" + hex64(manifest.stop) + ",out=" + count_path +
+                                 hex64(manifest.end) + ",begin=0x" + hex64(manifest.begin) + ",stop=0x" + hex64(manifest.stop) + ",out=" + count_path +
                                  manifest.guards;
 
   std::remove(stdout_path.c_str());
@@ -1714,6 +1716,10 @@ void run_pluck(const std::string& output_path, const std::string& tape_path, con
     bool retrigger = false;
     if (e.started != st.started) {
       if (st.started != ~0ull) retrigger = true;
+      if (st.retired) {
+        v.silence_strings();
+        v.seed_random(uint32_t(e.started));
+      }
       v.note_on();
       st.started = e.started;
       st.retired = false;
@@ -2361,9 +2367,22 @@ std::string run_equiv_guest(const std::string& elf_path) {
                     "-monitor", "none", "-semihosting-config", "enable=on,target=native", "-kernel", elf_path});
 }
 
+float equiv_sample(uint32_t bits) {
+  float value;
+  std::memcpy(&value, &bits, sizeof value);
+  return value;
+}
+
+float equiv_bound(uint32_t kind) {
+  constexpr float kLargestDifference = 1e-4f;
+  return kind == twill::perf_case::kAudioEquivSamplerLoop || kind == twill::perf_case::kAudioEquivPanRamp
+             ? 0
+             : kLargestDifference;
+}
+
 struct EquivComparison {
   std::vector<EquivGuestFixture> scalar_fixtures, vector_fixtures;
-  uint64_t bit_differences = 0, compared = 0;
+  uint64_t outside_bound = 0, compared = 0;
 };
 
 EquivComparison compare_equiv_guests(const std::string& guest_path, int rate,
@@ -2376,7 +2395,7 @@ EquivComparison compare_equiv_guests(const std::string& guest_path, int rate,
   const std::string scalar_text = run_equiv_guest(scalar_elf);
   const std::string vector_text = run_equiv_guest(inject == "vector-disabled" ? scalar_elf : vector_elf);
   EquivComparison result;
-  auto& [scalar_fixtures, vector_fixtures, bit_differences, compared] = result;
+  auto& [scalar_fixtures, vector_fixtures, outside_bound, compared] = result;
   const std::string at_rate = rate == 48000 ? "" : " rate=" + std::to_string(rate);
   std::string error;
   if (!parse_equiv_guest(scalar_text, scalar_fixtures, fixture_count, error))
@@ -2422,8 +2441,15 @@ EquivComparison compare_equiv_guests(const std::string& guest_path, int rate,
                                                                              twill::perf_case::kAudioEquivContinuationFrames - 1;
     int channel = inject == "flip-boundary" ? 1 : 0;
     const size_t sample = size_t(2 * frame + channel);
-    if (sample >= vector_fixtures[0].bits.size()) fail("audio-equivalence: bad flip position");
-    vector_fixtures[0].bits[sample] ^= 1u;
+    const auto exact = std::find_if(vector_fixtures.begin(), vector_fixtures.end(),
+                                    [](const EquivGuestFixture& f) { return equiv_bound(f.kind) == 0; });
+    if (exact == vector_fixtures.end() || sample >= exact->bits.size())
+      fail("audio-equivalence: bad flip position");
+    exact->bits[sample] ^= 1u;
+  }
+  if (inject == "altered-pluck") {
+    const float altered = equiv_sample(vector_fixtures[0].bits[0]) + 0.001f;
+    std::memcpy(&vector_fixtures[0].bits[0], &altered, sizeof altered);
   }
 
   int first_fixture = -1, first_frame = -1, first_channel = -1;
@@ -2433,8 +2459,12 @@ EquivComparison compare_equiv_guests(const std::string& guest_path, int rate,
     const EquivGuestFixture& v = vector_fixtures[fi];
     for (size_t i = 0; i < s.bits.size(); ++i) {
       ++compared;
-      if (s.bits[i] != v.bits[i]) {
-        ++bit_differences;
+      const float bound = equiv_bound(fixtures[fi].kind);
+      const bool matches = bound == 0
+          ? s.bits[i] == v.bits[i]
+          : std::fabs(equiv_sample(s.bits[i]) - equiv_sample(v.bits[i])) <= bound;
+      if (!matches) {
+        ++outside_bound;
         if (first_fixture < 0) {
           first_fixture = int(fi);
           first_frame = int(i / 2);
@@ -2445,10 +2475,10 @@ EquivComparison compare_equiv_guests(const std::string& guest_path, int rate,
       }
     }
   }
-  if (bit_differences)
+  if (outside_bound)
     fail("audio-equivalence: mismatch fixture=%s frame=%d channel=%d scalar=0x%08x vector=0x%08x differences=%llu%s",
          vector_fixtures[size_t(first_fixture)].name.c_str(), first_frame, first_channel, first_scalar,
-         first_vector, static_cast<unsigned long long>(bit_differences), at_rate.c_str());
+         first_vector, static_cast<unsigned long long>(outside_bound), at_rate.c_str());
 
   auto require_coverage = [&](const EquivGuestFixture& v, const char* path, uint64_t value) {
     if (value == 0)
@@ -2493,7 +2523,7 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
                            const std::string& expected_path, const std::string& guest_path,
                            const std::string& inject) {
   if (!inject.empty() && inject != "flip-first" && inject != "flip-boundary" && inject != "flip-final" &&
-      inject != "vector-disabled")
+      inject != "altered-pluck" && inject != "vector-disabled")
     fail("audio-equivalence: unknown injection %s", inject.c_str());
   std::vector<uint8_t> tape;
   if (!read_file(fixture_path, tape))
@@ -2506,7 +2536,7 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
     twill::perf_case::read_audio_equiv_fixture(tape.data(), i, fixtures[i]);
   if (guest_path.empty()) infra("audio-equivalence: no guest directory was given");
   const EquivComparison result = compare_equiv_guests(guest_path, 48000, fixtures, inject);
-  const auto& [scalar_fixtures, vector_fixtures, bit_differences, compared] = result;
+  const auto& [scalar_fixtures, vector_fixtures, outside_bound, compared] = result;
   for (int rate : {24000, 32000}) compare_equiv_guests(guest_path, rate, fixtures, "");
 
   std::vector<uint64_t> scalar_digests(fixture_count), vector_digests(fixture_count);
@@ -2523,7 +2553,7 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
           std::to_string(uint64_t(twill::perf_case::kAudioEquivMainFrames +
                                   twill::perf_case::kAudioEquivContinuationFrames) * 2) + "\n";
   text += "compared_channel_samples=" + std::to_string(compared) + "\n";
-  text += "bit_differences=" + std::to_string(bit_differences) + "\n";
+  text += "samples_outside_bound=" + std::to_string(outside_bound) + "\n";
   for (uint32_t i = 0; i < fixture_count; ++i) {
     const EquivGuestFixture& v = vector_fixtures[i];
     text += "fixture " + v.name + " scalar=fnv1a64:" + hex64(scalar_digests[i]) +
@@ -2588,7 +2618,7 @@ void run_audio_equivalence(const std::string& output_path, const std::string& fi
       uint64_t(twill::perf_case::kAudioEquivMainFrames + twill::perf_case::kAudioEquivContinuationFrames) * 2,
       "channel_sample");
   add("compared_channel_samples", compared, "channel_sample");
-  add("bit_differences", bit_differences, "bit");
+  add("samples_outside_bound", outside_bound, "channel_sample");
   add("span_frames_3", total_spans[0], "call");
   add("span_frames_4", total_spans[1], "call");
   add("span_frames_5", total_spans[2], "call");

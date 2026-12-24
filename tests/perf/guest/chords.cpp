@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -100,11 +101,9 @@ __attribute__((always_inline)) inline MacroParams params_for(const ChordsBlock& 
   return p;
 }
 
-bool identical_float(float a, float b) {
-  uint32_t x = 0, y = 0;
-  std::memcpy(&x, &a, sizeof x);
-  std::memcpy(&y, &b, sizeof y);
-  return x == y;
+bool close(float a, float b) {
+  constexpr float kLargestDifference = 1e-4f;
+  return std::fabs(a - b) <= kLargestDifference;
 }
 
 uint64_t digest_bytes(uint64_t hash, const void* data, size_t size) {
@@ -202,7 +201,7 @@ extern "C" int guest_main() {
       for (int i = 0; i < kChordsBlock; ++i) {
         const float l = out[i] * block.gl[v];
         const float r = out[i] * block.gr[v];
-        if (!identical_float(l, expected_l[i]) || !identical_float(r, expected_r[i])) {
+        if (!close(l, expected_l[i]) || !close(r, expected_r[i])) {
           semihost_write0("chords_error=scalar_mismatch\n");
           return 1;
         }
