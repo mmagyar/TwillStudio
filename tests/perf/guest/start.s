@@ -35,6 +35,8 @@ _start:
     bic r0, r0, #2
     mcr p15, 0, r0, c1, c0, 0
     isb
+    ldr r0, =_thread_local
+    mcr p15, 0, r0, c13, c0, 3
     bl guest_main
     mov r0, #0x18
     ldr r1, =0x20026
@@ -56,3 +58,5 @@ _crashed:
 .balign 0x4000
 _translation:
     .space 0x4000
+_thread_local:
+    .space 1024
