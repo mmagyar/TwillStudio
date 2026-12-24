@@ -6525,6 +6525,45 @@ void test_ui_touch_roll() {
   CHECK(ui.clip().notes.size() == before);
 }
 
+void test_ui_two_fingers_pan_and_pinch() {
+  using twill::PointerEvent;
+  UiDriver ui;
+  auto fingers = [&](int ax0, int bx0, int ax1, int bx1, int y0, int y1) {
+    ui.pause();
+    ui.pointer(PointerEvent::Down, ax0, y0, 1, true, 1);
+    ui.step(0);
+    ui.pointer(PointerEvent::Down, bx0, y0, 1, true, 2);
+    ui.step(0);
+    for (int i = 1; i <= 10; ++i) {
+      ui.pointer(PointerEvent::Move, ax0 + (ax1 - ax0) * i / 10, y0 + (y1 - y0) * i / 10, 1, true, 1);
+      ui.pointer(PointerEvent::Move, bx0 + (bx1 - bx0) * i / 10, y0 + (y1 - y0) * i / 10, 1, true, 2);
+      ui.step(0);
+    }
+    ui.pointer(PointerEvent::Up, ax1, y1, 1, true, 1);
+    ui.pointer(PointerEvent::Up, bx1, y1, 1, true, 2);
+    ui.step(0);
+  };
+  twill::ArrangementView& arr = ui.app.arrangement();
+  fingers(700, 900, 400, 600, 300, 300);
+  CHECK(arr.scroll_bar() > 0);
+  CHECK(arr.bars_per_cell() == 1);
+  fingers(300, 900, 550, 650, 300, 300);
+  CHECK(arr.bars_per_cell() > 1);
+  fingers(550, 650, 300, 900, 300, 300);
+  CHECK(arr.bars_per_cell() == 1);
+  CHECK(ui.app.project() == ui_test_song::make());
+
+  ui.app.show(twill::App::View::PianoRoll);
+  ui.step(0);
+  twill::PianoRollView& roll = ui.app.roll();
+  const int row = roll.top_row();
+  fingers(400, 600, 400, 600, 300, 500);
+  CHECK(roll.top_row() < row);
+  const twill::Tick grid = roll.grid_ticks();
+  fingers(300, 900, 550, 650, 300, 300);
+  CHECK(roll.grid_ticks() > grid);
+}
+
 void test_ui_touch_held_press_is_let_go() {
   using twill::PointerEvent;
   UiDriver ui;
@@ -9292,6 +9331,7 @@ int main(int argc, char** argv) {
       {"ui_pointer_double_click_opens_once", test_ui_pointer_double_click_opens_once},
       {"ui_pointer_roll", test_ui_pointer_roll},
       {"ui_touch_roll", test_ui_touch_roll},
+      {"ui_two_fingers_pan_and_pinch", test_ui_two_fingers_pan_and_pinch},
       {"ui_touch_held_press_is_let_go", test_ui_touch_held_press_is_let_go},
       {"ui_touch_edits_stay_separate_undo_steps", test_ui_touch_edits_stay_separate_undo_steps},
       {"ui_pointer_arrangement", test_ui_pointer_arrangement},

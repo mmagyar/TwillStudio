@@ -81,8 +81,8 @@ void PointerTracker::update(const std::vector<PointerEvent>& events, uint64_t no
           Gesture g;
           g.kind = Gesture::Pan;
           g.source = e.source;
-          g.x = cx;
-          g.y = cy;
+          g.x = g.start_x = cx;
+          g.y = g.start_y = cy;
           g.dx = cx - pan_x_;
           g.dy = cy - pan_y_;
           if (g.dx || g.dy) out_.push_back(g);
