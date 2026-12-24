@@ -125,9 +125,9 @@ __attribute__((noinline, section(".perf_kernel"))) void render_main(
     MacroParams param_storage[kChordsVoices];
     MacroParams* params[kChordsVoices];
     PlaitsVoice* synth[kChordsVoices];
-    float gl[kChordsVoices], gr[kChordsVoices], peak[kChordsVoices];
-    float* left[kChordsVoices];
-    float* right[kChordsVoices];
+    float gl[kChordsVoices], gr[kChordsVoices], peak[4];
+    float* left[4];
+    float* right[4];
     for (int v = 0; v < kChordsVoices; ++v) {
       param_storage[v] = params_for(block, v);
       params[v] = &param_storage[v];
@@ -166,9 +166,9 @@ extern "C" int guest_main() {
     MacroParams param_storage[kChordsVoices];
     MacroParams* params[kChordsVoices];
     PlaitsVoice* synth[kChordsVoices];
-    float gl[kChordsVoices], gr[kChordsVoices], peak[kChordsVoices];
-    float* left[kChordsVoices];
-    float* right[kChordsVoices];
+    float gl[kChordsVoices], gr[kChordsVoices], peak[4];
+    float* left[4];
+    float* right[4];
     const int offset = (b - kChordsMainBlocks) * kChordsBlock;
     for (int v = 0; v < kChordsVoices; ++v) {
       param_storage[v] = params_for(block, v);
