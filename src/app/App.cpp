@@ -567,7 +567,7 @@ bool App::dev_idle() const {
     return it != samples_.end() && it->second.use_count() == 1;
   });
   return !benchmarking() && !input_.raw() && !render_dialog_open() && !audio_change_pending_ && !quit_menu_ &&
-         loader_->idle() && load_queue_.empty() && pick_.path.empty() &&
+         !voice_limit_settles_us_ && !engine_change_pending() && loader_->idle() && load_queue_.empty() && pick_.path.empty() &&
          (!audio_ok_ || (!retiring && synced_loads_ == loads_done_ &&
                          engine_->playing_revision() == snapshot_counter_));
 }
