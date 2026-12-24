@@ -4563,7 +4563,7 @@ void test_ui_settings_order() {
   for (const twill::InspectorField& f : ui.app.inspector_fields()) got += (got.empty() ? "" : ", ") + f.label;
   const std::string want = "Song, Name, New project, Load, Save, Render to WAV, Render stems, Music, Tempo, Time signature, Swing, "
                            "Swing on, Key, Scale, MIDI, Record from MIDI, MIDI clock, MIDI devices, Settings, Theme, New song "
-                           "names, Output boost, Audio buffer, Help, Controls, About, Quit Twill";
+                           "names, Output boost, Audio buffer, Voice limit, Help, Controls, About, Quit Twill";
   CHECK_MSG(got == want, "%s", got.c_str());
   CHECK(ui.app.inspector_title() == "Main menu");
   CHECK(ui.app.inspector_fields()[size_t(ui.app.inspector_selection())].label == "Name");  // past the heading
@@ -8054,12 +8054,13 @@ struct RateApp {
     bool audio_open(int rate, int block, twill::AudioCallback callback, void* user) override {
       asked_rate = rate;
       NullPlatform::audio_open(rate, block, callback, user);
+      ++opens;
       open = refuse == 0;
       if (refuse > 0) --refuse;
       return open;
     }
     void audio_close() override { open = false; }
-    int asked_rate = 0;
+    int asked_rate = 0, opens = 0;
   } device;
   std::unique_ptr<twill::App> app;
   twill::Canvas canvas;
@@ -8214,6 +8215,258 @@ void test_engine_rate_leaves_renders() {
   CHECK_MSG(want.size() == 2 * size_t(5 * 48000), "a 2 s song and 3 s of tail: %zu frames", want.size() / 2);
   CHECK(peak_between(want, 48000, 0, 2) > 0.01f);
   CHECK(got == want);
+}
+
+twill::Project ringing_song(int steps, int tracks = 8) {
+  twill::Project p = make_project(tracks, 16 * Q, 16 * Q);
+  p.tempo = 240;
+  for (int t = 0; t < tracks; ++t) {
+    twill::Track& track = p.tracks[size_t(t)];
+    track.instrument = twill::InstrumentType::Sampler;
+    track.sampler.sample = "samples/ring.wav";
+    track.sampler.loop = twill::LoopMode::Forward;
+    track.voices = 8;
+    track.level = 0.05f;
+    track.tone.release = 1;
+    p.clips[size_t(t)].notes.clear();
+    for (int s = 0; s < steps; ++s)
+      p.clips[size_t(t)].notes.push_back(note_at(s * Q / 4, uint8_t(36 + (s * 5 + t * 7) % 48), Q / 8));
+  }
+  return p;
+}
+
+void test_voice_limit_is_the_most_that_sound() {
+  std::string err;
+  const std::vector<uint8_t> wav = sine_wav(48000, 1, 1.0f);
+  const auto sine = twill::decode_sample(wav.data(), wav.size(), "s", err);
+  const int steps = 36;
+  const twill::Project p = ringing_song(steps);
+  for (int limit : {1, 16, 65, 256}) {
+    std::vector<float> alone;
+    for (int helpers : {0, 2}) {
+      twill::Engine e(limit);
+      e.start_workers(helpers, nullptr, nullptr, helpers > 0);
+      e.submit(twill::build_snapshot(p, 16, 1, [&](const std::string&) { return sine.get(); }));
+      e.play();
+      std::vector<float> out;
+      int most = 0;
+      for (int step = 0; step < steps; ++step)
+        for (int block = 0; block < 5; ++block) {
+          float buf[2 * 600];
+          e.render(buf, 600);
+          out.insert(out.end(), buf, buf + 1200);
+          if (block >= 1) most = std::max(most, e.active_voices());
+        }
+      CHECK_MSG(most == limit, "limit %d, %d helpers: %d voices at once", limit, helpers, most);
+      CHECK_MSG(e.voices_stolen() > 0, "limit %d: no notes cut", limit);
+      if (!helpers) alone = out;
+      else CHECK_MSG(out == alone, "limit %d: helpers change the sound", limit);
+    }
+  }
+}
+
+void ring_in(RateApp& t, const twill::Project& p) {
+  t.device.write_file("samples/ring.wav", sine_wav(48000, 1, 1.0f));
+  t.app->project() = p;
+  t.frame();
+}
+
+void settle(RateApp& t) {
+  t.device.advance_ms(1000);
+  t.frame();
+}
+
+std::string settings_of(const RateApp& t) {
+  const std::vector<uint8_t>& saved = t.device.files.at("settings.txt");
+  return std::string(saved.begin(), saved.end());
+}
+
+void test_voice_limit_setting() {
+  RateApp t;
+  CHECK(t.row("Voice limit") == "16" && t.app->engine().max_voices() == 16);
+  CHECK(t.row("Voice limit", twill::kRight) == "17");
+  std::string text;
+  for (int i = 0; i < 20; ++i) text = t.row("Voice limit", twill::kR | twill::kLeft);
+  CHECK_MSG(text == "1", "%s", text.c_str());
+  const int opened = t.device.opens;
+  for (int n = 2; n <= 256; ++n) {
+    text = t.row("Voice limit", twill::kRight);
+    CHECK_MSG(text == std::to_string(n), "%s after %d", text.c_str(), n - 1);
+  }
+  CHECK(t.row("Voice limit", twill::kRight) == "256");
+  CHECK_MSG(t.device.opens == opened, "%d audio restarts while choosing", t.device.opens - opened);
+  int presses = 0;
+  while (t.row("Voice limit") != "1" && ++presses < 40) t.row("Voice limit", twill::kR | twill::kLeft);
+  CHECK_MSG(presses <= 20, "%d big steps from 256 to 1", presses);
+  for (int limit : {1, 65, 256}) {
+    t.app->set_voice_limit(limit);
+    settle(t);
+    CHECK(t.app->engine().max_voices() == limit && t.device.open);
+    RateApp again(settings_of(t).c_str());
+    CHECK(again.app->engine().max_voices() == limit && again.row("Voice limit") == std::to_string(limit));
+  }
+  t.app->set_voice_limit(40);
+  t.app->close_inspector();
+  t.frame();
+  CHECK(t.app->engine().max_voices() == 40);
+  t.app->set_voice_limit(41);
+  t.app->stop();
+  CHECK(RateApp(settings_of(t).c_str()).app->engine().max_voices() == 41);
+}
+
+void test_voice_limit_untouched_follows_the_device() {
+  RateApp t;
+  t.app->set_dark_mode(!t.app->dark_mode());
+  const std::string saved = settings_of(t);
+  twill::NullPlatform bigger;
+  bigger.voices = 48;
+  bigger.write_file("settings.txt", std::vector<uint8_t>(saved.begin(), saved.end()));
+  twill::App app(bigger);
+  app.start();
+  CHECK(app.engine().max_voices() == 48);
+  app.stop();
+}
+
+void test_voice_limit_bad_settings() {
+  for (const char* value : {"", "0", "257", "-5", "+8", " 8", "abc", "12x", "1e2", "8.5", "99999999999999999999"}) {
+    RateApp t((std::string("theme=dark\nvoice_limit=") + value + "\nboost=6\n").c_str());
+    CHECK_MSG(t.app->engine().max_voices() == 16, "\"%s\" gives %d voices", value, t.app->engine().max_voices());
+    CHECK(t.app->dark_mode() && t.app->output_boost_db() == 6);
+    t.app->play_from(0);
+    CHECK(level_db(t.hear(0.5), 48000, 0.1, 0.4) > -60);
+  }
+}
+
+void test_voice_limit_waits_for_stop() {
+  RateApp t;
+  t.app->play_from(0);
+  t.hear(0.7);
+  const twill::Tick at = t.app->engine().position();
+  t.app->set_voice_limit(256);
+  settle(t);
+  CHECK(t.app->engine().playing() && t.app->engine().max_voices() == 16 && t.app->engine().position() == at);
+  const std::string waiting = t.app->voice_limit_text();
+  CHECK_MSG(waiting.find("16") != std::string::npos && waiting.find("256") != std::string::npos, "%s", waiting.c_str());
+  t.app->start_or_stop();
+  t.hear(0.02);
+  const twill::Tick stopped = t.app->engine().position();
+  t.frame();
+  CHECK(t.app->engine().max_voices() == 256 && t.app->voice_limit_text() == "256");
+  t.hear(0.02);
+  CHECK(t.app->engine().position() == stopped);
+  t.app->play_from(0);
+  CHECK(level_db(t.hear(0.5), 48000, 0.1, 0.4) > -60);
+}
+
+void test_voice_limit_change_fails() {
+  RateApp t;
+  t.app->set_voice_limit(65);
+  settle(t);
+  t.device.refuse = 1;
+  t.app->set_voice_limit(256);
+  settle(t);
+  CHECK(t.app->engine().max_voices() == 65 && t.app->voice_limit() == 65);
+  CHECK(t.device.open && t.app->audio_ok());
+  CHECK(!t.app->message_text().empty());
+  CHECK(RateApp(settings_of(t).c_str()).app->engine().max_voices() == 65);
+}
+
+void test_voice_limit_lifts_the_synth_cap() {
+  RateApp t;
+  t.app->stop();
+  t.device.voices = 32;
+  t.device.synth_voices = 16;
+  t.app = std::make_unique<twill::App>(t.device);
+  t.app->start();
+  twill::Project p = make_project(4, 4 * Q, 4 * Q);
+  for (int i = 0; i < 4; ++i) {
+    p.tracks[size_t(i)].voices = 8;
+    p.clips[size_t(i)].notes.clear();
+    for (int n = 0; n < 5; ++n) p.clips[size_t(i)].notes.push_back(note_at(0, uint8_t(40 + 5 * n + i), 4 * Q));
+  }
+  t.app->project() = p;
+  t.frame();
+  const auto sounding = [&] {
+    settle(t);
+    t.app->play_from(0);
+    t.hear(0.3);
+    const int voices = t.app->engine().active_voices();
+    t.app->start_or_stop();
+    t.hear(0.02);
+    return voices;
+  };
+  CHECK(sounding() == 16);
+  t.app->set_voice_limit(32);
+  CHECK(sounding() == 20);
+  RateApp again;
+  again.app->stop();
+  again.device.voices = 32;
+  again.device.synth_voices = 16;
+  again.device.write_file("settings.txt", t.device.files.at("settings.txt"));
+  again.app = std::make_unique<twill::App>(again.device);
+  again.app->start();
+  CHECK(again.app->engine().max_voices() == 32 && again.app->engine().max_synth_voices() == 0);
+  t.row("Voice limit", twill::kA);
+  CHECK(sounding() == 16);
+}
+
+void test_voice_limit_in_exports() {
+  std::vector<std::vector<float>> exports;
+  for (int limit : {1, 16, 65, 256}) {
+    RateApp t;
+    ring_in(t, ringing_song(36));
+    t.app->set_voice_limit(limit);
+    settle(t);
+    t.app->play_from(0);
+    const std::vector<float> heard = t.hear(2.2);
+    std::vector<float> out = t.app->render_offline(t.app->project(), true);
+    CHECK(out.size() > heard.size() && peak_between(heard, 48000, 0, 2) > 0.01f);
+    out.resize(heard.size());
+    CHECK_MSG(out == heard, "limit %d: the export isn't what plays", limit);
+    for (const auto& other : exports) CHECK_MSG(out != other, "limit %d exports the same as a lower one", limit);
+    exports.push_back(std::move(out));
+  }
+}
+
+void test_voice_limit_ends_midi_notes() {
+  RateApp t;
+  twill::Track out = t.app->project().tracks[0];
+  out.instrument = twill::InstrumentType::MidiOut;
+  t.app->history().change_track(0, out);
+  t.frame();
+  t.app->engine().audition(0, 61, 20);
+  t.hear(0.05);
+  t.frame();
+  const auto count = [&](int status) {
+    return std::count_if(t.device.fake_midi.sent.begin(), t.device.fake_midi.sent.end(),
+                         [&](const twill::MidiMessage& m) { return (m.status & 0xF0) == status && m.data1 == 61; });
+  };
+  CHECK(count(0x80) == 0);
+  t.app->set_voice_limit(100);
+  settle(t);
+  CHECK(t.app->engine().max_voices() == 100);
+  CHECK(count(0x90) == 1 && count(0x80) == 1);
+}
+
+void test_voices_full_follows_the_limit() {
+  for (int limit : {23, 24}) {
+    UiDriver ui;
+    twill::Project& p = ui.app.project();
+    for (twill::Track& track : p.tracks) track.arrangement.clear();
+    for (int t = 0; t < 3; ++t) {
+      p.tracks[size_t(t)].voices = 8;
+      twill::Clip& clip = p.add_clip(t, 4 * Q);
+      for (int i = 0; i < 8; ++i) clip.notes.push_back(note_at(0, uint8_t(48 + 3 * i), 4 * Q));
+      p.tracks[size_t(t)].arrangement.push_back({0, clip.id, 0, 4 * Q});
+    }
+    ui.app.set_voice_limit(limit);
+    ui.step(0);
+    ui.app.start_or_stop();
+    ui.audio = true;
+    const int quiet = ui.app.transport_rect().w;
+    for (int i = 0; i < 3; ++i) ui.step(0);
+    CHECK_MSG((ui.app.transport_rect().w > quiet) == (limit == 23), "24 notes with room for %d", limit);
+  }
 }
 
 void test_benchmark_engine_rate() {
@@ -9433,6 +9686,16 @@ int main(int argc, char** argv) {
       {"engine_rate_change_fails", test_engine_rate_change_fails},
       {"engine_rate_at_the_device", test_engine_rate_at_the_device},
       {"engine_rate_leaves_renders", test_engine_rate_leaves_renders},
+      {"voice_limit_is_the_most_that_sound", test_voice_limit_is_the_most_that_sound},
+      {"voice_limit_setting", test_voice_limit_setting},
+      {"voice_limit_untouched_follows_the_device", test_voice_limit_untouched_follows_the_device},
+      {"voice_limit_bad_settings", test_voice_limit_bad_settings},
+      {"voice_limit_waits_for_stop", test_voice_limit_waits_for_stop},
+      {"voice_limit_change_fails", test_voice_limit_change_fails},
+      {"voice_limit_lifts_the_synth_cap", test_voice_limit_lifts_the_synth_cap},
+      {"voice_limit_in_exports", test_voice_limit_in_exports},
+      {"voice_limit_ends_midi_notes", test_voice_limit_ends_midi_notes},
+      {"voices_full_follows_the_limit", test_voices_full_follows_the_limit},
       {"benchmark_engine_rate", test_benchmark_engine_rate},
       {"recorder_stereo", test_recorder_stereo},
       {"alsa_formats", test_alsa_formats},

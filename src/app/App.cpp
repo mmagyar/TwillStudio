@@ -35,6 +35,7 @@ constexpr float kPanelW = 250, kPanelTitle = 18, kPanelText = 13, kPanelRowH = 2
 constexpr uint64_t kAutosaveDelayUs = 3000000;  // save 3 s after the last edit
 constexpr uint64_t kRenderSliceUs = 25000;       // a render works this long a frame, so that the bar moves
 constexpr int kStrip = 32;                      // see App::draw
+constexpr uint64_t kVoiceLimitSettleUs = 400000;
 }  // namespace
 
 namespace {
@@ -63,7 +64,20 @@ bool App::start() {
     if (!error.empty()) p_.log("autosave not loaded: %s", error.c_str());
     project_ = make_demo_song();
   }
+#ifdef __vita__
+  try {
+    init_engine();
+  } catch (const std::exception& e) {
+    p_.log("engine with %d voices: %s", voice_limit(), e.what());
+    engine_.reset();
+    message("Not enough memory for " + std::to_string(voice_limit()) + " voices", 6);
+    voice_limit_ = 0;
+    init_engine();
+    save_settings();
+  }
+#else
   init_engine();
+#endif
   init_views();
   sync_engine();
   midi_sender_ = std::make_unique<MidiSender>(*engine_, p_.midi());
@@ -74,10 +88,11 @@ bool App::start() {
 }
 
 void App::init_engine() {
-  engine_ = std::make_unique<Engine>(p_.max_voices(), p_.max_synth_voices(), engine_rate_);
+  engine_ = std::make_unique<Engine>(voice_limit(), synth_voice_limit(), engine_rate_);
   if (const int helpers = p_.audio_helper_threads(); helpers > 0) {
 #ifdef __vita__
     engine_->start_workers(helpers, p_.audio_helper_priority(), nullptr, true);
+    if (voice_limit_ && !engine_->workers()) throw std::bad_alloc();
 #else
     engine_->start_workers(helpers, p_.audio_helper_priority(), p_.audio_real_time());
 #endif
@@ -219,6 +234,28 @@ std::string App::engine_rate_text() const {
   return now + " kHz";
 }
 
+void App::set_voice_limit(int voices) {
+  voices = std::max(1, std::min(voices, Engine::kMaxVoices));
+  change_voice_limit(voices == p_.max_voices() && !p_.max_synth_voices() ? 0 : voices);
+}
+
+void App::change_voice_limit(int voices) {
+  if (voices == voice_limit_) return;
+  voice_limit_ = voices;
+  voice_limit_settles_us_ = p_.micros() + kVoiceLimitSettleUs;
+}
+
+bool App::voice_limit_pending() const {
+  return engine_->max_voices() != voice_limit() || engine_->max_synth_voices() != synth_voice_limit();
+}
+
+std::string App::voice_limit_text() const {
+  const std::string chosen = std::to_string(voice_limit());
+  if (voice_limit_pending() && engine_->transport_active())
+    return std::to_string(engine_->max_voices()) + ", " + chosen + " on stop";
+  return synth_voice_limit() ? chosen + ", " + std::to_string(synth_voice_limit()) + " synth" : chosen;
+}
+
 void App::connect_engine() {
   synced_revision_ = ~0ull;
   sync_engine();
@@ -232,12 +269,17 @@ void App::connect_engine() {
 void App::apply_audio_change() {
   audio_change_pending_ = false;
   p_.audio_close();
-  if (!engine_rate_pending()) {
+  if (!engine_change_pending()) {
     open_audio();
     return;
   }
-  const bool had_audio = audio_ok_;
+  const bool had_audio = audio_ok_, rate_changes = engine_rate_pending();
   const Tick position = engine_->position();
+  if (p_.midi()) {
+    engine_->stop();
+    float rest[2 * Engine::kSubBlock];
+    engine_->render(rest, Engine::kSubBlock);
+  }
   midi_sender_->stop();
   midi_sender_->pump(INT64_MAX);
   midi_sender_.reset();
@@ -260,7 +302,7 @@ void App::apply_audio_change() {
     ok = open_audio() || !had_audio;
 #ifdef __vita__
   } catch (const std::exception& e) {
-    p_.log("engine at %d Hz: %s", engine_rate_, e.what());
+    p_.log("engine at %d Hz with %d voices: %s", engine_rate_, voice_limit(), e.what());
   }
 #endif
   if (!ok) {
@@ -272,9 +314,13 @@ void App::apply_audio_change() {
     retired_plugins_ = std::move(retired_before);
 #endif
     engine_rate_ = engine_->sample_rate();
+    const bool as_shipped = engine_->max_voices() == p_.max_voices() && engine_->max_synth_voices() == p_.max_synth_voices();
+    voice_limit_ = as_shipped ? 0 : engine_->max_voices();
     save_settings();
     connect_engine();
-    if (open_audio()) message("Couldn't change the engine rate: still " + engine_rate_text(), 6);
+    if (open_audio())
+      message(rate_changes ? "Couldn't change the engine rate: still " + engine_rate_text()
+                           : "Couldn't change the voice limit: still " + voice_limit_text(), 6);
   }
   if (p_.real_time() && p_.midi()) midi_sender_->start_thread();
 }
@@ -297,6 +343,7 @@ void App::stop() {
   // For anyone reporting dropouts: the log says how close the audio came to its limit.
   p_.log("audio load: highest %.0f%%, %u blocks late", engine_->load_highest() * 100, unsigned(engine_->late_blocks()));
   autosave(true);
+  if (voice_limit_settles_us_) save_settings();
   if (awake_) p_.keep_awake(awake_ = false);
   p_.audio_close();
   midi_sender_.reset();
@@ -982,6 +1029,13 @@ void App::add_battery_field(std::vector<InspectorField>& fields) {
                     [this](int, bool) { set_battery_shown(!battery_shown_); }});
 }
 
+void App::add_voice_limit_field(std::vector<InspectorField>& fields) {
+  InspectorField field{"Voice limit", [this] { return voice_limit_text(); },
+                       [this](int step, bool coarse) { set_voice_limit(voice_limit() + step * (coarse ? 16 : 1)); }};
+  if (p_.max_synth_voices()) field.press = [this] { reset_voice_limit(); };
+  fields.push_back(std::move(field));
+}
+
 void App::add_midi_fields(std::vector<InspectorField>& fields) {
   // While on and playing, notes from a MIDI keyboard are recorded into the open clip ("Rec" on top).
   fields.push_back({"Record from MIDI", [this] { return std::string(recording_ ? "On" : "Off"); },
@@ -1150,7 +1204,7 @@ std::unique_ptr<App::OfflinePass> App::begin_offline(const Project& song, bool m
       offline[t.plugin.slot] = std::move(inst);
     }
 #endif
-  pass->engine = std::make_unique<Engine>(std::max(16, p_.max_voices()));
+  pass->engine = std::make_unique<Engine>(voice_limit());
   Engine& e = *pass->engine;
   e.set_master_bypass(!master);
   e.submit(build_snapshot(p, p_.max_tracks(), 1, [this](const std::string& path) { return load_sample(path).get(); },
@@ -1214,7 +1268,18 @@ bool App::step_render(RenderJob& job, uint64_t budget_us) {
         p.tracks[size_t(i)].mute = i != job.tracks[job.next];
       }
     }
+#ifdef __vita__
+    try {
+      job.pass = begin_offline(p, !job.stems);
+    } catch (const std::exception& e) {
+      p_.log("render: %s", e.what());
+      message("Not enough memory to render");
+      job.ok = false;
+      return true;
+    }
+#else
     job.pass = begin_offline(p, !job.stems);
+#endif
     return false;  // the first slice is for the next call: the setup took its time
   }
   if (!step_offline(*job.pass, budget_us)) return false;
@@ -1636,6 +1701,13 @@ void App::load_settings() {
       const int hz = std::atoi(line.c_str() + 12);
       if (Engine::supports_rate(hz)) engine_rate_ = hz;
     }
+    if (line.rfind("voice_limit=", 0) == 0) {
+      const std::string digits = line.substr(12);
+      const bool number = !digits.empty() && digits.size() <= 3 &&
+                          std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; });
+      const int voices = number ? std::atoi(digits.c_str()) : 0;
+      if (voices >= 1 && voices <= Engine::kMaxVoices) voice_limit_ = voices;
+    }
     if (line.rfind("boost=", 0) == 0) boost_db_ = std::max(0, std::min(12, std::atoi(line.c_str() + 6) / 3 * 3));
     const size_t eq = line.find('=');
     if (line.rfind("rec.", 0) == 0 && eq != std::string::npos) settings_more_[line.substr(0, eq)] = line.substr(eq + 1);
@@ -1649,6 +1721,7 @@ void App::save_settings() {
                            (audio_pref_ < 0 ? "" : audio_pref_ ? "audio=safe\n" : "audio=low\n") +
                            (engine_rate_ != Engine::kSampleRate ? "engine_rate=" + std::to_string(engine_rate_) + "\n"
                                                                 : std::string()) +
+                           (voice_limit_ ? "voice_limit=" + std::to_string(voice_limit_) + "\n" : std::string()) +
                            (boost_db_ ? "boost=" + std::to_string(boost_db_) + "\n" : std::string()) +
                            (battery_shown_ ? "battery=on\n" : "");
   std::string more;
@@ -2014,7 +2087,11 @@ bool App::frame(const InputState& state, Canvas& canvas) {
     if (!benchmarking()) draw(canvas);
     return !quit_;
   }
-  if ((audio_change_pending_ || engine_rate_pending()) && !engine_->transport_active() && !quit_) {
+  if (voice_limit_settles_us_ && (now >= voice_limit_settles_us_ || !inspector_open())) {
+    voice_limit_settles_us_ = 0;
+    save_settings();
+  }
+  if (!voice_limit_settles_us_ && (audio_change_pending_ || engine_change_pending()) && !engine_->transport_active() && !quit_) {
     apply_audio_change();
     if (inspector_open()) invalidate(inspector_rect_);
   }
